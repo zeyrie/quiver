@@ -31,6 +31,8 @@ type realMachine struct {
 	approve func(code string)
 	// grantProfile is the profile an import grant must name.
 	grantProfile string
+	// afterRetireRename and afterRetireLeave are the engine's crash hooks for the next commands.
+	afterRetireRename, afterRetireLeave func(aside string)
 }
 
 func (rs *realServer) machine(t *testing.T, outputs *strings.Builder) *realMachine {
@@ -51,6 +53,9 @@ func (m *realMachine) run(tty bool, stdin string, args ...string) (string, int) 
 		openBrowser: func(context.Context, string) error { return nil },
 		hostname:    func() (string, error) { return "test-mac", nil },
 		lookPath:    func(string) (string, error) { return "", exec.ErrNotFound },
+
+		afterRetireRename: m.afterRetireRename,
+		afterRetireLeave:  m.afterRetireLeave,
 		wait: func(_ context.Context, d time.Duration) error {
 			m.rs.f.Clock.Advance(d)
 			if approved || m.approve == nil {

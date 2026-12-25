@@ -239,6 +239,30 @@ func TestImportUnenrollRestoresOriginals(t *testing.T) {
 		t.Fatalf("status: %s", o)
 	}
 
+	// Review round 4, S2: every backup and restore-record copy is private, whatever the original's mode.
+	for _, dir := range []string{m.sb.Paths.Backups(), filepath.Join(m.sb.Paths.StateDir, importer.OriginalsDir)} {
+		n := 0
+		if err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return err
+			}
+			switch {
+			case fi.Mode()&os.ModeSymlink != 0:
+			case fi.IsDir() && fi.Mode().Perm() != 0o700, !fi.IsDir() && fi.Mode().Perm() != 0o600:
+				t.Errorf("%s is %v", p, fi.Mode())
+			default:
+				n++
+			}
+			return nil
+		}); err != nil || n < 5 {
+			t.Fatalf("walking %s: %v (%d entries)", dir, err, n)
+		}
+	}
+
 	// Without a terminal, unenroll needs to be told; nothing changes until it is.
 	if o, code := m.run(false, "", "unenroll", "--yes"); code == 0 || !strings.Contains(o, "--restore") {
 		t.Fatalf("unenroll without --restore/--no-restore (exit %d): %s", code, o)
@@ -252,8 +276,8 @@ func TestImportUnenrollRestoresOriginals(t *testing.T) {
 			t.Errorf("%s not restored byte for byte: %q", rel, got)
 		}
 	}
-	if fi, err := os.Stat(m.home(".codex/skills/lambda/scripts/go.sh")); err != nil || fi.Mode().Perm()&0o100 == 0 {
-		t.Errorf("lambda's script lost its executable bit: %v", err)
+	if fi, err := os.Stat(m.home(".codex/skills/lambda/scripts/go.sh")); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("lambda's script isn't 0755 again: %v %v", fi, err)
 	}
 	if fi, err := os.Lstat(m.home(".agents/skills/kappa")); err != nil || !fi.IsDir() {
 		t.Errorf("kappa isn't a directory again: %v", err)
@@ -308,5 +332,84 @@ func TestImportLeavesSkillsOtherProfilesUse(t *testing.T) {
 	}
 	if _, err := os.Lstat(m.home(".agents/skills/solo")); err != nil {
 		t.Fatalf("solo: %v", err)
+	}
+}
+
+// Review round 4, S1: a switch-over that crashes while retiring Codex's AGENTS.md, after renaming it aside (the
+// next sync's apply then writes a block-only AGENTS.md before the retire runs) or after writing the block-only
+// file. The next sync --adopt finishes the retire: no hidden copy is left, no duplicates warning, and unenroll
+// --restore puts the original back.
+func TestImportCodexRetireCrashRecovers(t *testing.T) {
+	for _, crash := range []string{"after the rename", "after the block-only write"} {
+		t.Run(crash, func(t *testing.T) {
+			rs := newRealServer(t)
+			rs.profile()
+			var outputs strings.Builder
+			m := rs.machine(t, &outputs)
+			m.grantProfile = "codex"
+			const original = "# Codex\n\nSandbox rules.\n"
+			m.sb.WriteFile(t, m.home(".codex/AGENTS.md"), original)
+			if err := os.Chmod(m.home(".codex/AGENTS.md"), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			m.enroll("personal")
+			m.mustRun(false, "", "import", "--yes", "--no-sync", "--profile", "codex")
+
+			hook := func(aside string) {
+				if strings.Contains(filepath.Base(aside), "AGENTS.md") {
+					panic("crash")
+				}
+			}
+			if crash == "after the rename" {
+				m.afterRetireRename = hook
+			} else {
+				m.afterRetireLeave = hook
+			}
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Fatal("the sync didn't crash")
+					}
+				}()
+				m.run(false, "", "sync", "--yes", "--adopt")
+			}()
+			m.afterRetireRename, m.afterRetireLeave = nil, nil
+			asides := func() []string {
+				got, err := filepath.Glob(m.home(".codex/.AGENTS.md.quiver-retire-*"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if len(asides()) != 1 {
+				t.Fatalf("after the crash: renamed copies = %v, want 1", asides())
+			}
+
+			o := m.mustRun(false, "", "sync", "--yes", "--adopt")
+			if !strings.Contains(o, "retired  instructions (~/.codex/AGENTS.md)") || strings.Contains(o, "twice") || strings.Contains(o, "kept") {
+				t.Fatalf("sync after the crash:\n%s", o)
+			}
+			if left := asides(); len(left) != 0 {
+				t.Fatalf("renamed copies left: %v", left)
+			}
+			agents := m.sb.ReadFile(t, m.home(".codex/AGENTS.md"))
+			if !strings.HasPrefix(agents, "<!-- quiver:begin -->\n") || !strings.HasSuffix(agents, "<!-- quiver:end -->\n") {
+				t.Fatalf("AGENTS.md after the switch-over: %q", agents)
+			}
+			if o := m.mustRun(false, "", "sync", "--yes"); strings.Contains(o, "twice") || strings.Contains(o, "retire") {
+				t.Fatalf("the next sync still mentions the switch-over:\n%s", o)
+			}
+
+			o = m.mustRun(false, "", "unenroll", "--yes", "--restore")
+			if !strings.Contains(o, "restored ~/.codex/AGENTS.md") {
+				t.Fatalf("unenroll:\n%s", o)
+			}
+			if got := m.sb.ReadFile(t, m.home(".codex/AGENTS.md")); got != original {
+				t.Fatalf("restored AGENTS.md = %q", got)
+			}
+			if fi, err := os.Stat(m.home(".codex/AGENTS.md")); err != nil || fi.Mode().Perm() != 0o640 {
+				t.Fatalf("restored mode: %v %v", fi, err)
+			}
+		})
 	}
 }

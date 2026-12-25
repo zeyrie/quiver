@@ -38,6 +38,8 @@ type Deps struct {
 	LookPath func(string) (string, error)
 	// OnRevoked hooks run after the revoked-machine wipe (later issues clean up, e.g., managed MCP entries).
 	OnRevoked []func(context.Context) error
+	// AfterRetireRename and AfterRetireLeave are the engine's crash hooks, for tests (apply.Engine).
+	AfterRetireRename, AfterRetireLeave func(aside string)
 }
 
 func (d *Deps) clock() clock.Clock {
@@ -89,6 +91,7 @@ func (d *Deps) client(cfg config.Config, token string) (*api.Client, error) {
 func (d *Deps) engine() *apply.Engine {
 	e := apply.New(d.Paths)
 	e.Clock = d.clock()
+	e.AfterRetireRename, e.AfterRetireLeave = d.AfterRetireRename, d.AfterRetireLeave
 	return e
 }
 

@@ -141,6 +141,13 @@ func (t *Takeover) Retirements(render func(target string) ([]byte, error), prese
 				}
 				return blockLines(b), nil
 			}
+			r.Finished = func(path string) (bool, error) {
+				b, err := os.ReadFile(path) // #nosec G304 -- the instructions file import took over
+				if err != nil {
+					return false, err
+				}
+				return len(b) > 0 && bytes.Equal(b, blockLines(b)), nil
+			}
 		}
 		if preserve != nil {
 			r.Preserve = func(src string) error {

@@ -113,6 +113,9 @@ type Engine struct {
 	// AfterRetireRename, for tests, runs right after Retire renamed a path aside: a panic there is a crash at
 	// the worst moment.
 	AfterRetireRename func(aside string)
+	// AfterRetireLeave, for tests, runs right after Retire wrote what Leave leaves at the path, before the renamed
+	// copy is removed.
+	AfterRetireLeave func(aside string)
 
 	editors map[string]ConfigEditor
 	roots   map[string][]string

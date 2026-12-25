@@ -499,15 +499,18 @@ func (a *app) unenrollCmd() *cobra.Command {
 				}
 				rs := make([]map[string]any, 0, len(restored))
 				for _, r := range restored {
-					rs = append(rs, map[string]any{"path": r.Path, "restored": r.Done, "reason": r.Reason})
+					rs = append(rs, map[string]any{"path": r.Path, "restored": r.Done, "already": r.Already, "reason": r.Reason})
 				}
 				out["restored"] = rs
 				a.printJSON(out)
 			} else {
 				for _, r := range restored {
-					if r.Done {
+					switch {
+					case r.Already:
+						a.say("  restored %s (it was already there)", apply.Tilde(d.Paths.Home, r.Path))
+					case r.Done:
 						a.say("  restored %s", apply.Tilde(d.Paths.Home, r.Path))
-					} else {
+					default:
 						a.say("  kept     %s: %s", apply.Tilde(d.Paths.Home, r.Path), r.Reason)
 					}
 				}
