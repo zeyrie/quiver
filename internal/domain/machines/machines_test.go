@@ -944,12 +944,10 @@ func TestPollRacesProfileDelete(t *testing.T) {
 		pollSuccess := pollErr == nil
 		pollDenied := apperr.IsCode(pollErr, machines.CodeAccessDenied)
 		pollPending := apperr.IsCode(pollErr, machines.CodeAuthorizationPending)
-		pollRetry := apperr.IsCode(pollErr, "conflict_retry")
 		// Poll and DeleteProfile lock the profile first, so they never deadlock: conflict_retry is a failure here.
 		pollOther := pollErr != nil && !pollDenied && !pollPending
 		deleteOK := deleteErr == nil
 		deleteInUse := apperr.IsCode(deleteErr, machines.CodeProfileInUse)
-		deleteRetry := apperr.IsCode(deleteErr, "conflict_retry")
 		deleteOther := deleteErr != nil && !deleteInUse
 
 		pollLabel := "ok"
@@ -982,7 +980,7 @@ func TestPollRacesProfileDelete(t *testing.T) {
 			t.Errorf("iteration %d: unexpected DeleteProfile error: %v", i, deleteErr)
 		}
 
-		consistent := true
+		var consistent bool
 		var outcome string
 		switch {
 		case pollOther || deleteOther:
@@ -992,10 +990,9 @@ func TestPollRacesProfileDelete(t *testing.T) {
 			consistent = deleteInUse
 			outcome = fmt.Sprintf("a: poll token, delete %s", deleteLabel)
 		case deleteOK:
-			consistent = pollDenied || pollPending
+			// After the second poll, a deleted profile can only mean access_denied.
+			consistent = pollDenied
 			outcome = fmt.Sprintf("b: delete ok, poll %s", pollLabel)
-		case pollRetry || deleteRetry:
-			outcome = fmt.Sprintf("conflict_retry (poll=%s delete=%s)", pollLabel, deleteLabel)
 		default:
 			consistent = false
 			outcome = fmt.Sprintf("inconsistent (poll=%s delete=%s)", pollLabel, deleteLabel)
