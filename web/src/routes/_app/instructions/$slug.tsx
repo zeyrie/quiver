@@ -1,5 +1,5 @@
 import { type QueryClient, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, useBlocker } from '@tanstack/react-router'
+import { createFileRoute, Link, useBlocker } from '@tanstack/react-router'
 import { History, Pencil, RotateCcw, Settings, TriangleAlert } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
@@ -15,8 +15,7 @@ import {
   updateInstruction,
   type InstructionVersion,
 } from '@/api/instructions'
-import { profilesQuery } from '@/api/machines'
-import { profileItemsQuery } from '@/api/profiles'
+import { profileItemsQuery, profilesQuery } from '@/api/profiles'
 import { DiffView } from '@/components/diff-view'
 import { Editor } from '@/components/editor'
 import { PageHeader, Section, selectClass } from '@/components/page'
@@ -419,9 +418,9 @@ function PreviewTab({ slug }: { slug: string }) {
     return (
       <p className="text-sm text-muted-foreground">
         No profiles yet.{' '}
-        <a href="/profiles" className="underline">
+        <Link to="/profiles" className="underline">
           Create a profile
-        </a>{' '}
+        </Link>{' '}
         to preview this fragment.
       </p>
     )

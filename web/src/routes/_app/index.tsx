@@ -3,8 +3,9 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 
 import { meQuery } from '@/api/auth'
 import { instructionsQuery } from '@/api/instructions'
-import { machinesQuery, profilesQuery } from '@/api/machines'
+import { machinesQuery } from '@/api/machines'
 import { metaQuery, versionLabel } from '@/api/meta'
+import { profilesQuery } from '@/api/profiles'
 import { skillsQuery } from '@/api/skills'
 import { PageHeader, Section } from '@/components/page'
 import { ErrorMessage } from '@/components/ui'
@@ -51,10 +52,9 @@ function Home() {
             </Link>
           </li>
           <li>
-            {/* /profiles arrives with Part C; a plain link keeps this page typed before then. */}
-            <a href="/profiles" className="block rounded-md border p-3 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">
+            <Link to="/profiles" className="block rounded-md border p-3 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <span className="text-lg font-semibold">{profiles.data?.length ?? '—'}</span> profiles
-            </a>
+            </Link>
           </li>
           <li>
             <Link to="/machines" className="block rounded-md border p-3 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">

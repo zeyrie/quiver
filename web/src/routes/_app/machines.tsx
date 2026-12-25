@@ -7,10 +7,10 @@ import {
   type MachineInfo,
   machinesQuery,
   moveMachine,
-  profilesQuery,
   renameMachine,
   revokeMachine,
 } from '@/api/machines'
+import { profilesQuery } from '@/api/profiles'
 import { PageHeader } from '@/components/page'
 import { isCancelled, useStepUp } from '@/components/step-up'
 import { ErrorMessage, Field, SecondaryButton } from '@/components/ui'

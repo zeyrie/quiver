@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { FileText, FolderTree, Home, Monitor, Plus, KeyRound, BookOpen, type LucideIcon } from 'lucide-react'
+import { BookOpen, FileText, FolderTree, Home, KeyRound, Monitor, Plus, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { instructionsQuery } from '@/api/instructions'
+import { profilesQuery } from '@/api/profiles'
 import { skillsQuery } from '@/api/skills'
 import {
   CommandDialog,
@@ -15,8 +16,15 @@ import {
   CommandSeparator,
 } from '@/components/ui/command'
 
+/** Where a palette item goes: a static route, or one of the detail pages with its param. */
+type Target =
+  | { to: '/' | '/instructions' | '/skills' | '/profiles' | '/machines' | '/sessions' | '/instructions/new' | '/skills/new'; search?: { new: true } }
+  | { to: '/instructions/$slug'; params: { slug: string } }
+  | { to: '/skills/$slug'; params: { slug: string } }
+  | { to: '/profiles/$slug'; params: { slug: string } }
+
 interface PageLink {
-  to: string
+  to: '/' | '/instructions' | '/skills' | '/profiles' | '/machines' | '/sessions'
   label: string
   icon: LucideIcon
 }
@@ -30,33 +38,41 @@ const pages: PageLink[] = [
   { to: '/sessions', label: 'Sessions', icon: KeyRound },
 ]
 
-// Routes that exist so far; /profiles arrives with Part C.
-const knownRoutes = [
-  '/',
-  '/instructions',
-  '/skills',
-  '/machines',
-  '/sessions',
-  '/instructions/new',
-  '/skills/new',
-]
-const knowsRoute = (to: string) =>
-  knownRoutes.some((r) => to === r || to.startsWith('/instructions/') || to.startsWith('/skills/'))
-
 /**
- * The command palette (⌘K). Pages and actions are always listed; instruction fragments and skills load while it is
- * open. Part C adds a Profiles group and a "New profile" action the same way: one more `CommandGroup` in `groups`.
+ * The command palette (⌘K). Pages and actions are always listed; instruction fragments, skills and profiles load
+ * while it is open. Each group is one entry in `groups`.
  */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate()
   const instructions = useQuery({ ...instructionsQuery(false), enabled: open })
   const skills = useQuery({ ...skillsQuery(false), enabled: open })
+  const profiles = useQuery({ ...profilesQuery, enabled: open })
 
-  const go = (to: string) => {
+  const go = (target: Target) => {
     onOpenChange(false)
-    // /profiles arrives with Part C; until then its route type doesn't exist.
-    if (knowsRoute(to)) void navigate({ to: to as never })
-    else window.location.assign(to)
+    switch (target.to) {
+      case '/instructions/$slug':
+        void navigate({ to: target.to, params: target.params })
+        break
+      case '/skills/$slug':
+        void navigate({ to: target.to, params: target.params })
+        break
+      case '/profiles/$slug':
+        void navigate({ to: target.to, params: target.params })
+        break
+      case '/profiles':
+        void navigate({ to: target.to, search: target.search ?? {} })
+        break
+      case '/':
+      case '/instructions':
+      case '/skills':
+      case '/machines':
+      case '/sessions':
+      case '/instructions/new':
+      case '/skills/new':
+        void navigate({ to: target.to })
+        break
+    }
   }
 
   const groups: { key: string; node: ReactNode }[] = [
@@ -65,7 +81,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       node: (
         <CommandGroup heading="Pages">
           {pages.map((p) => (
-            <CommandItem key={p.to} value={`page ${p.label}`} onSelect={() => go(p.to)}>
+            <CommandItem key={p.to} value={`page ${p.label}`} onSelect={() => go({ to: p.to })}>
               <p.icon className="size-4" aria-hidden="true" />
               {p.label}
             </CommandItem>
@@ -82,7 +98,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               key={f.slug}
               value={`instruction ${f.title} ${f.slug}`}
               keywords={[f.slug]}
-              onSelect={() => go(`/instructions/${f.slug}`)}
+              onSelect={() => go({ to: '/instructions/$slug', params: { slug: f.slug } })}
             >
               <FileText className="size-4" aria-hidden="true" />
               <span className="truncate">{f.title}</span>
@@ -101,7 +117,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               key={s.slug}
               value={`skill ${s.slug} ${s.description}`}
               keywords={[s.slug]}
-              onSelect={() => go(`/skills/${s.slug}`)}
+              onSelect={() => go({ to: '/skills/$slug', params: { slug: s.slug } })}
             >
               <BookOpen className="size-4" aria-hidden="true" />
               <span className="truncate">{s.slug}</span>
@@ -114,16 +130,39 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       ) : null,
     },
     {
+      key: 'profiles',
+      node: (profiles.data?.length ?? 0) > 0 ? (
+        <CommandGroup heading="Profiles">
+          {profiles.data?.map((p) => (
+            <CommandItem
+              key={p.slug}
+              value={`profile ${p.name} ${p.slug}`}
+              keywords={[p.slug]}
+              onSelect={() => go({ to: '/profiles/$slug', params: { slug: p.slug } })}
+            >
+              <FolderTree className="size-4" aria-hidden="true" />
+              <span className="truncate">{p.name}</span>
+              <span className="ml-auto font-mono text-xs text-muted-foreground">{p.slug}</span>
+            </CommandItem>
+          ))}
+        </CommandGroup>
+      ) : null,
+    },
+    {
       key: 'actions',
       node: (
         <CommandGroup heading="Actions">
-          <CommandItem value="New instruction fragment" onSelect={() => go('/instructions/new')}>
+          <CommandItem value="New instruction fragment" onSelect={() => go({ to: '/instructions/new' })}>
             <Plus className="size-4" aria-hidden="true" />
             New instruction fragment
           </CommandItem>
-          <CommandItem value="New skill" onSelect={() => go('/skills/new')}>
+          <CommandItem value="New skill" onSelect={() => go({ to: '/skills/new' })}>
             <Plus className="size-4" aria-hidden="true" />
             New skill
+          </CommandItem>
+          <CommandItem value="New profile" onSelect={() => go({ to: '/profiles', search: { new: true } })}>
+            <Plus className="size-4" aria-hidden="true" />
+            New profile
           </CommandItem>
         </CommandGroup>
       ),

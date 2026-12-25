@@ -11,10 +11,9 @@ import {
   forgetDeviceCode,
   normalizeUserCode,
   pendingDeviceCode,
-  type Profile,
-  profilesQuery,
   rememberDeviceCode,
 } from '@/api/machines'
+import { type Profile, profilesQuery } from '@/api/profiles'
 import { isCancelled, useStepUp } from '@/components/step-up'
 import { AuthCard, Button, ErrorMessage, Field, SecondaryButton } from '@/components/ui'
 
@@ -219,7 +218,13 @@ function Request({ enrollment, userCode }: { enrollment: Enrollment; userCode: s
       )}
 
       {!decided && noProfiles && (
-        <p>You have no profiles yet. Create a profile first, then come back to approve this machine.</p>
+        <p>
+          You have no profiles yet.{' '}
+          <Link to="/profiles" target="_blank" rel="noopener noreferrer" className="underline">
+            Create a profile
+          </Link>{' '}
+          (opens in a new tab), then come back to this tab to approve this machine.
+        </p>
       )}
 
       {!decided && !noProfiles && (

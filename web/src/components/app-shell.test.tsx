@@ -23,6 +23,7 @@ function fragment() {
 function shellMock() {
   return mockApi({
     'GET /api/v1/skills': () => json({ skills: [] }),
+    'GET /api/v1/profiles': () => json({ profiles: [] }),
     'GET /api/v1/instructions': () => json({ instructions: [fragment()] }),
     'GET /api/v1/instructions/:slug': () =>
       json({

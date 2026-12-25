@@ -11,8 +11,10 @@ import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 
+type StaticRoute = '/' | '/instructions' | '/skills' | '/profiles' | '/machines' | '/sessions'
+
 interface NavItem {
-  to: string
+  to: StaticRoute
   label: string
   icon: LucideIcon
   exact?: boolean
@@ -27,10 +29,6 @@ const nav: NavItem[] = [
   { to: '/sessions', label: 'Sessions', icon: KeyRound },
 ]
 
-// Routes that exist so far: /profiles arrives with Part C. Until then its link is a plain anchor, so the
-// router's path types stay honest; Part C switches it to <Link>.
-const existing = new Set(['/', '/instructions', '/skills', '/machines', '/sessions'])
-
 const linkClass =
   'flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
 
@@ -41,16 +39,11 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
       {nav.map((item) => {
         const active = pathname === item.to || pathname.startsWith(`${item.to}/`)
         const props = { className: cn(linkClass, active && 'bg-accent font-medium text-foreground'), 'aria-current': active ? ('page' as const) : undefined }
-        return existing.has(item.to) ? (
+        return (
           <Link key={item.to} to={item.to} onClick={onNavigate} {...props}>
             <item.icon className="size-4" aria-hidden="true" />
             {item.label}
           </Link>
-        ) : (
-          <a key={item.to} href={item.to} onClick={onNavigate} {...props}>
-            <item.icon className="size-4" aria-hidden="true" />
-            {item.label}
-          </a>
         )
       })}
     </nav>
