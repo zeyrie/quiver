@@ -94,7 +94,8 @@ func TestRecoverRetiresFinishesInterruptedRetire(t *testing.T) {
 }
 
 // TestRecoverRetiresNeverStartsAnOrdinaryRetire: with no renamed copy aside, RecoverRetires does nothing: no
-// outcome, the path untouched, Verify never called and nothing backed up.
+// outcome (also when the replacing target isn't enabled or Verify is nil), the path untouched, Verify never
+// called and nothing backed up.
 func TestRecoverRetiresNeverStartsAnOrdinaryRetire(t *testing.T) {
 	h := newHarness(t)
 	path := h.p("old/AGENTS.md")
@@ -120,6 +121,27 @@ func TestRecoverRetiresNeverStartsAnOrdinaryRetire(t *testing.T) {
 	}
 	if dirs := h.backupDirs(); len(dirs) != 0 {
 		t.Errorf("backup dirs = %v, want none", dirs)
+	}
+	// ReplacedBy not enabled and no aside: still no outcome.
+	out, err = h.e.RecoverRetires(context.Background(), []apply.Retirement{{
+		Target: applytest.FakeName, Path: path, Label: "instructions", ReplacedBy: "disabled-target", Verify: alwaysSame,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 0 {
+		t.Errorf("outcomes with ReplacedBy not enabled and no aside = %+v, want none", out)
+	}
+	// Verify nil and no aside: no outcome either.
+	out, err = h.e.RecoverRetires(context.Background(), []apply.Retirement{{Target: applytest.FakeName, Path: path, ReplacedBy: applytest.FakeName}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 0 {
+		t.Errorf("outcomes with Verify nil and no aside = %+v, want none", out)
+	}
+	if got := string(mustRead(t, path)); got != "still here\n" {
+		t.Errorf("path = %q, want untouched", got)
 	}
 }
 

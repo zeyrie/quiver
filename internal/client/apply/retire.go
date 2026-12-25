@@ -208,6 +208,16 @@ func (e *Engine) RecoverRetires(ctx context.Context, rs []Retirement) ([]Outcome
 			out = append(out, fail(err))
 			continue
 		}
+		// No renamed copy aside: nothing an interrupted retire left, so no outcome (and never an ordinary
+		// retire here), whatever the retirement's other checks would say.
+		asides, err := asidesOf(path)
+		if err != nil {
+			out = append(out, fail(err))
+			continue
+		}
+		if len(asides) == 0 {
+			continue
+		}
 		if r.ReplacedBy != "" && !e.enabled[r.ReplacedBy] {
 			out = append(out, Outcome{Change: c, Note: fmt.Sprintf("left in place: quiver doesn't sync %s on this machine, so nothing would replace it", r.ReplacedBy)})
 			continue
@@ -215,14 +225,6 @@ func (e *Engine) RecoverRetires(ctx context.Context, rs []Retirement) ([]Outcome
 		if r.Verify == nil {
 			out = append(out, fail(errors.New("nothing to check it against")))
 			continue
-		}
-		asides, err := asidesOf(path)
-		if err != nil {
-			out = append(out, fail(err))
-			continue
-		}
-		if len(asides) == 0 {
-			continue // nothing an interrupted retire left: never start an ordinary retire here
 		}
 		o, more := e.recoverAside(bs, r, c, path, asides)
 		if more {

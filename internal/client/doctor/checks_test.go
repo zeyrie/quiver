@@ -53,7 +53,9 @@ func TestChecksAndStatus(t *testing.T) {
 		t.Errorf("server (reachable) status = %q, want ok (only an info finding)", server.Status)
 	}
 	off := doctor.ServerCheck(false, "can't reach the server: down")
-	if off.Status != doctor.StatusWarn || len(off.Findings) != 1 || off.Findings[0].Message != "can't reach the server: down" {
+	if off.Status != doctor.StatusWarn || len(off.Findings) != 2 || off.Findings[0].Status != doctor.StatusWarn ||
+		off.Findings[0].Kind != doctor.KindOffline || off.Findings[0].Message != "can't reach the server: down" ||
+		off.Findings[1].Kind != doctor.KindCLIVersionUnchecked || off.Findings[1].Status != doctor.StatusInfo {
 		t.Errorf("server (offline) = %+v", off)
 	}
 	if l := doctor.LockCheck(false); l.Status != doctor.StatusOK || l.Summary != "no sync is running" || len(l.Findings) != 0 {

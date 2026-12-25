@@ -479,8 +479,8 @@ func TestDoctorOffline(t *testing.T) {
 		t.Errorf("offline doctor: source %q reported %v, want cache false", doc.Source, doc.Reported)
 	}
 	srv := doc.check("server")
-	if srv.Status != "warn" || len(srv.Findings) != 1 || srv.Findings[0].Status != "warn" || !strings.Contains(srv.Findings[0].Message, "can't reach the server") ||
-		!strings.Contains(srv.Findings[0].Message, "nothing reported") {
+	if srv.Status != "warn" || len(srv.Findings) != 2 || srv.Findings[0].Status != "warn" || !strings.Contains(srv.Findings[0].Message, "can't reach the server") ||
+		!strings.Contains(srv.Findings[0].Message, "nothing reported") || srv.Findings[1].Kind != "cli_version_unchecked" || srv.Findings[1].Status != "info" {
 		t.Errorf("offline server check = %+v", srv)
 	}
 	human, _, code := c.run("doctor")
@@ -639,43 +639,41 @@ func TestDoctorSecretsLeak(t *testing.T) {
 		return b.String()
 	}
 	type sec struct{ value, random string }
+	// random is the secret's random material: the 8-byte-window check looks for it in every output and file.
+	qToken := randBase32(52)
+	pKey := doctorRand(40)
+	gKey := doctorRand(35)
+	aTok := doctorRand(36)
+	fTok := doctorRand(40)
+	cTok := doctorRand(30)
+	gTok := doctorRand(30)
+	cloud := strings.ToUpper(doctorRand(16))
+	pemLine1, pemLine2 := randBase64(64), randBase64(64)
+	bearer := doctorRand(32)
+	basic := randBase64(24)
+	urlPass := doctorRand(20)
+	hi := doctorRand(32)
 	secs := []sec{
-		{"qv_dev_" + randBase32(52), ""},
-		{"sk-proj-" + doctorRand(40), ""},
-		{"AIza" + doctorRand(35), ""},
-		{"ghp_" + doctorRand(36), ""},
-		{"github_pat_" + doctorRand(40), ""},
-		{"xoxb-" + doctorRand(30), ""},
-		{"glpat-" + doctorRand(30), ""},
-		{"AKIA" + strings.ToUpper(doctorRand(16)), ""},
-		{"-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----"},
-		{"Bearer " + doctorRand(32), ""},
-		{"Basic " + randBase64(24), ""},
-		{"https://user:" + doctorRand(20) + "@host.example/x", ""},
-		{doctorRand(32), ""},
-	}
-	for i := range secs {
-		r := secs[i].random
-		if r == "" {
-			r = secs[i].value
-			for _, p := range []string{"qv_dev_", "sk-proj-", "AIza", "ghp_", "github_pat_", "xoxb-", "glpat-", "AKIA", "Bearer ", "Basic ", "https://user:"} {
-				if strings.HasPrefix(r, p) {
-					r = r[len(p):]
-					break
-				}
-			}
-			if i == len(secs)-2 {
-				r = strings.SplitN(r, "@", 2)[0]
-			}
-			secs[i].random = r
-		}
+		{"qv_dev_" + qToken, qToken},
+		{"sk-proj-" + pKey, pKey},
+		{"AIza" + gKey, gKey},
+		{"ghp_" + aTok, aTok},
+		{"github_pat_" + fTok, fTok},
+		{"xoxb-" + cTok, cTok},
+		{"glpat-" + gTok, gTok},
+		{"AKIA" + cloud, cloud},
+		{"-----BEGIN RSA PRIVATE KEY-----\n" + pemLine1 + "\n" + pemLine2 + "\n-----END RSA PRIVATE KEY-----\n", pemLine1 + pemLine2},
+		{"Bearer " + bearer, bearer},
+		{"Basic " + basic, basic},
+		{"https://user:" + urlPass + "@host.example/x", urlPass},
+		{hi, hi},
 	}
 	v := func(i int) string { return secs[i].value }
 	ocJSON := `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"` + v(1) + `"}},"b":{"headers":{"Authorization":"` + v(9) + `"}}}}`
 	ocJSONC := `{"mcp":{"c":{"environment":{"TOKEN":"` + v(0) + `"}}},"k":"` + v(2) + `"}`
 	claudeJSON := `{"mcpServers":{"x":{"env":{"Y":"` + v(3) + `"},"Authorization":"` + v(12) + `"}}}`
 	settings := `{"env":{"Z":"` + v(4) + `","H":"` + v(10) + `"}}`
-	codexTOML := "[a]\nu = \"" + v(5) + "\"\nv = \"" + v(6) + "\"\nw = \"" + v(7) + "\"\nk = \"" + v(8) + "\"\ndsn = \"" + v(11) + "\"\n"
+	codexTOML := "[a]\nu = \"" + v(5) + "\"\nv = \"" + v(6) + "\"\nw = \"" + v(7) + "\"\nk = '''" + v(8) + "'''\ndsn = \"" + v(11) + "\"\n"
 	paths := map[string]string{
 		c.home(".config/opencode/opencode.json"):  ocJSON,
 		c.home(".config/opencode/opencode.jsonc"): ocJSONC,

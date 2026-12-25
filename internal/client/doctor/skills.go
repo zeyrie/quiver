@@ -118,11 +118,13 @@ func Skills(tp targetkit.Paths, own paths.Paths, installed map[string]bool) (*Sk
 		m[e.id] = append(m[e.id], e)
 	}
 	// A tool reads the skill directories of several targets: Codex reads agents' and its own, OpenCode reads
-	// agents', claude-code's and its own. Viewed per tool, each of those directories' entries count for it.
+	// agents', claude-code's and its own. Viewed per tool (readsByTool), each of those directories' entries
+	// count for it; byToolID stays the untouched per-directory map.
 	readBy := map[string][]string{
 		manifest.TargetCodex:    {manifest.TargetAgents, manifest.TargetCodex},
 		manifest.TargetOpenCode: {manifest.TargetAgents, manifest.TargetClaudeCode, manifest.TargetOpenCode},
 	}
+	readsByTool := map[string]map[string][]skillEntry{}
 	for tool, from := range readBy {
 		if !installed[tool] {
 			continue
@@ -133,14 +135,12 @@ func Skills(tp targetkit.Paths, own paths.Paths, installed map[string]bool) (*Sk
 				m[id] = append(m[id], list...)
 			}
 		}
-		byToolID[tool] = m
+		readsByTool[tool] = m
 	}
 
 	// Codex reads ~/.agents/skills and its legacy ~/.codex/skills: an ID present in both is listed twice.
-
-	// Codex reads ~/.agents/skills and its legacy ~/.codex/skills: an ID present in both is listed twice.
 	if installed[manifest.TargetCodex] {
-		for id, list := range byToolID[manifest.TargetCodex] {
+		for id, list := range readsByTool[manifest.TargetCodex] {
 			byTool := map[string]bool{}
 			for _, e := range list {
 				byTool[e.tool] = true
@@ -157,7 +157,7 @@ func Skills(tp targetkit.Paths, own paths.Paths, installed map[string]bool) (*Sk
 	// OpenCode reads ~/.agents/skills, ~/.claude/skills and its own skills/ directory. Different real paths with
 	// different content: it uses only one.
 	if installed[manifest.TargetOpenCode] {
-		for id, list := range byToolID[manifest.TargetOpenCode] {
+		for id, list := range readsByTool[manifest.TargetOpenCode] {
 			type copyAt struct {
 				path, identity string
 			}

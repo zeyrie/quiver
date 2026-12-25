@@ -121,16 +121,18 @@ func Worst(checks []Check) Status {
 	return st
 }
 
-// ServerCheck builds the server check: reachable, or offline against the cached manifest.
+// ServerCheck builds the server check: reachable, or offline against the cached manifest. The CLI-version
+// note (info: the server announces no minimum version yet) is there in both cases.
 func ServerCheck(reachable bool, offlineMsg string) Check {
+	var c Check
 	if reachable {
-		c := newCheck(CheckServer, "reachable, machine token accepted")
-		c.add(Finding{Status: StatusInfo, Kind: KindCLIVersionUnchecked,
-			Message: "this CLI is " + version.Version + "; the server doesn't announce a minimum CLI version yet (QVR-14)"})
-		return c
+		c = newCheck(CheckServer, "reachable, machine token accepted")
+	} else {
+		c = newCheck(CheckServer, offlineMsg)
+		c.add(Finding{Status: StatusWarn, Kind: KindOffline, Message: offlineMsg})
 	}
-	c := newCheck(CheckServer, offlineMsg)
-	c.add(Finding{Status: StatusWarn, Kind: KindOffline, Message: offlineMsg})
+	c.add(Finding{Status: StatusInfo, Kind: KindCLIVersionUnchecked,
+		Message: "this CLI is " + version.Version + "; the server doesn't announce a minimum CLI version yet (QVR-14)"})
 	return c
 }
 

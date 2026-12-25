@@ -16,10 +16,10 @@ func TestClassify(t *testing.T) {
 	// The token part's random text is at least 8 bytes; the leak test uses the same windows.
 	apiKey := "sk-" + randText(40)
 	projKey := "sk-proj-" + randText(40)
-	googleKey := "AIza" + randText(35)
+	providerKey := "AIza" + randText(35)
 	ghToken := "ghp_" + randText(36)
-	ghPat := "github_pat_" + randText(40)
-	slack := "xoxb-" + randText(30)
+	fineGrainedToken := "github_pat_" + randText(40)
+	chatToken := "xoxb-" + randText(30)
 	glpat := "glpat-" + randText(30)
 	cloudKey := "AKIA" + strings.ToUpper(randText(16))
 	quiverDev := "qv_dev_" + randBase32(52)
@@ -37,10 +37,10 @@ func TestClassify(t *testing.T) {
 		{"quiver mcp (reserved)", "x", quiverMCP, KindQuiverToken},
 		{"api key", "apiKey", apiKey, KindAPIKey},
 		{"project api key", "x", projKey, KindAPIKey},
-		{"google api key", "key", googleKey, KindAPIKey},
-		{"ghp token", "token", ghToken, KindAccessToken},
-		{"github pat", "token", ghPat, KindAccessToken},
-		{"chat token", "token", slack, KindAccessToken},
+		{"provider api key", "key", providerKey, KindAPIKey},
+		{"provider access token", "token", ghToken, KindAccessToken},
+		{"fine-grained access token", "token", fineGrainedToken, KindAccessToken},
+		{"chat platform token", "token", chatToken, KindAccessToken},
 		{"glpat", "x", glpat, KindAccessToken},
 		{"cloud key", "CLOUD_ACCESS_KEY_ID", cloudKey, KindCloudKey},
 		{"private key header", "sshKey", "-----BEGIN RSA PRIVATE KEY-----", KindPrivateKey},

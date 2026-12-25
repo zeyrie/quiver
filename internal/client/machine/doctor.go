@@ -19,7 +19,6 @@ import (
 	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
-	"github.com/zeyrie/quiver/internal/domain/machines"
 	"github.com/zeyrie/quiver/internal/version"
 )
 
@@ -96,7 +95,7 @@ func (d *Deps) Doctor(ctx context.Context, o DoctorOptions) (*DoctorResult, erro
 		Source: f.Source, FetchedAt: f.FetchedAt, OfflineErr: f.OfflineErr,
 		Offline: f.Source == SourceCache,
 		Profile: f.Manifest.Profile, Revision: f.Manifest.Revision,
-		Fixed: []doctor.Fixed{}, FixErrors: []string{}, LocalSkills: d.localSkillIDs(),
+		Fixed: []doctor.Fixed{}, FixErrors: []string{}, LocalSkills: []string{},
 	}
 	if o.Fix {
 		unlock, err := d.lockOnly()
@@ -104,18 +103,18 @@ func (d *Deps) Doctor(ctx context.Context, o DoctorOptions) (*DoctorResult, erro
 		case errors.Is(err, fsx.ErrLocked):
 			// No fixes; check anyway: a sync is running, results may change.
 			res.FixErrors = append(res.FixErrors, msgSyncRunning)
-			res.Checks, err = d.checks(ctx, f)
+			res.Checks, res.LocalSkills, err = d.checks(ctx, f)
 		case err != nil:
 			return nil, err
 		default:
 			defer unlock()
-			res.Checks, res.Fixed, res.FixErrors, err = d.fixAndCheck(ctx, f)
+			res.Checks, res.LocalSkills, res.Fixed, res.FixErrors, err = d.fixAndCheck(ctx, f)
 		}
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		res.Checks, err = d.checks(ctx, f)
+		res.Checks, res.LocalSkills, err = d.checks(ctx, f)
 		if err != nil {
 			return nil, err
 		}
@@ -138,35 +137,36 @@ func (d *Deps) Doctor(ctx context.Context, o DoctorOptions) (*DoctorResult, erro
 	return res, nil
 }
 
-// checks plans for f (read-only) and runs every check.
-func (d *Deps) checks(ctx context.Context, f *Fetched) ([]doctor.Check, error) {
+// checks plans for f (read-only) and runs every check, returning them with the unmanaged skill IDs.
+func (d *Deps) checks(ctx context.Context, f *Fetched) ([]doctor.Check, []string, error) {
 	_, plan, err := d.Plan(ctx, f, PlanOptions{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return d.checksWith(ctx, f, plan)
 }
 
-// doctorChecks plans for f and runs the checks, returning the plan they were made from.
+// doctorChecks plans for f and runs the checks, returning them with the per-tool plan they were made from.
 func (d *Deps) doctorChecks(ctx context.Context, f *Fetched) (checks []doctor.Check, e *apply.Engine, plan *apply.Plan, err error) {
 	e, plan, err = d.Plan(ctx, f, PlanOptions{})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	checks, err = d.checksWith(ctx, f, plan)
+	checks, _, err = d.checksWith(ctx, f, plan)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	return checks, e, plan, nil
 }
 
-// checksWith builds every check from the plan (made with e) and what is on disk, in order.
-func (d *Deps) checksWith(_ context.Context, f *Fetched, plan *apply.Plan) ([]doctor.Check, error) {
+// checksWith builds every check from the plan (made with e) and what is on disk, in order. It also returns
+// the unmanaged skill IDs (valid, sorted, unique) from the skill scan it already ran, for the report.
+func (d *Deps) checksWith(_ context.Context, f *Fetched, plan *apply.Plan) ([]doctor.Check, []string, error) {
 	home := d.Paths.Home
 	tp := targetkit.For(d.Paths)
 	decisions, err := d.Decisions(f.Manifest)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	installed := map[string]bool{}
 	active := map[string]bool{}
@@ -188,13 +188,18 @@ func (d *Deps) checksWith(_ context.Context, f *Fetched, plan *apply.Plan) ([]do
 	// managed: from the read-only plan.
 	checks = append(checks, doctor.ManagedCheck(home, plan))
 
-	// duplicate_skills and unmanaged_skills.
+	// duplicate_skills and unmanaged_skills. The same scan gives the report's local_skills IDs (valid, sorted,
+	// unique: Skills lists Local sorted by ID).
 	sr, err := doctor.Skills(tp, d.Paths, installed)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	checks = append(checks, doctor.DuplicateSkillsCheck(home, sr.Duplicates))
 	checks = append(checks, doctor.UnmanagedSkillsCheck(sr.Local))
+	localSkills := make([]string, 0, len(sr.Local))
+	for _, l := range sr.Local {
+		localSkills = append(localSkills, l.ID)
+	}
 
 	// codex_override.
 	_, overrideErr := os.Lstat(filepath.Join(tp.CodexDir(), "AGENTS.override.md"))
@@ -206,7 +211,7 @@ func (d *Deps) checksWith(_ context.Context, f *Fetched, plan *apply.Plan) ([]do
 	// permissions: check quiver's own files and directories.
 	permIssues, err := doctor.CheckPerms(d.Paths)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	checks = append(checks, doctor.PermissionsCheck(home, permIssues))
 
@@ -217,10 +222,10 @@ func (d *Deps) checksWith(_ context.Context, f *Fetched, plan *apply.Plan) ([]do
 	// lock: is a sync running now? Never creates sync.lock.
 	held, err := d.lockHeld()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	checks = append(checks, doctor.LockCheck(held))
-	return checks, nil
+	return checks, localSkills, nil
 }
 
 // importCheck builds the import check from import.json (read without clearing a foreign journal), the
@@ -257,22 +262,22 @@ func (d *Deps) importCheck(home string, plan *apply.Plan) doctor.Check {
 	return doctor.ImportCheck(home, opts)
 }
 
-// fixAndCheck runs the checks, the fixes under the lock, then the checks again; it returns the final checks and
-// what the fixes did.
-func (d *Deps) fixAndCheck(ctx context.Context, f *Fetched) (checks []doctor.Check, fixed []doctor.Fixed, fixErrs []string, err error) {
+// fixAndCheck runs the checks, the fixes under the lock, then the checks again; it returns the final checks
+// (with their unmanaged skill IDs) and what the fixes did.
+func (d *Deps) fixAndCheck(ctx context.Context, f *Fetched) (checks []doctor.Check, localSkills []string, fixed []doctor.Fixed, fixErrs []string, err error) {
 	checks, e, plan, err := d.doctorChecks(ctx, f)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	fixed, fixErrs, err = d.doctorFix(ctx, f, checks, e, plan)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	checks, err = d.checks(ctx, f)
+	checks, localSkills, err = d.checks(ctx, f)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return checks, fixed, fixErrs, nil
+	return checks, localSkills, fixed, fixErrs, nil
 }
 
 // doctorFix repairs what doctor can, under the sync lock (the caller holds it): missing items deleted outside
@@ -527,10 +532,12 @@ func doctorReport(res *DoctorResult, localSkills []string) api.Report {
 	return rep
 }
 
-// Report limits (internal/domain/machines/report.go; the server rejects more).
+// Report limits: the server's (docs/04, "POST /api/v1/machines/me/report", and
+// internal/domain/machines/report.go: at most 200 items per list and 500 local skills; the byte limits of
+// ReportItem). The CLI keeps its own copy so it never imports the server's domain package.
 const (
-	maxReportItems     = machines.MaxReportItems
-	maxLocalSkills     = machines.MaxLocalSkills
+	maxReportItems     = 200
+	maxLocalSkills     = 500
 	maxItemTarget      = 64
 	maxItemKind        = 64
 	maxItemPath        = 1024

@@ -376,7 +376,7 @@ notes from the manifest.
 `secrets`, `lock`. Finding kinds: `cli_version_unchecked`, `drift`, `conflict`, `missing`, `adopt`, `error`,
 `pending`, `left_alone`, `duplicate_id`, `different_content`, `local_skill`, `codex_override`, `stale_journal`,
 `pending_switch_over`, `kept_retirement`, `retire_leftover`, `originals`, `permissions`, `plain_text_secret`,
-`unreadable_config`, `sync_running`.
+`unreadable_config`, `sync_running`, `offline`.
 
 ## Import (first run on an existing machine)
 
