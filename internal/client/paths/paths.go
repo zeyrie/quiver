@@ -21,6 +21,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/zeyrie/quiver/internal/client/fsx"
 )
@@ -100,12 +102,17 @@ func Resolve(getenv func(string) string) (Paths, error) {
 		if containsHome(l.Dir, home) {
 			// Quiver treats its directories as its own (it removes and rebuilds parts of them), so none of them
 			// can be the home directory or contain it.
+			linked := ""
+			if fsx.ResolveExisting(l.Dir) != l.Dir {
+				linked = " or where the directory links to (" + fsx.ResolveExisting(l.Dir) + ")"
+			}
 			if p.QuiverHome != "" {
 				return Paths{}, fmt.Errorf("QUIVER_HOME (%s) is your home directory or contains it; unset QUIVER_HOME, "+
-					"or set it to a new, empty directory such as %s", l.Dir, filepath.Join(home, "quiver-test"))
+					"or set it to a new, empty directory such as %s; check QUIVER_HOME%s", l.Dir,
+					filepath.Join(home, "quiver-test"), linked)
 			}
-			return Paths{}, fmt.Errorf("quiver's %s directory (%s) is your home directory or contains it; check %s",
-				l.Kind, l.Dir, l.Env)
+			return Paths{}, fmt.Errorf("quiver's %s directory (%s) is your home directory or contains it; check %s%s",
+				l.Kind, l.Dir, l.Env, linked)
 		}
 	}
 	return p, nil
@@ -242,48 +249,86 @@ func (p Paths) Logs() string { return filepath.Join(p.StateDir, "logs") }
 // BlobStore is the content-addressed blob cache.
 func (p Paths) BlobStore() string { return filepath.Join(p.CacheDir, "store") }
 
-// quiverNames are the entries quiver creates in its directories; with QUIVER_HOME they all share one.
-var quiverNames = map[string]bool{
-	"config.toml": true, "skills": true, "rendered": true, "secrets": true, "work": true, "state.json": true,
-	"manifest.json": true, "sync.lock": true, "backups": true, "keyring": true, "logs": true, "store": true,
+// MarkerFile is the marker quiver writes into a QUIVER_HOME it owns. Only a QUIVER_HOME that is empty or holds
+// this marker (a regular file) is used; the XDG directories always end in /quiver and need none.
+const MarkerFile = ".quiver-home"
+
+// markerContent is the marker's content: a format version and a one-line explanation.
+const markerContent = "quiver-home 1: quiver owns this directory (QUIVER_HOME) and may change or delete anything in it.\n"
+
+// ErrNotQuiverHome means QUIVER_HOME points at an existing directory quiver didn't make.
+var ErrNotQuiverHome = errors.New("QUIVER_HOME is a directory quiver didn't make")
+
+// validMarker reports whether data is a marker quiver wrote: the current content, any version of the
+// "quiver-home N:" line, or a prefix of the current content (a concurrent run is still writing it, or a crash
+// interrupted the write; quiver created it with O_EXCL in an empty directory either way).
+func validMarker(data string) bool {
+	if strings.HasPrefix(markerContent, data) {
+		return true
+	}
+	var v int
+	_, err := fmt.Sscanf(data, "quiver-home %d:", &v)
+	return err == nil && v > 0
 }
 
-// ErrNotQuiverHome means QUIVER_HOME points at an existing directory that holds other things.
-var ErrNotQuiverHome = errors.New("QUIVER_HOME is a directory with other files in it")
-
-// checkQuiverHome decides whether an existing QUIVER_HOME may be used (and made private): it must be empty,
-// hold only quiver's own entries, or already hold quiver's state.json. Quiver never takes over (and chmods
-// 700) a directory such as ~/Documents.
-func checkQuiverHome(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+// claimQuiverHome makes sure dir is a QUIVER_HOME quiver owns, before anything else is created in it: it
+// creates dir (700) if missing, writes the marker into an empty dir, accepts a dir holding a valid marker, and
+// refuses anything else (a directory with other files, a marker that's a symlink or not quiver's). The marker
+// is created with O_EXCL, so concurrent runs agree: one writes it, the others find it.
+func claimQuiverHome(dir string) error {
+	if err := ensureDir(dir, 0o700); err != nil {
 		return err
 	}
-	ours := true
-	for _, e := range entries {
-		if e.Name() == "state.json" {
+	marker := filepath.Join(dir, MarkerFile)
+	refuse := func(why string) error {
+		return fmt.Errorf("%w: %s %s. Set QUIVER_HOME to a new or empty directory, or unset it to use the XDG "+
+			"directories", ErrNotQuiverHome, dir, why)
+	}
+	for attempt := 0; ; attempt++ {
+		switch fi, err := os.Lstat(marker); {
+		case err == nil:
+			if !fi.Mode().IsRegular() {
+				return refuse("has a " + MarkerFile + " that isn't a regular file")
+			}
+			data, err := os.ReadFile(marker) // #nosec G304 -- quiver's marker
+			if err != nil {
+				return err
+			}
+			if !validMarker(string(data)) {
+				return refuse("has a " + MarkerFile + " quiver didn't write")
+			}
+			return nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			if attempt < 2 && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == MarkerFile }) {
+				continue // another run wrote the marker after our Lstat: check it
+			}
+			return refuse("isn't empty and has no " + MarkerFile + " marker, so quiver didn't make it")
+		}
+		err = fsx.CreateExclusive(marker, []byte(markerContent), 0o600)
+		if err == nil {
 			return nil
 		}
-		if !quiverNames[e.Name()] {
-			ours = false
+		if !errors.Is(err, fs.ErrExist) || attempt >= 2 {
+			return err
 		}
+		// Another run created it between our checks: look at what's there now.
 	}
-	if ours {
-		return nil
-	}
-	return fmt.Errorf("%w: %s isn't empty and isn't one quiver made. Set QUIVER_HOME to a new or empty "+
-		"directory, or unset it to use the XDG directories", ErrNotQuiverHome, dir)
 }
 
 // Ensure creates the layout with the right permissions. It's safe to run repeatedly. The XDG base
 // directories themselves (~/.config, ~/.local/share, …) are created 700 if missing, as the XDG spec asks,
-// and never changed when they exist. An existing QUIVER_HOME is used only if checkQuiverHome allows it.
+// and never changed when they exist. With QUIVER_HOME, claimQuiverHome runs first: an existing directory is
+// used only when it's empty or holds quiver's marker.
 func (p Paths) Ensure() error {
 	if p.QuiverHome != "" {
-		if err := checkQuiverHome(p.QuiverHome); err != nil {
+		if err := claimQuiverHome(p.QuiverHome); err != nil {
 			return err
 		}
 	}

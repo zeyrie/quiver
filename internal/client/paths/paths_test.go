@@ -2,9 +2,12 @@ package paths
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -280,61 +283,208 @@ func TestQuiverHomeErrorSuggestsUnsetOrNewDir(t *testing.T) {
 	}
 }
 
-func TestEnsureQuiverHomeTakeover(t *testing.T) {
-	cases := []struct {
-		name   string
-		files  []string // entries created before Ensure (dirs end in /)
-		mode   os.FileMode
-		refuse bool
-	}{
-		{"missing", nil, 0, false},
-		{"empty", []string{}, 0o755, false},
-		{"only quiver's entries", []string{"config.toml", "skills/", "store/"}, 0o755, false},
-		{"quiver's state.json among other files", []string{"state.json", "notes.txt"}, 0o755, false},
-		{"someone else's files", []string{"notes.txt", "Photos/"}, 0o755, true},
-		{"someone else's files next to quiver's", []string{"config.toml", "notes.txt"}, 0o755, true},
+// dirState describes a directory tree: every entry's path, mode and (for files) content, links' targets.
+func dirState(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %v", p, fi.Mode())
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			l, _ := os.Readlink(p)
+			fmt.Fprintf(&b, " -> %s", l)
+		case fi.Mode().IsRegular():
+			data, _ := os.ReadFile(p) // #nosec G304 -- test file
+			fmt.Fprintf(&b, " %q", data)
+		}
+		b.WriteString("\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
+	return b.String()
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		mkdir(t, filepath.Dir(path))
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil { // #nosec G306 -- test file
+			t.Fatal(err)
+		}
+	}
+}
+
+// A QUIVER_HOME that isn't empty and has no marker is refused and left exactly as it was: lookalike names
+// (the review's repro a) and a user's own state.json (repro b) included.
+func TestEnsureRefusesDirectoriesQuiverDidntMake(t *testing.T) {
+	cases := map[string]map[string]string{
+		"lookalike names (config.toml, secrets/)": {"config.toml": "mine = true\n", "secrets/mine": "s3cret\n"},
+		"someone's state.json plus another file":  {"state.json": `{"x":1}`, "notes.txt": "hi\n"},
+		"only a state.json":                       {"state.json": `{"x":1}`},
+		"someone else's files":                    {"notes.txt": "hi\n", "Photos/a.jpg": "jpg"},
+		"a marker quiver didn't write":            {MarkerFile: "not quiver's\n"},
+	}
+	for name, files := range cases {
+		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			qh := filepath.Join(root, "qh")
-			if c.files != nil {
-				mkdir(t, qh)
-				if err := os.Chmod(qh, c.mode); err != nil {
-					t.Fatal(err)
-				}
-				for _, f := range c.files {
-					if strings.HasSuffix(f, "/") {
-						mkdir(t, filepath.Join(qh, f))
-					} else if err := os.WriteFile(filepath.Join(qh, f), nil, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			err := InOne(root, qh).Ensure()
-			if c.refuse {
-				if !errors.Is(err, ErrNotQuiverHome) || !strings.Contains(err.Error(), "new or empty") {
-					t.Fatalf("Ensure = %v, want ErrNotQuiverHome", err)
-				}
-				if got := mode(t, qh); got != c.mode {
-					t.Errorf("mode changed to %v", got)
-				}
-				if _, err := os.Stat(filepath.Join(qh, "backups")); !os.IsNotExist(err) {
-					t.Error("created quiver's directories in someone else's directory")
-				}
-				return
-			}
-			if err != nil {
+			qh := mkdir(t, filepath.Join(root, "qh"))
+			writeFiles(t, qh, files)
+			if err := os.Chmod(qh, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if got := mode(t, qh); got != 0o700 {
-				t.Errorf("mode %v, want 700", got)
+			before := dirState(t, qh)
+			err := InOne(root, qh).Ensure()
+			if !errors.Is(err, ErrNotQuiverHome) || !strings.Contains(err.Error(), "new or empty directory") {
+				t.Fatalf("Ensure = %v, want ErrNotQuiverHome", err)
 			}
-			// Running again (now holding quiver's layout, no state.json yet) still works.
-			if err := InOne(root, qh).Ensure(); err != nil {
-				t.Fatalf("second Ensure: %v", err)
+			if after := dirState(t, qh); after != before {
+				t.Fatalf("the directory changed:\nbefore:\n%s\nafter:\n%s", before, after)
 			}
 		})
+	}
+}
+
+func TestEnsureWritesMarkerAndAcceptsIt(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		root := t.TempDir()
+		qh := filepath.Join(root, "qh")
+		if existing {
+			mkdir(t, qh) // empty
+		}
+		if err := InOne(root, qh).Ensure(); err != nil {
+			t.Fatalf("existing=%v: %v", existing, err)
+		}
+		marker := filepath.Join(qh, MarkerFile)
+		fi, err := os.Lstat(marker)
+		if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("existing=%v: marker %v %v, want a 600 file", existing, fi, err)
+		}
+		if data, _ := os.ReadFile(marker); string(data) != markerContent || !strings.HasPrefix(string(data), "quiver-home 1:") {
+			t.Fatalf("marker content %q", data)
+		}
+		if got := mode(t, qh); got != 0o700 {
+			t.Fatalf("existing=%v: QUIVER_HOME mode %v, want 700", existing, got)
+		}
+		// Later runs (quiver's layout, no state.json yet, plus files of its own) are accepted by the marker.
+		writeFiles(t, qh, map[string]string{"config.toml": "x", "anything-quiver-adds-later": "y"})
+		if err := InOne(root, qh).Ensure(); err != nil {
+			t.Fatalf("existing=%v: second Ensure: %v", existing, err)
+		}
+	}
+	// A partial marker (a crash or a concurrent writer) and another format version are quiver's.
+	for _, content := range []string{"", "quiver-home 1: quiver ow", "quiver-home 2: newer\n"} {
+		root := t.TempDir()
+		qh := mkdir(t, filepath.Join(root, "qh"))
+		writeFiles(t, qh, map[string]string{MarkerFile: content, "state.json": "{}"})
+		if err := InOne(root, qh).Ensure(); err != nil {
+			t.Errorf("marker %q refused: %v", content, err)
+		}
+	}
+}
+
+func TestEnsureRefusesSymlinkMarker(t *testing.T) {
+	root := t.TempDir()
+	elsewhere := filepath.Join(root, "elsewhere")
+	writeFiles(t, root, map[string]string{"elsewhere": markerContent})
+	qh := mkdir(t, filepath.Join(root, "qh"))
+	symlink(t, elsewhere, filepath.Join(qh, MarkerFile))
+	before := dirState(t, qh)
+	if err := InOne(root, qh).Ensure(); !errors.Is(err, ErrNotQuiverHome) || !strings.Contains(err.Error(), "isn't a regular file") {
+		t.Fatalf("Ensure = %v", err)
+	}
+	if after := dirState(t, qh); after != before {
+		t.Fatalf("the directory changed:\n%s\n%s", before, after)
+	}
+	// A dangling symlink as the marker too.
+	qh2 := mkdir(t, filepath.Join(root, "qh2"))
+	symlink(t, filepath.Join(root, "missing"), filepath.Join(qh2, MarkerFile))
+	if err := InOne(root, qh2).Ensure(); !errors.Is(err, ErrNotQuiverHome) {
+		t.Fatalf("dangling marker link: %v", err)
+	}
+}
+
+func TestEnsureConcurrentClaims(t *testing.T) {
+	for range 20 {
+		root := t.TempDir()
+		qh := mkdir(t, filepath.Join(root, "qh"))
+		const n = 4
+		errs := make(chan error, n)
+		var start sync.WaitGroup
+		start.Add(1)
+		for range n {
+			go func() {
+				start.Wait()
+				errs <- InOne(root, qh).Ensure()
+			}()
+		}
+		start.Done()
+		for range n {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent Ensure: %v", err)
+			}
+		}
+		entries, err := os.ReadDir(qh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		markers := 0
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), MarkerFile) {
+				markers++
+			}
+		}
+		if markers != 1 {
+			t.Fatalf("%d marker files: %v", markers, entries)
+		}
+		if data, _ := os.ReadFile(filepath.Join(qh, MarkerFile)); string(data) != markerContent {
+			t.Fatalf("marker content %q", data)
+		}
+	}
+}
+
+// The XDG directories need no marker: they always end in /quiver.
+func TestXDGDirsHaveNoMarker(t *testing.T) {
+	root := t.TempDir()
+	p, err := Resolve(env(map[string]string{"HOME": root}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range p.Locations() {
+		if _, err := os.Lstat(filepath.Join(l.Dir, MarkerFile)); !os.IsNotExist(err) {
+			t.Errorf("marker in %s", l.Dir)
+		}
+	}
+}
+
+func TestSymlinkedDirErrorNamesTheLink(t *testing.T) {
+	root := realTemp(t)
+	qhome := mkdir(t, filepath.Join(root, "x", "quiver"))
+	link := symlink(t, filepath.Join(root, "x"), filepath.Join(root, "link-to-x"))
+	_, err := Resolve(env(map[string]string{"HOME": qhome, "XDG_CONFIG_HOME": link}))
+	if err == nil || !strings.Contains(err.Error(), "check XDG_CONFIG_HOME or where the directory links to") {
+		t.Fatalf("error: %v", err)
+	}
+	_, err = Resolve(env(map[string]string{"HOME": qhome, "QUIVER_HOME": filepath.Join(link, "quiver")}))
+	if err == nil || !strings.Contains(err.Error(), "check QUIVER_HOME or where the directory links to") {
+		t.Fatalf("QUIVER_HOME error: %v", err)
+	}
+	// Not a link: no such hint.
+	_, err = Resolve(env(map[string]string{"HOME": qhome, "XDG_CONFIG_HOME": filepath.Join(root, "x")}))
+	if err == nil || strings.Contains(err.Error(), "links to") {
+		t.Fatalf("plain dir error: %v", err)
 	}
 }
 

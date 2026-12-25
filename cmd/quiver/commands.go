@@ -11,8 +11,10 @@ import (
 
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/machine"
 	"github.com/zeyrie/quiver/internal/client/paths"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 	"github.com/zeyrie/quiver/internal/client/textdiff"
 )
 
@@ -108,6 +110,9 @@ func (a *app) syncCmd() *cobra.Command {
 			d, err := a.deps()
 			if err != nil {
 				return err
+			}
+			if dir := openCodeOutsideHome(d.Paths); dir != "" {
+				a.warn("Warning: OpenCode's config directory %s is outside your home directory (XDG_CONFIG_HOME); quiver writes OpenCode's files there.", dir)
 			}
 			unlock, err := d.Lock()
 			if err != nil {
@@ -279,6 +284,8 @@ func (a *app) statusCmd() *cobra.Command {
 					"last_sync": s.LastSync, "syncs": s.Syncs, "managed_items": s.ManagedItems,
 					"cached_revision": s.CachedRevision, "cached_at": s.CachedAt,
 					"locations": locationsJSON(d.Paths), "quiver_home": d.Paths.QuiverHome,
+					"opencode_config_dir":          targetkit.For(d.Paths).OpenCodeConfigDir(),
+					"opencode_config_outside_home": openCodeOutsideHome(d.Paths) != "",
 				}
 				if s.Plan != nil {
 					out["pending"] = planJSON(s.Plan)
@@ -433,8 +440,25 @@ func keychainName(kind, keyring string) string {
 	}
 }
 
-// printLocations prints where quiver keeps its files, and whether QUIVER_HOME put them all in one place.
+// openCodeOutsideHome returns OpenCode's config directory when it resolves outside $HOME, and "" otherwise.
+// That's legitimate with XDG_CONFIG_HOME elsewhere, but it's also what a fake HOME with the real
+// XDG_CONFIG_HOME looks like, which would make quiver write the real OpenCode config; so it's pointed out.
+func openCodeOutsideHome(p paths.Paths) string {
+	dir := targetkit.For(p).OpenCodeConfigDir()
+	if fsx.Within(p.Home, dir) || fsx.Within(fsx.ResolveExisting(p.Home), fsx.ResolveExisting(dir)) {
+		return ""
+	}
+	return dir
+}
+
+// printLocations prints where quiver keeps its files, whether QUIVER_HOME put them all in one place, and a
+// note when OpenCode's config is outside the home directory.
 func (a *app) printLocations(p paths.Paths) {
+	defer func() {
+		if dir := openCodeOutsideHome(p); dir != "" {
+			a.say("Note:     OpenCode's config directory %s is outside your home directory (XDG_CONFIG_HOME); quiver writes OpenCode's files there.", dir)
+		}
+	}()
 	if p.QuiverHome != "" {
 		a.say("Files:    all in %s (QUIVER_HOME)", apply.Tilde(p.Home, p.QuiverHome))
 		return

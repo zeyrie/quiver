@@ -168,9 +168,13 @@ func TestProtectedAndWatchedDirs(t *testing.T) {
 		}
 	}
 
-	// The real OpenCode config is write-protected but not compared (OpenCode may change it meanwhile).
+	// The real OpenCode config is write-protected but not compared (OpenCode may change it meanwhile); only
+	// that exact directory is left out, not anything else named opencode.
 	if slices.Contains(watch, "/dots/config/opencode") {
 		t.Error("the real OpenCode config dir is watched")
+	}
+	if w := watchedDirs(nil, map[string]string{paths.EnvQuiverHome: "/work/opencode", paths.EnvConfigHome: "/dots/config"}); !slices.Contains(w, "/work/opencode") {
+		t.Errorf("a QUIVER_HOME named opencode isn't watched: %v", w)
 	}
 
 	// Without QUIVER_HOME, the directories the real XDG values resolve to are watched.

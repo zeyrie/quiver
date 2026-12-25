@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -275,5 +277,114 @@ func TestIgnoredXDGWarning(t *testing.T) {
 	var v map[string]any
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatalf("--json output isn't JSON: %v\n%s", err, out)
+	}
+}
+
+// treeState describes a directory tree (paths, modes, file contents) to check it wasn't changed.
+func treeState(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(&b, "%s %v", p, fi.Mode())
+		if fi.Mode().IsRegular() {
+			data, _ := os.ReadFile(p) // #nosec G304 -- test file
+			fmt.Fprintf(&b, " %q", data)
+		}
+		b.WriteString("\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// The review's repros: a QUIVER_HOME quiver didn't make is refused by every command that writes, and left
+// exactly as it was: (a) lookalike names (a user's config.toml and secrets/), with unenroll --yes, which
+// would delete them; (b) a user's own state.json, with sync --yes, which would overwrite it.
+func TestQuiverHomeNotTakenOver(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		args  []string
+	}{
+		{"lookalike names", map[string]string{"config.toml": "server_url = \"https://mine\"\nmachine_id = \"x\"\n", "secrets/mine": "s3cret\n"}, []string{"unenroll", "--yes"}},
+		{"someone's state.json", map[string]string{"state.json": `{"x":1}`, "notes.txt": "hi\n"}, []string{"sync", "--yes"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCLILayout(t, clienttest.LayoutQuiverHome)
+			qh := c.sb.Paths.QuiverHome
+			for name, content := range tc.files {
+				c.sb.WriteFile(t, filepath.Join(qh, name), content)
+			}
+			if err := os.Chmod(qh, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			before := treeState(t, qh)
+			for _, args := range [][]string{tc.args, {"sync", "--yes"}} {
+				_, errOut, code := c.run(args...)
+				if code == 0 || !strings.Contains(errOut, "didn't make") || !strings.Contains(errOut, "new or empty directory") {
+					t.Errorf("quiver %v: exit %d, %s", args, code, errOut)
+				}
+			}
+			// enroll fails too (with the lookalike config.toml it reads it and says the machine is enrolled;
+			// either way it writes nothing).
+			if _, errOut, code := c.run("enroll", c.srv.URL); code == 0 {
+				t.Errorf("enroll succeeded: %s", errOut)
+			}
+			if after := treeState(t, qh); after != before {
+				t.Fatalf("QUIVER_HOME changed:\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+// TestOpenCodeOutsideHomeBackstop: when OpenCode's config resolves outside $HOME (a fake HOME with a real
+// XDG_CONFIG_HOME looks like this), status shows a note and sync warns once on stderr, never in --json.
+func TestOpenCodeOutsideHomeBackstop(t *testing.T) {
+	c := newCLILayout(t, clienttest.LayoutXDG)
+	c.getenv = os.Getenv
+	oc := targetkit.For(c.sb.Paths).OpenCodeConfigDir()
+	c.profile(1, "Be kind.\n")
+	c.enroll()
+
+	out := c.mustRun("status")
+	if !strings.Contains(out, "Note:     OpenCode's config directory "+oc+" is outside your home directory") {
+		t.Errorf("status has no note:\n%s", out)
+	}
+	var st map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("status", "--json")), &st); err != nil || st["opencode_config_outside_home"] != true || st["opencode_config_dir"] != oc {
+		t.Errorf("status --json: %v %v", st, err)
+	}
+
+	stdout, stderr, code := c.run("sync", "--yes")
+	if code != 0 {
+		t.Fatalf("sync: %d %s", code, stderr)
+	}
+	if n := strings.Count(stderr, "Warning: OpenCode's config directory "+oc); n != 1 || strings.Contains(stdout, "Warning") {
+		t.Errorf("sync warned %d times on stderr (stdout %q):\n%s", n, stdout, stderr)
+	}
+	stdout, stderr, code = c.run("sync", "--yes", "--json")
+	if code != 0 || strings.Contains(stdout, "Warning") || strings.Contains(stderr, "Warning") {
+		t.Errorf("sync --json: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
+	// The usual case, OpenCode's config under HOME: no note, no warning.
+	d := newCLI(t)
+	d.profile(1, "Be kind.\n")
+	d.enroll()
+	if out := d.mustRun("status"); strings.Contains(out, "Note:") {
+		t.Errorf("note with OpenCode's config under HOME:\n%s", out)
+	}
+	if _, stderr, _ := d.run("sync", "--yes"); strings.Contains(stderr, "OpenCode's config directory") {
+		t.Errorf("warning with OpenCode's config under HOME:\n%s", stderr)
 	}
 }

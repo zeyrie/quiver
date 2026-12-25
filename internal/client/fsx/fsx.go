@@ -142,6 +142,32 @@ func WriteFileAtomic(path string, data []byte, mode fs.FileMode, sync bool) erro
 	return nil
 }
 
+// CreateExclusive creates path with data and mode, failing (with an error matching fs.ErrExist) when anything
+// is already there, including a symlink: O_CREATE|O_EXCL never follows one. The file is flushed to disk.
+// Concurrent callers can rely on exactly one of them creating it.
+func CreateExclusive(path string, data []byte, mode fs.FileMode) error {
+	if err := Check(path); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode) // #nosec G304 -- quiver's own file
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(path)
+		return werr
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
 // SyncDir flushes a directory's entries to disk (after creating or renaming files in it).
 func SyncDir(dir string) { syncDir(dir) }
 

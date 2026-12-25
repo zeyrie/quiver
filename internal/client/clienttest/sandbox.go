@@ -95,10 +95,14 @@ func watchedDirs(homes []string, env map[string]string) []string {
 			}
 		}
 	}
+	// The real $XDG_CONFIG_HOME/opencode is only write-protected, not compared: OpenCode itself may change it
+	// while the tests run. Everything else protected is watched.
+	realOpenCode := ""
+	if ch := env[paths.EnvConfigHome]; filepath.IsAbs(ch) {
+		realOpenCode = filepath.Join(filepath.Clean(ch), "opencode")
+	}
 	for _, d := range protectedDirs(nil, env) {
-		// The real OpenCode config is only write-protected, not compared: OpenCode itself may change it
-		// while the tests run.
-		if filepath.Base(d) != "opencode" {
+		if d != realOpenCode {
 			out = append(out, d)
 		}
 	}
