@@ -327,9 +327,9 @@ Phase 1 checks, in this order:
    authorization or credential, or whose words include `key`. A key whose last word names a hash, id or
    revision (`hash`, `digest`, `commit`, `checksum`, `sha*`, `id`, `uuid`, `etag`, `rev`, `revision`), or a
    public key, is not a secret-looking field; a UUID or lower-case-hex value is a finding only under a
-   secret-looking key (a UUID directly, hex with entropy ≥ 3.5). A command-line argument array is checked too,
-   whatever its element types: the value after `--token`, `--api-key`, `--password`, `--key`, … or
-   `--token=VALUE` is a secret when it is at least 8 characters and isn't a reference, an environment variable
+   secret-looking key (a UUID directly, hex with entropy ≥ 3.0: random hex measures about 3.66). A
+   command-line argument array is checked too, whatever its element types: the value after `--token`,
+   `--api-key`, `--password`, `--key`, … or `--token=VALUE` is a secret when it is at least 8 characters and isn't a reference, an environment variable
    name or a placeholder (a non-string there yields nothing). Each finding is a problem naming the file and key
    path and the kind of value, never the value, a prefix, a suffix or its length; a key path segment that is
    itself a secret or a high-entropy value becomes `<redacted>`; the fix says to remove it and rotate it. A file

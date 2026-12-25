@@ -41,6 +41,8 @@ func TestClassifyProperty(t *testing.T) {
 			{"high entropy", "Authorization", "h", nonPlaceholder(func() string { return "h" + randPart(31) })[1:], "", KindHighEntropy},
 			{"url query", "u", "https://example.com/cb?token=", randPart(24), "", KindURLQuery},
 			{"signed web token", "jwt", "", jwt, "", KindJWT},
+			{"hex api key", "api_key", "", randHex(32), "", KindHighEntropy},
+			{"uuid api key", "X_API_KEY", "", uuidOf(randHex(32)), "", KindHighEntropy},
 		}
 		for _, tc := range cases {
 			value := tc.prefix + tc.random + tc.after
@@ -102,3 +104,6 @@ func kindsOf(fs []finding) []string {
 	}
 	return out
 }
+
+// uuidOf formats 32 hex characters as a UUID.
+func uuidOf(h string) string { return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32] }

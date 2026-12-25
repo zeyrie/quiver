@@ -590,6 +590,8 @@ func TestExclusionsByLastWord(t *testing.T) {
 		{"high entropy under token_valid", "token_valid", randText(32)},
 		{"high entropy under api_key_valid", "api_key_valid", randText(32)},
 		{"high entropy under apiKeyValid", "apiKeyValid", randText(32)},
+		// 32 hex characters with 10 distinct, evenly used: entropy about 3.32, under the general 3.5 but over hexEntropy.
+		{"low-entropy random-looking hex under api_key", "api_key", "7c2e9a41f07c2e9a41f07c2e9a41f07c"},
 	} {
 		if kind, ok := classify(tc.key, tc.value); !ok || kind != KindHighEntropy {
 			t.Errorf("%s: classify(%q, …) = %q, %v; want %q", tc.name, tc.key, kind, ok, KindHighEntropy)
@@ -606,6 +608,9 @@ func TestExclusionsByLastWord(t *testing.T) {
 		{"revision_id", "revision_id", uuid},
 		{"digest", "digest", hex64},
 		{"etag", "etag", hex32},
+		// Placeholder hex: too few distinct characters, under any key.
+		{"zeros under api_key", "api_key", strings.Repeat("0", 32)},
+		{"repeated word under api_key", "api_key", strings.Repeat("deadbeef", 4)},
 	} {
 		if kind, ok := classify(tc.key, tc.value); ok {
 			t.Errorf("%s: classify(%q, …) = %q, want no finding", tc.name, tc.key, kind)
