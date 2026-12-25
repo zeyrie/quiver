@@ -98,6 +98,7 @@ func countJSON(tool, path string, servers func(map[string]any) []any) *MCPFile {
 		f.Problem = "can't read it"
 		return f
 	}
+	// Fixed messages only: hujson's and encoding/json's errors can quote the input, so they are discarded.
 	std, err := hujson.Standardize(data)
 	if err != nil {
 		f.Problem = "isn't valid JSON"

@@ -47,3 +47,32 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal("accepted a broken file")
 	}
 }
+
+// TestLoadErrorIsPositionOnly: a syntax error in config.toml (user-editable, dotfiles) names the line only,
+// never BurntSushi's error text, which can quote the offending text.
+func TestLoadErrorIsPositionOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const secret = "sk-proj-QWxhZGVFQmpZb0z0R2dtcU1kczlC"
+	content := "server_url = \"https://quiver.example\"\n" + `server_url = "x" junk ` + secret + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("accepted a broken config.toml")
+	}
+	if !strings.Contains(err.Error(), "reading "+path+": isn't valid TOML (line 2)") {
+		t.Errorf("error = %q, want the fixed message with line 2", err.Error())
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "QWxhZGVF") || strings.Contains(err.Error(), "cU1kczlC") {
+		t.Errorf("the error holds the value: %q", err.Error())
+	}
+	// Without a line (no position), the message is still fixed.
+	if err := os.WriteFile(path, []byte("= broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Load(path)
+	if err == nil || !strings.HasPrefix(err.Error(), "reading "+path+": isn't valid TOML") || strings.Contains(err.Error(), "broken") {
+		t.Errorf("error = %v", err)
+	}
+}

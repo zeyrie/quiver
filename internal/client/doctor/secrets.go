@@ -170,6 +170,8 @@ func readConfig(path string) (data []byte, problem string, present bool) {
 
 // scanJSON parses a JSON or JSONC document (comments and trailing commas allowed) into a tree and walks it.
 func scanJSON(data []byte) ([]finding, bool) {
+	// Fixed messages only: hujson's and encoding/json's errors can quote the input (a secret), so they are
+	// discarded here.
 	std, err := hujson.Standardize(data)
 	if err != nil {
 		return nil, false
@@ -192,6 +194,7 @@ func scanJSON(data []byte) ([]finding, bool) {
 
 // scanTOML parses a TOML document into a tree and walks it.
 func scanTOML(data []byte) ([]finding, bool) {
+	// Fixed messages only: BurntSushi's ParseError can quote the offending line, so it is discarded here.
 	var doc map[string]any
 	if _, err := toml.Decode(string(data), &doc); err != nil {
 		return nil, false

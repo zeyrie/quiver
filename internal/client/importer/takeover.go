@@ -320,6 +320,7 @@ func LoadJournal(stateDir string, b Binding) (j *Journal, cleared bool, err erro
 	}
 	var got Journal
 	if err := json.Unmarshal(data, &got); err != nil {
+		// Quiver's own journal: encoding/json's error quotes at most one character.
 		return nil, false, fmt.Errorf("%s is damaged (%w); move it aside to start over", JournalFile, err)
 	}
 	if got.Version > 1 {

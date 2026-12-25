@@ -81,6 +81,8 @@ func ValidSkillID(id string) bool { return len(id) <= 64 && skillID.MatchString(
 func Parse(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
+		// Server response (a manifest the user wrote in the console, not an agent config file):
+		// encoding/json's error quotes at most one character, not a value from a file on this machine.
 		return nil, fmt.Errorf("the manifest isn't valid JSON: %w", err)
 	}
 	for _, s := range m.Skills {
@@ -159,6 +161,7 @@ func foldPath(p string) string { return strings.ToLower(norm.NFC.String(p)) }
 func ParseTree(data []byte) ([]TreeEntry, error) {
 	var entries []TreeEntry
 	if err := json.Unmarshal(data, &entries); err != nil {
+		// Server response (a tree blob): encoding/json's error quotes at most one character.
 		return nil, fmt.Errorf("invalid tree: %w", err)
 	}
 	if len(entries) > MaxTreeFiles {

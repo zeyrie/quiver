@@ -54,7 +54,13 @@ func Load(path string) (Config, error) {
 	}
 	var c Config
 	if _, err := toml.Decode(string(data), &c); err != nil {
-		return Config{}, fmt.Errorf("reading %s: %w", path, err)
+		// config.toml is user-editable (dotfiles), so its parser error text (which can quote the offending
+		// line, a secret pasted in the wrong place say) never reaches an error message: position only.
+		var pe toml.ParseError
+		if errors.As(err, &pe) && pe.Position.Line > 0 {
+			return Config{}, fmt.Errorf("reading %s: isn't valid TOML (line %d)", path, pe.Position.Line)
+		}
+		return Config{}, fmt.Errorf("reading %s: isn't valid TOML", path)
 	}
 	return c, nil
 }

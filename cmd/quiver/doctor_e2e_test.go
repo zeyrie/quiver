@@ -739,3 +739,76 @@ func TestDoctorSecretsLeak(t *testing.T) {
 		}
 	}
 }
+
+// TestUnquotedSecretNeverLeaks: an unquoted fake secret in the synced opencode.json makes it invalid JSON. The
+// syntax error is reported by its line and column only: the value (or any window of its random part, up to 4
+// characters before the end) appears in no output, no report and no file under the state directory, for doctor,
+// doctor --json and sync.
+func TestUnquotedSecretNeverLeaks(t *testing.T) {
+	c := doctorAllTargets(t)
+	ocPath := c.home(".config/opencode/opencode.json")
+	// Distinctive random suffix: the random part is base62 with an upper-case base32 tail at the end.
+	random := doctorRand(16) + strings.ToUpper(doctorRand(24))
+	secret := "sk-proj-" + random
+	if err := os.WriteFile(ocPath, []byte("{\n  \"apiKey\": "+secret+"\n}\n"), 0o644); err != nil { // #nosec G306 -- test config
+		t.Fatal(err)
+	}
+	const wantPos = " (line 2, column 13)"
+
+	// doctor: human then --json; both exit 1.
+	out, errOut, code := c.run("doctor")
+	if code != 1 {
+		t.Fatalf("doctor: exit %d\n%s%s", code, out, errOut)
+	}
+	if !strings.Contains(out, "isn't valid JSON or JSONC"+wantPos) {
+		t.Errorf("doctor output lacks the position-only message:\n%s", out)
+	}
+	outJSON, errJSON, code := c.run("doctor", "--json")
+	if code != 1 {
+		t.Fatalf("doctor --json: exit %d\n%s%s", code, outJSON, errJSON)
+	}
+	doc := parseDoctor(t, outJSON)
+	errs := doc.check("managed").findings("error")
+	wantMsg := ocPath + ": reading instructions[]: the file isn't valid JSON or JSONC" + wantPos
+	if len(errs) != 1 || errs[0].Status != "problem" || errs[0].Target != "opencode" || errs[0].ItemKind != "config-edit" ||
+		errs[0].KeyPath != "instructions[]" || errs[0].Message != wantMsg {
+		t.Errorf("managed error finding = %+v, want message %q", errs, wantMsg)
+	}
+
+	// sync: the same error is reported, not the value.
+	syncOut, syncErr, code := c.run("sync", "--yes")
+	if code == 0 || !strings.Contains(syncOut+syncErr, "isn't valid JSON or JSONC"+wantPos) {
+		t.Errorf("sync (exit %d) lacks the position-only message:\n%s%s", code, syncOut, syncErr)
+	}
+	_, errSync, _ := c.run("sync", "--yes")
+
+	// Nothing holds the value, any 8-byte window of its random part, or its last 4 characters.
+	var blobs []string
+	blobs = append(blobs, c.outputs.String())
+	if rep, err := json.Marshal(c.srv.Reports()); err == nil {
+		blobs = append(blobs, string(rep))
+	}
+	_ = filepath.WalkDir(c.sb.Paths.StateDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- test sandbox
+			blobs = append(blobs, string(b))
+		}
+		return nil
+	})
+	blobs = append(blobs, errSync)
+	for _, blob := range blobs {
+		if strings.Contains(blob, secret) {
+			t.Fatalf("the secret value leaked into the output, a report or the state directory")
+		}
+		for i := 0; i+8 <= len(random); i++ {
+			if strings.Contains(blob, random[i:i+8]) {
+				t.Fatalf("an 8-byte window of the secret's random part leaked into the output, a report or the state directory")
+			}
+		}
+		if strings.Contains(blob, random[len(random)-4:]) {
+			t.Fatalf("the last 4 characters of the secret leaked into the output, a report or the state directory")
+		}
+	}
+}

@@ -309,6 +309,8 @@ func decodeError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	p := &Problem{Status: resp.StatusCode}
 	if strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		// The error is discarded and only the problem's own code and detail are shown (never echoed beyond
+		// them): a server's error body can't make us print a value from this machine.
 		_ = json.Unmarshal(body, p)
 		p.Status = resp.StatusCode
 	}
