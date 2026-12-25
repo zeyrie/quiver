@@ -468,6 +468,148 @@ components:
         - skill
         - current
       type: object
+    GrantCodeInputBody:
+      additionalProperties: false
+      properties:
+        user_code:
+          description: The code the CLI shows; case, spaces and dashes don't matter
+          examples:
+            - KXQM-BTRD
+          maxLength: 32
+          type: string
+      required:
+        - user_code
+      type: object
+    GrantHolder:
+      additionalProperties: false
+      properties:
+        hostname:
+          type: string
+        label:
+          type: string
+        platform:
+          type: string
+      required:
+        - label
+        - hostname
+        - platform
+      type: object
+    GrantInfo:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        decided_at:
+          format: date-time
+          type:
+            - string
+            - "null"
+        expires_at:
+          description: When the request expires; once issued, when the token stops working
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        issued_at:
+          format: date-time
+          type:
+            - string
+            - "null"
+        machine:
+          $ref: "#/components/schemas/GrantHolder"
+          description: The machine that asked
+        machine_id:
+          format: uuid
+          type: string
+        profile:
+          description: The profile slug the machine may move itself to with the token (import creates it)
+          type: string
+        purpose:
+          enum:
+            - import
+          type: string
+        status:
+          enum:
+            - pending
+            - approved
+            - denied
+            - issued
+            - revoked
+            - expired
+          type: string
+      required:
+        - id
+        - machine_id
+        - machine
+        - purpose
+        - profile
+        - status
+        - created_at
+        - expires_at
+        - decided_at
+        - issued_at
+      type: object
+    GrantOutputBody:
+      additionalProperties: false
+      properties:
+        grant:
+          $ref: "#/components/schemas/GrantInfo"
+      required:
+        - grant
+      type: object
+    GrantStarted:
+      additionalProperties: false
+      properties:
+        expires_in:
+          description: Seconds until the request expires
+          format: int64
+          type: integer
+        grant:
+          $ref: "#/components/schemas/GrantInfo"
+        interval:
+          description: Seconds to wait between pickups
+          format: int64
+          type: integer
+        user_code:
+          description: Code the person types or checks in the console
+          examples:
+            - KXQM-BTRD
+          type: string
+        verification_uri:
+          description: The console page that approves grants
+          type: string
+        verification_uri_complete:
+          description: The same page with the user code filled in
+          type: string
+      required:
+        - grant
+        - user_code
+        - verification_uri
+        - verification_uri_complete
+        - expires_in
+        - interval
+      type: object
+    GrantToken:
+      additionalProperties: false
+      properties:
+        expires_in:
+          description: Seconds until the token stops working
+          format: int64
+          type: integer
+        scopes:
+          items:
+            type: string
+          type: array
+        token:
+          description: The access token (qv_pat_…). Keep it in memory only; it is never shown again
+          type: string
+      required:
+        - token
+        - expires_in
+        - scopes
+      type: object
     InstructionResponse:
       additionalProperties: false
       properties:
@@ -1180,6 +1322,21 @@ components:
         - kind
         - path
       type: object
+    RequestGrantInputBody:
+      additionalProperties: false
+      properties:
+        profile:
+          description: Slug of the profile the machine will move itself to (it need not exist yet)
+          maxLength: 64
+          type: string
+        purpose:
+          enum:
+            - import
+          type: string
+      required:
+        - purpose
+        - profile
+      type: object
     RestoreSkillInputBody:
       additionalProperties: false
       properties:
@@ -1531,6 +1688,10 @@ components:
       in: cookie
       name: quiver_session
       type: apiKey
+    token:
+      description: "A personal access token (qv_pat_…) with scopes. So far only machine grants issue them: short-lived, library:write, approved in the console."
+      scheme: bearer
+      type: http
 info:
   description: The API of a Quiver server. The web console, the quiver CLI and agents all use it.
   title: Quiver API
@@ -1799,6 +1960,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Find blobs the server is missing
       tags:
         - Blobs
@@ -1862,6 +2024,7 @@ paths:
       security:
         - session: []
         - machine: []
+        - token: []
       summary: Fetch a blob
       tags:
         - Blobs
@@ -1925,6 +2088,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - token: []
       summary: Upload a blob
       tags:
         - Blobs
@@ -2240,6 +2404,131 @@ paths:
       summary: Deny an enrollment request
       tags:
         - Enrollment
+  /grants/approve:
+    post:
+      description: Needs TOTP step-up (403 step_up_required). The machine picks up its token on its next call.
+      operationId: approve-machine-grant
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantCodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantOutputBody"
+          description: OK
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Approve a pending grant by its user code
+      tags:
+        - Machine grants
+  /grants/deny:
+    post:
+      operationId: deny-machine-grant
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantCodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Deny a pending grant by its user code
+      tags:
+        - Machine grants
+  /grants/find:
+    post:
+      description: A wrong, expired, decided or another user's code is 404.
+      operationId: find-machine-grant
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantCodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Find a pending grant of one of your machines by its user code
+      tags:
+        - Machine grants
   /instructions:
     get:
       description: In position order, then slug.
@@ -2259,6 +2548,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: List instruction fragments
       tags:
         - Library
@@ -2286,6 +2576,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Create an instruction fragment
       tags:
         - Library
@@ -2316,6 +2607,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Get an instruction fragment
       tags:
         - Library
@@ -2351,6 +2643,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Change an instruction fragment's title, targets or position
       tags:
         - Library
@@ -2411,6 +2704,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - token: []
       summary: Add a new instruction version
       tags:
         - Library
@@ -2457,6 +2751,142 @@ paths:
       summary: The calling machine (machine token)
       tags:
         - Machines
+  /machines/me/grants:
+    post:
+      description: "For `quiver import`: a library:write token that may also move this machine to the named profile. The owner approves it in the console with TOTP step-up within 10 minutes, using the user code. The machine's earlier open grants end."
+      operationId: request-machine-grant
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestGrantInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantStarted"
+          description: Created
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - machine: []
+      summary: Ask for a short-lived access token (machine token)
+      tags:
+        - Machine grants
+  /machines/me/grants/{id}:
+    delete:
+      description: The token stops working at once. Ending an ended grant changes nothing.
+      operationId: revoke-machine-grant
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - machine: []
+      summary: End one of this machine's grants (machine token)
+      tags:
+        - Machine grants
+  /machines/me/grants/{id}/token:
+    post:
+      description: "428 authorization_pending: ask again after `interval` seconds. 410 expired_token. 403 access_denied. 400 invalid_grant: already picked up or revoked. The first call after approval returns the token, only once; it works for an hour."
+      operationId: pick-up-machine-grant
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantToken"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "410":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Gone
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "428":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Precondition Required
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - machine: []
+      summary: Pick up a grant's access token (machine token)
+      tags:
+        - Machine grants
   /machines/me/manifest:
     get:
       description: The resolved manifest of the machine's profile. The ETag is the profile revision; If-None-Match with it answers 304.
@@ -2568,6 +2998,7 @@ paths:
       tags:
         - Machines
     patch:
+      description: A signed-in user may rename any of their machines or move it to another of their profiles. A machine grant's access token (qv_pat_…) may only move the machine that asked for the grant to the profile the grant names.
       operationId: update-machine
       parameters:
         - in: path
@@ -2615,6 +3046,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - token: []
       summary: Rename a machine or move it to another profile
       tags:
         - Machines
@@ -2730,6 +3162,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: List profiles
       tags:
         - Profiles
@@ -2757,6 +3190,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Create a profile
       tags:
         - Profiles
@@ -2783,6 +3217,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Delete a profile
       tags:
         - Profiles
@@ -2811,6 +3246,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Get a profile
       tags:
         - Profiles
@@ -2846,6 +3282,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Change a profile
       tags:
         - Profiles
@@ -2883,6 +3320,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Preview a profile's rendered instructions file
       tags:
         - Profiles
@@ -2912,6 +3350,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Get a profile's items and revision
       tags:
         - Profiles
@@ -2971,6 +3410,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - token: []
       summary: Replace a profile's items
       tags:
         - Profiles
@@ -3001,6 +3441,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Preview a profile's manifest
       tags:
         - Profiles
@@ -3083,6 +3524,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: List skills
       tags:
         - Library
@@ -3173,6 +3615,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - token: []
       summary: Create a skill
       tags:
         - Library
@@ -3203,6 +3646,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Archive a skill
       tags:
         - Library
@@ -3231,6 +3675,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Get a skill
       tags:
         - Library
@@ -3266,6 +3711,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Change a skill's listing description
       tags:
         - Library
@@ -3296,6 +3742,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: List a skill's versions
       tags:
         - Library
@@ -3390,6 +3837,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - token: []
       summary: Push a new skill version
       tags:
         - Library
@@ -3434,6 +3882,7 @@ paths:
           description: Error
       security:
         - session: []
+        - token: []
       summary: Restore an old skill version
       tags:
         - Library

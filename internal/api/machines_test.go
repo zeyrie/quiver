@@ -211,7 +211,7 @@ func (e *machineEnv) checkNoLeaks() {
 	authtest.AssertNoLeak(e.t, "the events", all.String(), e.secrets...)
 	for _, b := range e.bodies {
 		// Answers that hand a code or token out carry it once; no other answer carries any.
-		if strings.Contains(b, `"device_code"`) || strings.Contains(b, `"token"`) {
+		if strings.Contains(b, `"device_code"`) || strings.Contains(b, `"token"`) || strings.Contains(b, `"user_code"`) {
 			continue
 		}
 		authtest.AssertNoLeak(e.t, "an answer", b, e.secrets...)
@@ -510,10 +510,12 @@ func TestMachineAuthentication(t *testing.T) {
 
 	// Valid.
 	expect[machineBody](t, e.cli("GET", "/machines/me", "", tok.Token), 200)
-	// Not a machine token at all: 401 unauthorized (the CLI keeps its files).
-	for _, bad := range []string{"qv_pat_" + strings.Repeat("A", 52), "garbage", strings.ToLower(tok.Token), tok.Token + "A"} {
+	// Not a machine token at all: 401 unauthorized (the CLI keeps its files). An unknown access token is 401
+	// token_expired, never machine_revoked.
+	for _, bad := range []string{"garbage", strings.ToLower(tok.Token), tok.Token + "A"} {
 		expectProblem(t, e.cli("GET", "/machines/me", "", bad), 401, "unauthorized")
 	}
+	expectProblem(t, e.cli("GET", "/machines/me", "", "qv_pat_"+strings.Repeat("A", 52)), 401, machines.CodeTokenExpired)
 	// Another scheme isn't a credential: a machine endpoint still needs a bearer token...
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("a:b"))
 	expectProblem(t, e.cli("GET", "/machines/me", "", "", "Authorization", basic), 401, "unauthorized")
@@ -743,7 +745,7 @@ func TestMachineOperationsDeclareAccess(t *testing.T) {
 	want := map[string]Access{
 		"enroll": AccessPublic, "enroll-poll": AccessPublic, "claim-enrollment": AccessUser, "list-enrollments": AccessUser,
 		"get-enrollment": AccessUser, "approve-enrollment": AccessUser, "deny-enrollment": AccessUser, "list-machines": AccessUser,
-		"get-machine": AccessUser, "update-machine": AccessUser, "revoke-machine": AccessUser, "get-machine-self": AccessMachine,
+		"get-machine": AccessUser, "update-machine": AccessUserOrToken, "revoke-machine": AccessUser, "get-machine-self": AccessMachine,
 		"get-machine-manifest": AccessMachine, "report-machine-sync": AccessMachine, "get-blob": AccessUserOrMachine,
 	}
 	for _, item := range hapi.OpenAPI().Paths {

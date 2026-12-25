@@ -203,6 +203,8 @@ func eventActor(a actor.Actor) events.Actor {
 		return events.Actor{Type: events.ActorUser, ID: a.ID}
 	case actor.Machine:
 		return events.Actor{Type: events.ActorMachine, ID: a.ID}
+	case actor.Token:
+		return events.Actor{Type: events.ActorToken, ID: a.ID}
 	default:
 		return events.System
 	}

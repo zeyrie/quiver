@@ -107,6 +107,23 @@ type Machine struct {
 	UpdatedAt           time.Time   `json:"updated_at"`
 }
 
+type MachineGrant struct {
+	ID           uuid.UUID  `json:"id"`
+	OwnerID      uuid.UUID  `json:"owner_id"`
+	MachineID    uuid.UUID  `json:"machine_id"`
+	Purpose      string     `json:"purpose"`
+	Profile      string     `json:"profile"`
+	UserCodeHash []byte     `json:"user_code_hash"`
+	Status       string     `json:"status"`
+	TokenHash    []byte     `json:"token_hash"`
+	ExpiresAt    time.Time  `json:"expires_at"`
+	DecidedAt    *time.Time `json:"decided_at"`
+	IssuedAt     *time.Time `json:"issued_at"`
+	RevokedAt    *time.Time `json:"revoked_at"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
 type MagicLink struct {
 	ID          uuid.UUID   `json:"id"`
 	UserID      uuid.UUID   `json:"user_id"`

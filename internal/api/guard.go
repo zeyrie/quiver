@@ -37,14 +37,19 @@ const (
 	AccessUser Access = "user"
 	// AccessMachine needs a machine token (Authorization: Bearer qv_dev_…). A session is refused.
 	AccessMachine Access = "machine"
-	// AccessUserOrMachine takes either; the domain decides what each may see (blob fetches).
+	// AccessUserOrMachine takes either; the domain decides what each may see (blob fetches). A personal access
+	// token is accepted too; the domain checks its scopes.
 	AccessUserOrMachine Access = "user_or_machine"
+	// AccessUserOrToken takes a session or a personal access token (Authorization: Bearer qv_pat_…): the library,
+	// profiles and blobs, and moving a machine. The domain checks the token's scopes. A machine token is refused.
+	AccessUserOrToken Access = "user_or_token"
 )
 
-// Security schemes in the OpenAPI document: the session cookie and the machine token.
+// Security schemes in the OpenAPI document: the session cookie, the machine token and personal access tokens.
 const (
 	securityScheme        = "session"
 	machineSecurityScheme = "machine"
+	tokenSecurityScheme   = "token"
 )
 
 func withAccess(op huma.Operation, a Access) huma.Operation {
@@ -58,7 +63,9 @@ func withAccess(op huma.Operation, a Access) huma.Operation {
 	case AccessMachine:
 		op.Security = []map[string][]string{{machineSecurityScheme: {}}}
 	case AccessUserOrMachine:
-		op.Security = []map[string][]string{{securityScheme: {}}, {machineSecurityScheme: {}}}
+		op.Security = []map[string][]string{{securityScheme: {}}, {machineSecurityScheme: {}}, {tokenSecurityScheme: {}}}
+	case AccessUserOrToken:
+		op.Security = []map[string][]string{{securityScheme: {}}, {tokenSecurityScheme: {}}}
 	}
 	return op
 }
@@ -121,8 +128,8 @@ func (g guard) middleware(ctx huma.Context, next func(huma.Context)) {
 			g.refuse(ctx, err)
 			return
 		}
-		if access == AccessUser {
-			g.refuse(ctx, apperr.Forbidden("", "machine tokens can only use the machine endpoints"))
+		if !bearerAllowed(access, who.Kind) {
+			g.refuse(ctx, apperr.Forbidden("", bearerRefusal(who.Kind)))
 			return
 		}
 		next(huma.WithValue(hctx, actorKey{}, who))
@@ -168,13 +175,35 @@ func bearerToken(r *http.Request) (string, bool) {
 	return strings.TrimSpace(token), true
 }
 
-// authenticateBearer turns a bearer token into its actor. Only machine tokens exist so far; personal access
-// tokens (qv_pat_) arrive later.
-func (g guard) authenticateBearer(ctx context.Context, token string) (actor.Actor, error) {
-	if g.machines == nil || !strings.HasPrefix(token, machines.TokenPrefix) {
-		return actor.Actor{}, apperr.Unauthorized("this kind of token isn't accepted here")
+// bearerAllowed says which bearer actors an access level takes: machine tokens only the machine endpoints and blob
+// fetches, personal access tokens only the library (and the machine move) and blob fetches.
+func bearerAllowed(access Access, kind actor.Kind) bool {
+	switch kind {
+	case actor.Machine:
+		return access == AccessMachine || access == AccessUserOrMachine
+	case actor.Token:
+		return access == AccessUserOrToken || access == AccessUserOrMachine
 	}
-	return g.machines.AuthenticateMachine(ctx, token)
+	return false
+}
+
+func bearerRefusal(kind actor.Kind) string {
+	if kind == actor.Token {
+		return "access tokens can only use the library, profile and blob endpoints"
+	}
+	return "machine tokens can only use the machine endpoints"
+}
+
+// authenticateBearer turns a bearer token into its actor: a machine token (qv_dev_) or a personal access token
+// (qv_pat_). The only personal access tokens so far are machine grants (internal/domain/machines/grants.go).
+func (g guard) authenticateBearer(ctx context.Context, token string) (actor.Actor, error) {
+	switch {
+	case g.machines != nil && strings.HasPrefix(token, machines.TokenPrefix):
+		return g.machines.AuthenticateMachine(ctx, token)
+	case g.machines != nil && strings.HasPrefix(token, machines.GrantTokenPrefix):
+		return g.machines.AuthenticateGrantToken(ctx, token)
+	}
+	return actor.Actor{}, apperr.Unauthorized("this kind of token isn't accepted here")
 }
 
 // refuse answers before the handler runs.

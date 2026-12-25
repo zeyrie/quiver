@@ -166,11 +166,20 @@ type UpdateInput struct {
 	Profile *string // slug of one of the user's profiles; active machines only
 }
 
-// Update renames a machine or moves it to another profile.
+// Update renames a machine or moves it to another profile. Besides the signed-in user, a grant token
+// (grants.go) may move the machine that asked for it to the profile its grant names, and do nothing else.
 func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in UpdateInput) (Machine, error) {
-	if err := requireUser(a); err != nil {
+	if a.Kind == actor.Token {
+		if a.OwnerID == (uuid.UUID{}) || a.ID == (uuid.UUID{}) {
+			return Machine{}, apperr.Unauthorized("sign in first")
+		}
+		if in.Label != nil {
+			return Machine{}, apperr.Forbidden("", "an access token can't rename machines")
+		}
+	} else if err := requireUser(a); err != nil {
 		return Machine{}, err
 	}
+	owner := a.OwnerID
 	var label string
 	if in.Label != nil {
 		var err error
@@ -186,11 +195,16 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 	err := s.inTx(ctx, func(tx store.Tx) error {
 		q := tx.Queries()
 		now := s.now()
+		if a.Kind == actor.Token {
+			if err := s.grantForMove(ctx, q, a, id, in.Profile); err != nil {
+				return err
+			}
+		}
 		var profile db.Profile
 		if in.Profile != nil {
 			// The profile before the machine, like DeleteProfile, so it can't vanish under the machine.
 			var err error
-			profile, err = q.KeyShareProfileBySlug(ctx, db.KeyShareProfileBySlugParams{OwnerID: a.ID, Slug: *in.Profile})
+			profile, err = q.KeyShareProfileBySlug(ctx, db.KeyShareProfileBySlugParams{OwnerID: owner, Slug: *in.Profile})
 			if noRows(err) {
 				return apperr.Invalid("profile", "you have no profile with this slug")
 			}
@@ -198,7 +212,7 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 				return apperr.Internal(err)
 			}
 		}
-		m, err := q.LockMachine(ctx, db.LockMachineParams{OwnerID: a.ID, ID: id})
+		m, err := q.LockMachine(ctx, db.LockMachineParams{OwnerID: owner, ID: id})
 		if noRows(err) {
 			return apperr.NotFound("no such machine")
 		}
@@ -206,10 +220,10 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 			return apperr.Internal(err)
 		}
 		if in.Label != nil && label != m.Label {
-			if err := q.RenameMachine(ctx, db.RenameMachineParams{OwnerID: a.ID, ID: id, Label: label, Now: now}); err != nil {
+			if err := q.RenameMachine(ctx, db.RenameMachineParams{OwnerID: owner, ID: id, Label: label, Now: now}); err != nil {
 				return apperr.Internal(err)
 			}
-			if err := s.emit(ctx, tx, a.ID, eventActor(a), EventMachineRenamed, subjectMachine, id,
+			if err := s.emit(ctx, tx, owner, eventActor(a), EventMachineRenamed, subjectMachine, id,
 				map[string]any{"from": m.Label, "to": label}); err != nil {
 				return err
 			}
@@ -218,14 +232,14 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 			if m.Status != "active" {
 				return apperr.Conflict("machine_revoked", "a revoked machine can't change profile")
 			}
-			if err := q.SetMachineProfile(ctx, db.SetMachineProfileParams{OwnerID: a.ID, ID: id, ProfileID: profile.ID, Now: now}); err != nil {
+			if err := q.SetMachineProfile(ctx, db.SetMachineProfileParams{OwnerID: owner, ID: id, ProfileID: profile.ID, Now: now}); err != nil {
 				return apperr.Internal(err)
 			}
 			data := map[string]any{"to": profile.Slug}
 			if m.ProfileID != nil {
 				data["from_id"] = m.ProfileID.String()
 			}
-			if err := s.emit(ctx, tx, a.ID, eventActor(a), EventMachineProfile, subjectMachine, id, data); err != nil {
+			if err := s.emit(ctx, tx, owner, eventActor(a), EventMachineProfile, subjectMachine, id, data); err != nil {
 				return err
 			}
 		}
@@ -234,7 +248,7 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 	if err != nil {
 		return Machine{}, err
 	}
-	return s.get(ctx, a.ID, id)
+	return s.get(ctx, owner, id)
 }
 
 const maxRevokeNote = 200

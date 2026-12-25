@@ -296,9 +296,10 @@ func (h machineHandlers) register(api huma.API) {
 		Method:      http.MethodPatch,
 		Path:        "/machines/{id}",
 		Summary:     "Rename a machine or move it to another profile",
+		Description: "A signed-in user may rename any of their machines or move it to another of their profiles. A machine grant's access token (qv_pat_…) may only move the machine that asked for the grant to the profile the grant names.",
 		Tags:        tags,
 		Errors:      []int{http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity},
-	}, AccessUser), h.updateMachine)
+	}, AccessUserOrToken), h.updateMachine)
 	huma.Register(api, withAccess(huma.Operation{
 		OperationID: "revoke-machine",
 		Method:      http.MethodPost,
@@ -308,6 +309,7 @@ func (h machineHandlers) register(api huma.API) {
 		Tags:        tags,
 		Errors:      []int{http.StatusForbidden, http.StatusNotFound},
 	}, AccessUser), h.revoke)
+	h.registerGrants(api)
 }
 
 func (h machineHandlers) userActor(ctx context.Context) (actor.Actor, error) {
