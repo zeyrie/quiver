@@ -32,6 +32,16 @@ const theme = EditorView.theme({
   '.cm-activeLine': { backgroundColor: 'color-mix(in oklch, var(--muted) 60%, transparent)' },
   '.cm-activeLineGutter': { backgroundColor: 'transparent' },
   '.cm-panels': { backgroundColor: 'var(--background)', color: 'var(--foreground)' },
+  // The editor lives in a shadow root, so Tailwind's preflight (which resets form controls) doesn't reach the
+  // search panel's input and buttons: give them the same look here.
+  '.cm-panel input, .cm-panel button': {
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    color: 'var(--foreground)',
+    backgroundColor: 'transparent',
+    border: '1px solid var(--border)',
+    borderRadius: '0.25rem',
+  },
   '.cm-searchMatch': { backgroundColor: 'color-mix(in oklch, var(--chart-4) 35%, transparent)' },
   '.cm-tooltip': { backgroundColor: 'var(--popover)', border: '1px solid var(--border)' },
 })
@@ -82,6 +92,20 @@ export function editorExtensions(opts: EditorExtensionOptions = {}): Extension[]
   return extensions
 }
 
+/**
+ * The mount for a CodeMirror view inside a host element's shadow root. CodeMirror's style module (style-mod)
+ * injects a `<style>` element into the document when mounted in the light DOM, which the server's
+ * `style-src 'self'` CSP blocks; in a shadow root it uses constructable stylesheets (`adoptedStyleSheets`), which
+ * the CSP allows. The shadow root is created once per host (StrictMode runs effects twice, and `attachShadow`
+ * throws on a second call); the inner element is fresh each time and removed by the caller's cleanup.
+ */
+export function shadowMount(host: HTMLElement): { root: ShadowRoot; inner: HTMLDivElement } {
+  const root = host.shadowRoot ?? host.attachShadow({ mode: 'open' })
+  const inner = document.createElement('div')
+  root.appendChild(inner)
+  return { root, inner }
+}
+
 export interface EditorProps {
   value: string
   onChange?: (value: string) => void
@@ -121,8 +145,10 @@ export function Editor({
   markdownRef.current = markdown
 
   useEffect(() => {
-    const parent = host.current
-    if (!parent) return
+    const mountHost = host.current
+    if (!mountHost) return
+    // Mounted in a shadow root so CodeMirror's styles are a constructable stylesheet, not a <style> tag (CSP).
+    const { root, inner } = shadowMount(mountHost)
     const state = EditorState.create({
       doc: value,
       extensions: [
@@ -137,7 +163,7 @@ export function Editor({
         }),
       ],
     })
-    const v = new EditorView({ state, parent })
+    const v = new EditorView({ state, parent: inner, root })
     view.current = v
 
     const media = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -149,6 +175,7 @@ export function Editor({
     return () => {
       media?.removeEventListener?.('change', onThemeChange)
       v.destroy()
+      inner.remove()
       view.current = null
     }
     // The view is built once; value and readOnly changes are handled by the effects below.
@@ -174,6 +201,7 @@ export function Editor({
   return (
     <div
       ref={host}
+      data-editor-host=""
       className={cn(
         'overflow-hidden rounded-md border bg-background text-sm focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
         className,

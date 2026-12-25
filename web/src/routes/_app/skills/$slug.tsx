@@ -173,6 +173,7 @@ function SkillDetail({ slug }: { slug: string }) {
 
   const blocker = useBlocker({
     shouldBlockFn: ({ current: cur, next }) => dirty && cur.pathname !== next.pathname,
+    enableBeforeUnload: () => dirty,
     withResolver: true,
   })
 

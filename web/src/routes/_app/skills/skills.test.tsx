@@ -2,8 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { bytes, json, mockApi, problem } from '@/test/fetch'
-import { editorView, typeInto } from '@/test/editor'
-import { renderApp } from '@/test/render'
+import { editorView, queryEditor, typeInto } from '@/test/editor'
+import { beforeUnloadBlocked, renderApp } from '@/test/render'
 import { fromBase64 } from '@/lib/bytes'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -127,6 +127,17 @@ describe('skills list', () => {
 })
 
 describe('skill detail', () => {
+  it('a clean page does not cancel beforeunload; an edited file does', async () => {
+    const { routes } = skillApiRoutes({ files: [{ path: 'SKILL.md', text: '# Example\n', blob: HEX('a') }] })
+    mockApi(routes)
+    const { container } = renderApp('/skills/example-skill', { history: 'browser' })
+    await screen.findByRole('heading', { name: /example-skill/ })
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
+    expect(beforeUnloadBlocked()).toBe(false)
+    typeInto(editorView(container), 'more')
+    await waitFor(() => expect(beforeUnloadBlocked()).toBe(true))
+  })
+
   it('opens SKILL.md in the editor and shows a binary file as binary with no editor', async () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
     const { routes } = skillApiRoutes({
@@ -138,12 +149,12 @@ describe('skill detail', () => {
     mockApi(routes)
     const { container, user } = renderApp('/skills/example-skill')
     await screen.findByRole('heading', { name: /example-skill/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     expect(editorView(container).state.doc.toString()).toBe('---\nname: example-skill\n---\n# Example\n')
 
     await user.click(screen.getByRole('button', { name: /logo\.png/ }))
     expect(await screen.findByText(/Binary file · 12 B · image · not editable here/)).toBeTruthy()
-    expect(container.querySelector('.cm-editor')).toBeNull()
+    expect(queryEditor(container, '.cm-editor')).toBeNull()
   })
 
   it('toggling the executable bit and saving sends that file 0755, SKILL.md as its original bytes and base_version = current', async () => {
@@ -197,7 +208,7 @@ describe('skill detail', () => {
     await screen.findByRole('heading', { name: /example-skill/ })
     await user.click(screen.getByRole('button', { name: /notes\.md/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /notes\.md/ }).getAttribute('aria-current')).toBe('true'))
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     await waitFor(() => expect(editorView(container).state.doc.toString()).toBe('x\r\n'))
     typeInto(editorView(container), 'y')
     await user.click(screen.getByRole('button', { name: 'Save new version' }))
@@ -238,14 +249,14 @@ describe('skill detail', () => {
     })
     const { container, user } = renderApp('/skills/example-skill')
     await screen.findByRole('heading', { name: /example-skill/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     typeInto(editorView(container), ', edited')
     await user.click(screen.getByRole('button', { name: 'Save new version' }))
 
     const alert = await screen.findByText(/Someone else saved version 3 of this skill/)
     expect(alert.textContent).toContain('Your draft is still here.')
     // The draft is untouched.
-    expect(container.querySelector('.cm-editor')!.textContent).toContain('mine, edited')
+    expect(queryEditor(container, '.cm-editor')!.textContent).toContain('mine, edited')
     await user.click(screen.getByRole('button', { name: 'Save mine on top' }))
     await waitFor(() => expect(mock.calls.filter((c) => c.method === 'POST').length).toBe(2))
     const second = JSON.parse(mock.calls.filter((c) => c.method === 'POST')[1].text)
@@ -262,7 +273,7 @@ describe('skill detail', () => {
     mockApi(routes)
     const { container, user } = renderApp('/skills/example-skill')
     await screen.findByRole('heading', { name: /example-skill/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     typeInto(editorView(container), 'y')
     await user.click(screen.getByRole('button', { name: 'Save new version' }))
     expect(await screen.findByText("A file path isn't allowed.")).toBeTruthy()
@@ -286,7 +297,7 @@ describe('skill detail', () => {
     mockApi(routes)
     const { container, user } = renderApp('/skills/example-skill')
     await screen.findByRole('heading', { name: /example-skill/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     typeInto(editorView(container), 'y')
     await user.click(screen.getByRole('button', { name: 'Save new version' }))
     expect(await screen.findByText(/SKILL\.md has no description/)).toBeTruthy()
@@ -418,7 +429,7 @@ describe('history', () => {
     // Show the diff of SKILL.md: a DiffView of the two bodies. The mode-only row has one too.
     const skillRow = screen.getByText('SKILL.md').closest('tr')!
     await user.click(within(skillRow).getByRole('button', { name: 'Show diff' }))
-    await waitFor(() => expect(document.querySelector('.cm-mergeView')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(document, '.cm-mergeView')).toBeTruthy())
 
     // Restore the old version.
     const row = screen.getByText('first').closest('tr')!
@@ -461,7 +472,7 @@ describe('history', () => {
     restoreMock(() => null)
     const { container, user } = renderApp('/skills/example-skill')
     await screen.findByRole('heading', { name: /example-skill/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     typeInto(editorView(container), ', edited')
     await user.click(screen.getByRole('tab', { name: /History/ }))
     const row = (await screen.findByText('first')).closest('tr')!

@@ -2,8 +2,8 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { bytes, json, mockApi, problem } from '@/test/fetch'
-import { editorView, typeInto } from '@/test/editor'
-import { renderApp } from '@/test/render'
+import { editorView, queryEditor, typeInto } from '@/test/editor'
+import { beforeUnloadBlocked, renderApp } from '@/test/render'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -100,6 +100,20 @@ describe('instructions list', () => {
   })
 })
 
+describe('unsaved changes and beforeunload', () => {
+  it('a clean page does not cancel beforeunload; an edit does', async () => {
+    mockApi({
+      'GET /api/v1/instructions/:slug': () => detail(fragment({ current_version: 2 }), version({ version: 2 }), 'old'),
+    })
+    const { container } = renderApp('/instructions/rules', { history: 'browser' })
+    await screen.findByRole('heading', { name: /House rules/ })
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
+    expect(beforeUnloadBlocked()).toBe(false)
+    typeInto(editorView(container), 'x')
+    await waitFor(() => expect(beforeUnloadBlocked()).toBe(true))
+  })
+})
+
 describe('edit and save', () => {
   it('saves the body byte for byte with base_version and leaves out an empty note', async () => {
     let current = { version: 2, body: 'a\r\nb  \n', sha: HASH('1') }
@@ -118,7 +132,7 @@ describe('edit and save', () => {
     })
     const { container, user } = renderApp('/instructions/rules')
     await screen.findByRole('heading', { name: /House rules/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     const view = editorView(container)
     expect(view.state.doc.toString()).toBe('a\r\nb  \n')
     typeInto(view, 'c')
@@ -154,7 +168,7 @@ describe('edit and save', () => {
     })
     const { container, user } = renderApp('/instructions/rules')
     await screen.findByRole('heading', { name: /House rules/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     const view = editorView(container)
     typeInto(view, ', edited')
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -191,7 +205,7 @@ describe('edit and save', () => {
     })
     const { container, user } = renderApp('/instructions/rules')
     await screen.findByRole('heading', { name: /House rules/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     const view = editorView(container)
     typeInto(view, ', edited')
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -224,7 +238,7 @@ describe('edit and save', () => {
     })
     const { container, router, user } = renderApp('/instructions/a')
     await screen.findByRole('heading', { name: /Alpha/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     expect(editorView(container).state.doc.toString()).toBe('alpha body')
 
     await router.navigate({ to: '/instructions/$slug', params: { slug: 'b' } })
@@ -253,7 +267,7 @@ describe('edit and save', () => {
     })
     const { container, user } = renderApp('/instructions/rules')
     await screen.findByRole('heading', { name: /House rules/ })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     const view = editorView(container)
     typeInto(view, ', edited')
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -381,13 +395,13 @@ describe('history', () => {
     const { container, user } = renderApp('/instructions/rules?tab=history')
     expect(await screen.findByText('first')).toBeTruthy()
     // Defaults: v2 against v3 (the previous version and the current one).
-    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-mergeView')).toBeTruthy())
     expect(mock.calls.filter((c) => c.path.startsWith('/api/v1/blobs/')).map((c) => c.path).sort()).toEqual([
       `/api/v1/blobs/${'b'.repeat(64)}`,
       `/api/v1/blobs/${'c'.repeat(64)}`,
     ])
     await user.selectOptions(screen.getByLabelText('Compare'), '1')
-    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-mergeView')).toBeTruthy())
     const blobGets = mock.calls.filter((c) => c.path.startsWith('/api/v1/blobs/')).map((c) => c.path)
     expect(blobGets).toContain(`/api/v1/blobs/${'a'.repeat(64)}`)
     expect(blobGets).toContain(`/api/v1/blobs/${'c'.repeat(64)}`)
@@ -400,7 +414,7 @@ describe('history', () => {
     const { container, user, router } = renderApp('/instructions/rules?tab=history')
     expect(await screen.findByText('first')).toBeTruthy()
     // Let the compare fetch its two blobs first, then look at what "Load into editor" on v1 adds.
-    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-mergeView')).toBeTruthy())
     const before = mock.calls.filter((c) => c.path === `/api/v1/blobs/${'a'.repeat(64)}`).length
     expect(before).toBe(0)
 
@@ -430,7 +444,7 @@ describe('history', () => {
     })
     const { container, router, user } = renderApp('/instructions/rules?tab=history')
     expect(await screen.findByText('first')).toBeTruthy()
-    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-mergeView')).toBeTruthy())
     const row = screen.getByText('first').closest('tr')!
     await user.click(within(row).getByRole('button', { name: 'Load into editor' }))
     expect(await screen.findByText(/This version isn’t UTF-8 text/)).toBeTruthy()
@@ -445,7 +459,7 @@ describe('history', () => {
     const { container } = renderApp('/instructions/rules?tab=history')
     expect(await screen.findByText('first')).toBeTruthy()
     expect(await screen.findByText(/This version isn’t UTF-8 text/)).toBeTruthy()
-    expect(container.querySelector('.cm-mergeView')).toBeNull()
+    expect(queryEditor(container, '.cm-mergeView')).toBeNull()
   })
 })
 
@@ -577,7 +591,7 @@ describe('create', () => {
     })
     const { container, user, router } = renderApp('/instructions/new')
     await screen.findByRole('heading', { name: 'New instruction fragment' })
-    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     await user.type(screen.getByLabelText('Slug'), 'polite')
     await user.type(screen.getByLabelText('Title'), 'Polite')
     typeInto(editorView(container), 'Be kind.\r\n')

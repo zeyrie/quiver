@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { json, mockApi, problem, type Handler } from '@/test/fetch'
-import { renderApp } from '@/test/render'
+import { beforeUnloadBlocked, renderApp } from '@/test/render'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -260,6 +260,24 @@ describe('profile items', () => {
       { kind: 'instruction_fragment', ref_id: '00000000-0000-0000-0000-0000000000f1', mode: 'exclude', settings: {} },
     ])
     expect(await screen.findByText('excluded')).toBeTruthy()
+  })
+
+  it('a clean page does not cancel beforeunload; an unsaved item change does', async () => {
+    const own = [
+      item({
+        id: 'own-a1',
+        kind: 'skill',
+        ref_id: '00000000-0000-0000-0000-0000000000a1',
+        ref_slug: 'existing-skill',
+      }),
+    ]
+    itemsMock({ own })
+    const { user } = renderApp('/profiles/personal', { history: 'browser' })
+    await screen.findByRole('heading', { name: 'Personal' })
+    expect(await screen.findByText('existing-skill')).toBeTruthy()
+    expect(beforeUnloadBlocked()).toBe(false)
+    await user.click(screen.getByRole('button', { name: 'Remove existing-skill' }))
+    await waitFor(() => expect(beforeUnloadBlocked()).toBe(true))
   })
 
   it('an own include with no parent include has Remove but no Exclude button', async () => {

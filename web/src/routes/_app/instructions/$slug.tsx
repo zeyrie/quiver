@@ -112,6 +112,7 @@ function InstructionDetail({ slug }: { slug: string }) {
   // Leaving the page (not just switching the ?tab) with unsaved changes asks first.
   const blocker = useBlocker({
     shouldBlockFn: ({ current, next }) => dirty && current.pathname !== next.pathname,
+    enableBeforeUnload: () => dirty,
     withResolver: true,
   })
 
