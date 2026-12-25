@@ -52,7 +52,7 @@ func fixture(t *testing.T) (*manifest.Manifest, map[string][]byte) {
 	m := &manifest.Manifest{
 		Revision:     1,
 		Skills:       []manifest.Skill{{ID: "demo", Origin: "own", Tree: "sha256:" + th}},
-		Instructions: &manifest.Instructions{Base: "sha256:" + instr},
+		Instructions: map[string][]string{"opencode": {"sha256:" + instr}},
 	}
 	return m, blobs
 }
@@ -89,7 +89,7 @@ func TestFetchVerifiesAndCaches(t *testing.T) {
 	}
 
 	// A damaged cache entry is detected, removed and fetched again.
-	h, _ := manifest.ParseHash(m.Instructions.Base)
+	h, _ := manifest.ParseHash(m.Instructions["opencode"][0])
 	p := filepath.Join(c.Dir, h[:2], h)
 	if err := os.Chmod(p, 0o600); err != nil {
 		t.Fatal(err)

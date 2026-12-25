@@ -32,6 +32,9 @@ type Deps struct {
 	HTTP     *http.Client // nil = default client
 	Targets  []apply.Target
 	Clock    clock.Clock
+	// LookPath finds tool binaries on PATH for target detection; nil = exec.LookPath. Tests in a sandbox
+	// pass one that finds nothing, so detection depends only on the fake home's directories.
+	LookPath func(string) (string, error)
 	// OnRevoked hooks run after the revoked-machine wipe (later issues clean up, e.g., managed MCP entries).
 	OnRevoked []func(context.Context) error
 }

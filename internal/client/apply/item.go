@@ -50,6 +50,10 @@ type Item struct {
 	Editor  string // KindConfigEdit: name of the ConfigEditor that edits this file format
 	KeyPath string // KindConfigEdit: the key, in the editor's syntax (e.g. "mcp.servers.hub")
 	Value   []byte // KindConfigEdit: the desired value, in the editor's encoding (e.g. JSON)
+
+	// Err, when set by the adapter, means the item can't be applied as desired (the result would break a
+	// tool's limit, say): it is planned as an error with this message and nothing is written for it.
+	Err error
 }
 
 // File is a whole file with content and permissions.
@@ -195,9 +199,10 @@ type Target interface {
 }
 
 // EditorProvider is implemented by targets that use ConfigEdit items. The engine collects editors from every
-// registered target, enabled or not, so it can still remove keys of a target that was disabled.
+// registered target, enabled or not, so it can still remove keys of a target that was disabled. env lets an
+// editor know which values are quiver's (e.g. entries under the rendered-instructions directory).
 type EditorProvider interface {
-	Editors() []ConfigEditor
+	Editors(env Env) []ConfigEditor
 }
 
 // hashBytes is the content hash recorded in state.json.

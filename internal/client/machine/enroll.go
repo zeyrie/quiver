@@ -13,6 +13,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/identity"
 	"github.com/zeyrie/quiver/internal/client/keychain"
 	"github.com/zeyrie/quiver/internal/client/manifest"
+	"github.com/zeyrie/quiver/internal/client/targets"
 )
 
 // EnrollOptions configure an enrollment.
@@ -206,6 +207,8 @@ type Status struct {
 	CachedAt        time.Time
 	Plan            *apply.Plan // pending changes against the cached manifest (nil without one)
 	PlanErr         error
+	Targets         []targets.Decision // which targets run on this machine, and why
+	TargetsErr      error
 }
 
 // Status reads config, state and the cached manifest and plans against it. It doesn't contact the server.
@@ -233,6 +236,11 @@ func (d *Deps) Status(ctx context.Context) (*Status, error) {
 		return s, nil
 	}
 	s.CachedRevision, s.CachedAt, s.Profile = f.Manifest.Revision, f.FetchedAt, f.Manifest.Profile
+	if dec, err := d.Decisions(f.Manifest); err != nil {
+		s.TargetsErr = err
+	} else {
+		s.Targets = dec
+	}
 	if fileExists(d.Paths.Store()) {
 		if _, p, err := d.Plan(ctx, f, PlanOptions{}); err != nil {
 			s.PlanErr = err

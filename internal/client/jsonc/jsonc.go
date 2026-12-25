@@ -36,8 +36,23 @@ import (
 // Name is the editor's name in items and state.json.
 const Name = "jsonc"
 
-// Editor edits JSONC config files.
-type Editor struct{}
+// Editor edits JSONC config files. Owned, when set, reports whether a string value in a `name[]` array is
+// quiver's: Get and Delete then see only those entries (the user's entries in the same array are left
+// alone and don't count as changes). Set always adds the desired entries and keeps the user's.
+type Editor struct {
+	Owned func(value string) bool
+}
+
+func (e Editor) owned(v hujson.Value) bool {
+	if e.Owned == nil {
+		return true
+	}
+	lit, ok := v.Value.(hujson.Literal)
+	if !ok || lit.Kind() != '"' {
+		return false
+	}
+	return e.Owned(lit.String())
+}
 
 // Name implements apply.ConfigEditor.
 func (Editor) Name() string { return Name }
@@ -123,7 +138,7 @@ func parsePath(keyPath string) ([]step, error) {
 // object, and returned as "{}" so offsets match. The top-level value must be an object.
 func parse(doc []byte) ([]byte, hujson.Value, error) {
 	if len(bytes.TrimSpace(doc)) == 0 {
-		doc = []byte("{}")
+		doc = []byte("{}\n")
 		v, err := hujson.Parse(doc)
 		return doc, v, err
 	}
@@ -258,8 +273,34 @@ func (e Editor) Get(doc []byte, keyPath string) ([]byte, bool, error) {
 	if err != nil || !a.ok {
 		return nil, false, nil
 	}
+	if steps[len(steps)-1].list {
+		if e.Owned == nil {
+			c, err := canonicalAST(*a.val)
+			return c, err == nil, err
+		}
+		// Only quiver's entries count: the user's entries in the same array are theirs.
+		owned := e.ownedIn(a.val.Value.(*hujson.Array))
+		if len(owned) == 0 {
+			return nil, false, nil
+		}
+		arr := &hujson.Array{Elements: owned}
+		v := hujson.Value{Value: arr}
+		c, err := canonicalAST(v)
+		return c, err == nil, err
+	}
 	c, err := canonicalAST(*a.val)
 	return c, err == nil, err
+}
+
+// ownedIn returns the elements of arr that are quiver's (e.owned).
+func (e Editor) ownedIn(arr *hujson.Array) []hujson.Value {
+	var out []hujson.Value
+	for _, el := range arr.Elements {
+		if e.owned(el) {
+			out = append(out, el)
+		}
+	}
+	return out
 }
 
 func canonicalAST(v hujson.Value) ([]byte, error) {
@@ -373,6 +414,9 @@ func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(steps) > 0 && steps[len(steps)-1].list && e.Owned != nil {
+		return e.deleteOwned(doc, steps)
+	}
 	a, err := locate(&root, steps)
 	if err != nil && !isWrongKind(err) {
 		return nil, err
@@ -380,7 +424,62 @@ func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
 	if err != nil || !a.ok || a.parent == nil {
 		return doc, nil
 	}
-	return removeSpan(doc, a.parent, a.idx), nil
+	return emptyDocToNil(removeSpan(doc, a.parent, a.idx)), nil
+}
+
+// deleteOwned removes quiver's entries from the array member at steps, leaving the user's entries in place.
+// The member goes when no entries are left. A missing member is left alone.
+func (e Editor) deleteOwned(doc []byte, steps []step) ([]byte, error) {
+	for {
+		_, root, err := parse(doc)
+		if err != nil {
+			return nil, err
+		}
+		a, err := locate(&root, steps)
+		if err != nil && !isWrongKind(err) {
+			return nil, err
+		}
+		if err != nil || !a.ok || a.parent == nil {
+			return doc, nil
+		}
+		arr := a.val.Value.(*hujson.Array)
+		remove := -1
+		for i := len(arr.Elements) - 1; i >= 0; i-- {
+			if e.owned(arr.Elements[i]) {
+				remove = i
+				break
+			}
+		}
+		if remove < 0 {
+			// Nothing of quiver's left in the array.
+			return doc, nil
+		}
+		lastOwned := len(e.ownedIn(arr)) == 1
+		if lastOwned && len(arr.Elements) == 1 {
+			// Only quiver's entries were in the array: remove the whole member.
+			doc = removeSpan(doc, a.parent, a.idx)
+			doc = emptyDocToNil(doc)
+			continue
+		}
+		doc = removeSpan(doc, a.val, remove)
+		if lastOwned {
+			// Removing the last owned entry from a mixed array is done.
+			return doc, nil
+		}
+	}
+}
+
+// emptyDocToNil turns a document whose top-level object has no members left into an empty document, so the
+// engine removes a config file quiver created.
+func emptyDocToNil(doc []byte) []byte {
+	_, root, err := parse(doc)
+	if err != nil {
+		return doc
+	}
+	if obj, ok := root.Value.(*hujson.Object); ok && len(obj.Members) == 0 {
+		return nil
+	}
+	return doc
 }
 
 // --- text helpers -------------------------------------------------------------------------------------------

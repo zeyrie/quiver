@@ -160,7 +160,7 @@ func (e *Engine) Plan(ctx context.Context, env Env, all []Target, enabled []stri
 	for _, t := range all {
 		e.roots[t.Name()] = cleanRoots(t.Roots(env))
 		if ep, ok := t.(EditorProvider); ok {
-			for _, ed := range ep.Editors() {
+			for _, ed := range ep.Editors(env) {
 				e.editors[ed.Name()] = ed
 			}
 		}
@@ -237,6 +237,9 @@ func (e *Engine) planItem(target string, it Item, prev *StateItem, adoptAllowed 
 	fail := func(err error) Change {
 		c.Action, c.Err = ActionError, err
 		return c
+	}
+	if it.Err != nil {
+		return fail(it.Err)
 	}
 	if err := checkSafe(it.Path, c.roots); err != nil {
 		return fail(err)

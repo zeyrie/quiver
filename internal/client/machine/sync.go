@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/blobcache"
+	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
 	"github.com/zeyrie/quiver/internal/version"
@@ -95,11 +97,29 @@ func (d *Deps) Plan(ctx context.Context, f *Fetched, opts PlanOptions) (*apply.E
 	e := d.engine()
 	e.Only = opts.Only
 	env := apply.Env{Home: d.Paths.Home, QuiverHome: d.Paths.QuiverHome, Manifest: f.Manifest, Blobs: d.blobs()}
-	p, err := e.Plan(ctx, env, d.targets(), targets.Enabled(f.Manifest))
+	decisions, err := d.Decisions(f.Manifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := e.Plan(ctx, env, d.targets(), targets.Names(decisions))
 	if err != nil {
 		return nil, nil, err
 	}
 	return e, p, nil
+}
+
+// Decisions resolves which targets run on this machine for m: the profile's targets, the tools detected here
+// and the [targets] override in config.toml (docs/05, "Which targets run").
+func (d *Deps) Decisions(m *manifest.Manifest) ([]targets.Decision, error) {
+	cfg, err := config.Load(d.Paths.Config())
+	if err != nil && !errors.Is(err, config.ErrNotFound) {
+		return nil, err
+	}
+	lookPath := d.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	return targets.Resolve(m, d.Paths.Home, cfg.Targets, lookPath), nil
 }
 
 // SyncResult is a finished sync.

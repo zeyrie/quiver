@@ -613,7 +613,7 @@ type editorTarget struct {
 	ed apply.ConfigEditor
 }
 
-func (e editorTarget) Editors() []apply.ConfigEditor { return []apply.ConfigEditor{e.ed} }
+func (e editorTarget) Editors(apply.Env) []apply.ConfigEditor { return []apply.ConfigEditor{e.ed} }
 
 func TestReReadBeforeWrite(t *testing.T) {
 	h := newHarness(t)

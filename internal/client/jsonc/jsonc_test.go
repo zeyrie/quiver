@@ -113,7 +113,7 @@ func TestSetMissingMember(t *testing.T) {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 	// Empty file and empty object.
-	if got := set(t, "", "instructions[]", `["/x"]`); got != `{"instructions": ["/x"]}` {
+	if got := set(t, "", "instructions[]", `["/x"]`); got != "{\"instructions\": [\"/x\"]}\n" {
 		t.Fatalf("empty doc: %q", got)
 	}
 	if got := set(t, "{}\n", "instructions[]", `["/x"]`); got != "{\"instructions\": [\"/x\"]}\n" {

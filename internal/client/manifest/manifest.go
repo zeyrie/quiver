@@ -16,16 +16,27 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+// Agent target names in the manifest (docs/06-agent-targets.md).
+const (
+	TargetOpenCode   = "opencode"
+	TargetClaudeCode = "claude-code"
+	TargetCodex      = "codex"
+	TargetAgents     = "agents"
+)
+
+// AllTargets lists the agent target names in canonical order.
+var AllTargets = []string{TargetOpenCode, TargetClaudeCode, TargetCodex, TargetAgents}
+
 // Manifest is the desired state of one machine.
 type Manifest struct {
-	Revision     int64         `json:"revision"`
-	Profile      string        `json:"profile"`
-	Targets      []string      `json:"targets"`
-	Editable     bool          `json:"editable,omitempty"` // profile setting: store copies of skills are writable
-	Skills       []Skill       `json:"skills"`
-	Instructions *Instructions `json:"instructions,omitempty"`
-	MCP          []MCPServer   `json:"mcp,omitempty"`
-	Secrets      []SecretRef   `json:"secrets,omitempty"`
+	Revision     int64               `json:"revision"`
+	Profile      string              `json:"profile"`
+	Targets      []string            `json:"targets"`
+	Editable     bool                `json:"editable,omitempty"` // profile setting: store copies of skills are writable
+	Skills       []Skill             `json:"skills"`
+	Instructions map[string][]string `json:"instructions,omitempty"`
+	MCP          []MCPServer         `json:"mcp,omitempty"`
+	Secrets      []SecretRef         `json:"secrets,omitempty"`
 }
 
 // Skill is one skill in the manifest.
@@ -40,11 +51,9 @@ type Skill struct {
 	Optional bool   `json:"optional,omitempty"`
 }
 
-// Instructions are the rendered instruction documents, by blob.
-type Instructions struct {
-	Base     string            `json:"base,omitempty"`
-	Overlays map[string]string `json:"overlays,omitempty"`
-}
+// Instructions maps each target to the ordered hashes ("sha256:<hex>") of its instruction fragment bodies
+// (docs/02-architecture.md, "Desired state → manifest → apply"). The CLI fetches each body and renders the
+// file behind the generated header (docs/06, "Instructions").
 
 // MCPServer is one MCP server entry.
 type MCPServer struct {
@@ -113,12 +122,9 @@ func (m *Manifest) Blobs() []string {
 			add(s.Tree)
 		}
 	}
-	if m.Instructions != nil {
-		if m.Instructions.Base != "" {
-			add(m.Instructions.Base)
-		}
-		for _, v := range m.Instructions.Overlays {
-			add(v)
+	for _, hashes := range m.Instructions {
+		for _, h := range hashes {
+			add(h)
 		}
 	}
 	return out
