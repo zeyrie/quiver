@@ -301,11 +301,10 @@ GET    /api/v1/instructions/{slug}/versions                  newest first → {v
 POST   /api/v1/instructions/{slug}/versions                 {body, message?, base_version} → 201 {version}
 ```
 
-- An `Instruction` is `{id, slug, title, targets, position, current_version, archived_at?, size, created_at,
-  updated_at}`. `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`, `agents`,
-  in canonical order. `size` is the byte length of the current version's body. `archived_at` is present only
-  on archived fragments. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?,
-  created_at}`.
+- An `Instruction` is `{id, slug, title, targets, position, current_version, archived_at?, size, body_sha256,
+  created_at, updated_at}`. `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`,
+  `agents`, in canonical order. `size` is the byte length of the current version's body; `body_sha256` is its
+  content hash (`sha256:<hex>`). `archived_at` is present only on archived fragments. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?, created_at}`.
 - `position` is between -1,000,000 and 1,000,000 (otherwise 422).
 - `GET /instructions` is in `position` order, then slug, with archived fragments left out unless
   `include_archived=true`. `GET /instructions/{slug}` includes the current version and its `body`.

@@ -1293,6 +1293,8 @@ export interface components {
              * @description When the fragment was archived
              */
             archived_at?: string;
+            /** @description Content hash of the current version's body */
+            body_sha256: string;
             /** Format: date-time */
             created_at: string;
             /** Format: int64 */

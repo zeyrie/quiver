@@ -20,6 +20,7 @@ type instructionResponse struct {
 	CurrentVersion int        `json:"current_version"`
 	ArchivedAt     *time.Time `json:"archived_at,omitempty" doc:"When the fragment was archived"`
 	Size           int64      `json:"size" doc:"Bytes of the current version's body"`
+	BodySHA256     string     `json:"body_sha256" doc:"Content hash of the current version's body"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 }
@@ -43,6 +44,7 @@ func instructionToResponse(i library.Instruction) instructionResponse {
 		CurrentVersion: i.CurrentVersion,
 		ArchivedAt:     i.ArchivedAt,
 		Size:           i.Size,
+		BodySHA256:     i.BodySHA256.Prefixed(),
 		CreatedAt:      i.CreatedAt,
 		UpdatedAt:      i.UpdatedAt,
 	}

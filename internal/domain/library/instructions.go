@@ -24,7 +24,8 @@ type Instruction struct {
 	Position       int
 	CurrentVersion int
 	ArchivedAt     *time.Time
-	Size           int64 // bytes of the current version's body
+	Size           int64        // bytes of the current version's body
+	BodySHA256     content.Hash // hash of the current version's body; zero when the fragment has no current version
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -521,6 +522,7 @@ func instructionFromRow(row db.GetInstructionBySlugRow) Instruction {
 		CurrentVersion: currentVersion(row.CurrentVersion),
 		ArchivedAt:     row.ArchivedAt,
 		Size:           row.CurrentSize,
+		BodySHA256:     currentBodyHash(row.CurrentBodySha256),
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
@@ -536,9 +538,17 @@ func instructionFromListRow(row db.ListInstructionsRow) Instruction {
 		CurrentVersion: currentVersion(row.CurrentVersion),
 		ArchivedAt:     row.ArchivedAt,
 		Size:           row.CurrentSize,
+		BodySHA256:     currentBodyHash(row.CurrentBodySha256),
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
+}
+
+// currentBodyHash parses the current version's body hash; nil (a fragment with no current version) gives the zero
+// hash.
+func currentBodyHash(b []byte) content.Hash {
+	hash, _ := content.HashFromBytes(b)
+	return hash
 }
 
 func instructionVersionFromRow(row db.InstructionVersion) InstructionVersion {

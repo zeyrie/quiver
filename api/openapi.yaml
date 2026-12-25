@@ -643,6 +643,9 @@ components:
           description: When the fragment was archived
           format: date-time
           type: string
+        body_sha256:
+          description: Content hash of the current version's body
+          type: string
         created_at:
           format: date-time
           type: string
@@ -682,6 +685,7 @@ components:
         - position
         - current_version
         - size
+        - body_sha256
         - created_at
         - updated_at
       type: object

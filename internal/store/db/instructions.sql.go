@@ -174,7 +174,7 @@ func (q *Queries) GetInstructionByID(ctx context.Context, arg GetInstructionByID
 }
 
 const getInstructionBySlug = `-- name: GetInstructionBySlug :one
-SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version, COALESCE(b.size, 0)::bigint AS current_size
+SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version, iv.body_sha256 AS current_body_sha256, COALESCE(b.size, 0)::bigint AS current_size
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
 LEFT JOIN blobs b ON b.owner_id = f.owner_id AND b.sha256 = iv.body_sha256
@@ -187,18 +187,19 @@ type GetInstructionBySlugParams struct {
 }
 
 type GetInstructionBySlugRow struct {
-	ID               uuid.UUID  `json:"id"`
-	OwnerID          uuid.UUID  `json:"owner_id"`
-	Slug             string     `json:"slug"`
-	Title            string     `json:"title"`
-	CurrentVersionID *uuid.UUID `json:"current_version_id"`
-	Targets          []string   `json:"targets"`
-	Position         int32      `json:"position"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-	ArchivedAt       *time.Time `json:"archived_at"`
-	CurrentVersion   *int32     `json:"current_version"`
-	CurrentSize      int64      `json:"current_size"`
+	ID                uuid.UUID  `json:"id"`
+	OwnerID           uuid.UUID  `json:"owner_id"`
+	Slug              string     `json:"slug"`
+	Title             string     `json:"title"`
+	CurrentVersionID  *uuid.UUID `json:"current_version_id"`
+	Targets           []string   `json:"targets"`
+	Position          int32      `json:"position"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	ArchivedAt        *time.Time `json:"archived_at"`
+	CurrentVersion    *int32     `json:"current_version"`
+	CurrentBodySha256 []byte     `json:"current_body_sha256"`
+	CurrentSize       int64      `json:"current_size"`
 }
 
 func (q *Queries) GetInstructionBySlug(ctx context.Context, arg GetInstructionBySlugParams) (GetInstructionBySlugRow, error) {
@@ -216,6 +217,7 @@ func (q *Queries) GetInstructionBySlug(ctx context.Context, arg GetInstructionBy
 		&i.UpdatedAt,
 		&i.ArchivedAt,
 		&i.CurrentVersion,
+		&i.CurrentBodySha256,
 		&i.CurrentSize,
 	)
 	return i, err
@@ -355,7 +357,7 @@ func (q *Queries) ListInstructionVersions(ctx context.Context, arg ListInstructi
 }
 
 const listInstructions = `-- name: ListInstructions :many
-SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version, COALESCE(b.size, 0)::bigint AS current_size
+SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version, iv.body_sha256 AS current_body_sha256, COALESCE(b.size, 0)::bigint AS current_size
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
 LEFT JOIN blobs b ON b.owner_id = f.owner_id AND b.sha256 = iv.body_sha256
@@ -370,18 +372,19 @@ type ListInstructionsParams struct {
 }
 
 type ListInstructionsRow struct {
-	ID               uuid.UUID  `json:"id"`
-	OwnerID          uuid.UUID  `json:"owner_id"`
-	Slug             string     `json:"slug"`
-	Title            string     `json:"title"`
-	CurrentVersionID *uuid.UUID `json:"current_version_id"`
-	Targets          []string   `json:"targets"`
-	Position         int32      `json:"position"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
-	ArchivedAt       *time.Time `json:"archived_at"`
-	CurrentVersion   *int32     `json:"current_version"`
-	CurrentSize      int64      `json:"current_size"`
+	ID                uuid.UUID  `json:"id"`
+	OwnerID           uuid.UUID  `json:"owner_id"`
+	Slug              string     `json:"slug"`
+	Title             string     `json:"title"`
+	CurrentVersionID  *uuid.UUID `json:"current_version_id"`
+	Targets           []string   `json:"targets"`
+	Position          int32      `json:"position"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+	ArchivedAt        *time.Time `json:"archived_at"`
+	CurrentVersion    *int32     `json:"current_version"`
+	CurrentBodySha256 []byte     `json:"current_body_sha256"`
+	CurrentSize       int64      `json:"current_size"`
 }
 
 func (q *Queries) ListInstructions(ctx context.Context, arg ListInstructionsParams) ([]ListInstructionsRow, error) {
@@ -405,6 +408,7 @@ func (q *Queries) ListInstructions(ctx context.Context, arg ListInstructionsPara
 			&i.UpdatedAt,
 			&i.ArchivedAt,
 			&i.CurrentVersion,
+			&i.CurrentBodySha256,
 			&i.CurrentSize,
 		); err != nil {
 			return nil, err

@@ -5,7 +5,7 @@ VALUES (@id, @owner_id, @slug, @title, NULL, @targets, @position, @now, @now)
 RETURNING *;
 
 -- name: GetInstructionBySlug :one
-SELECT f.*, iv.version AS current_version, COALESCE(b.size, 0)::bigint AS current_size
+SELECT f.*, iv.version AS current_version, iv.body_sha256 AS current_body_sha256, COALESCE(b.size, 0)::bigint AS current_size
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
 LEFT JOIN blobs b ON b.owner_id = f.owner_id AND b.sha256 = iv.body_sha256
@@ -31,7 +31,7 @@ WHERE owner_id = @owner_id AND id = @id
 FOR SHARE;
 
 -- name: ListInstructions :many
-SELECT f.*, iv.version AS current_version, COALESCE(b.size, 0)::bigint AS current_size
+SELECT f.*, iv.version AS current_version, iv.body_sha256 AS current_body_sha256, COALESCE(b.size, 0)::bigint AS current_size
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
 LEFT JOIN blobs b ON b.owner_id = f.owner_id AND b.sha256 = iv.body_sha256

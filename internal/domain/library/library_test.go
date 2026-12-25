@@ -742,9 +742,20 @@ func TestInstructionLifecycle(t *testing.T) {
 	if v1.Version != 1 || v1.BodySHA256 != content.HashBytes([]byte("Be kind.")) {
 		t.Errorf("v1 = %+v", v1)
 	}
+	if frag.BodySHA256 != content.HashBytes([]byte("Be kind.")) {
+		t.Errorf("created fragment's body hash = %s, want the hash of the first body", frag.BodySHA256.Prefixed())
+	}
 	detail, err := e.svc.GetInstruction(ctx, e.a, "house-rules")
 	if err != nil || string(detail.Body) != "Be kind." || detail.Version.ID != v1.ID {
 		t.Errorf("detail = %+v, %v", detail, err)
+	}
+	// The detail and the list both carry the current version's body hash.
+	if detail.Instruction.BodySHA256 != content.HashBytes([]byte("Be kind.")) {
+		t.Errorf("detail body hash = %s, want the current body's", detail.Instruction.BodySHA256.Prefixed())
+	}
+	if listed, err := e.svc.ListInstructions(ctx, e.a, false); err != nil || len(listed) != 1 ||
+		listed[0].BodySHA256 != content.HashBytes([]byte("Be kind.")) {
+		t.Errorf("listed = %+v, %v", listed, err)
 	}
 
 	// Validation.
@@ -778,6 +789,14 @@ func TestInstructionLifecycle(t *testing.T) {
 	detail, _ = e.svc.GetInstruction(ctx, e.a, "house-rules")
 	if string(detail.Body) != "Be kind, and clear." || detail.Version.Version != 2 {
 		t.Errorf("stale edit changed the fragment: %+v", detail)
+	}
+	// The body hash follows the new current version, in the detail and in the list.
+	wantV2 := content.HashBytes([]byte("Be kind, and clear."))
+	if detail.Instruction.BodySHA256 != wantV2 || detail.Instruction.BodySHA256 == frag.BodySHA256 {
+		t.Errorf("detail body hash after v2 = %s, want %s", detail.Instruction.BodySHA256.Prefixed(), wantV2.Prefixed())
+	}
+	if listed, err := e.svc.ListInstructions(ctx, e.a, false); err != nil || len(listed) != 1 || listed[0].BodySHA256 != wantV2 {
+		t.Errorf("listed after v2 = %+v, %v", listed, err)
 	}
 	// base_version 0 skips the check (for imports).
 	v3, err := e.svc.AddInstructionVersion(ctx, e.a, "house-rules", library.AddInstructionVersionInput{Body: []byte("third")})

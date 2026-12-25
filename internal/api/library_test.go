@@ -658,28 +658,38 @@ func TestInstructionsAndRenderAPI(t *testing.T) {
 		t.Errorf("created = %+v", created)
 	}
 
-	// List and get.
+	// List and get. Both carry the current version's body hash, and the list item's matches the detail's current.
+	wantHash := content.HashBytes([]byte("Hello rules")).Prefixed()
 	rec = a.json(http.MethodGet, "/api/v1/instructions", "alice", nil)
 	list := decode[struct {
 		Instructions []struct {
-			Slug string `json:"slug"`
+			Slug       string `json:"slug"`
+			BodySHA256 string `json:"body_sha256"`
 		} `json:"instructions"`
 	}](t, rec)
-	if len(list.Instructions) != 1 || list.Instructions[0].Slug != "rules" {
+	if len(list.Instructions) != 1 || list.Instructions[0].Slug != "rules" || list.Instructions[0].BodySHA256 != wantHash {
 		t.Errorf("list = %+v", list)
 	}
 	rec = a.json(http.MethodGet, "/api/v1/instructions/rules", "alice", nil)
 	got := decode[struct {
 		Instruction struct {
-			Title string `json:"title"`
+			Title      string `json:"title"`
+			BodySHA256 string `json:"body_sha256"`
 		} `json:"instruction"`
 		Current struct {
-			Version int `json:"version"`
+			Version    int    `json:"version"`
+			BodySHA256 string `json:"body_sha256"`
 		} `json:"current"`
 		Body string `json:"body"`
 	}](t, rec)
 	if rec.Code != http.StatusOK || got.Body != "Hello rules" || got.Current.Version != 1 || got.Instruction.Title != "House rules" {
 		t.Errorf("get = %d %+v", rec.Code, got)
+	}
+	if got.Instruction.BodySHA256 != got.Current.BodySHA256 || got.Instruction.BodySHA256 != wantHash {
+		t.Errorf("detail body hash = %q, current = %q, want %q", got.Instruction.BodySHA256, got.Current.BodySHA256, wantHash)
+	}
+	if list.Instructions[0].BodySHA256 != got.Current.BodySHA256 {
+		t.Errorf("list body hash %q != detail current %q", list.Instructions[0].BodySHA256, got.Current.BodySHA256)
 	}
 
 	// Patch title, targets and position.
