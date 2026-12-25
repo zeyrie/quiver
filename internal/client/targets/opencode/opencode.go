@@ -46,7 +46,7 @@ func (Target) Name() string { return Name }
 
 // Roots implements apply.Target: OpenCode's config directory and quiver's rendered-instructions directory.
 func (Target) Roots(env apply.Env) []string {
-	return []string{targetkit.Paths{Home: env.Paths.Home}.OpenCodeConfigDir(), targetkit.RenderedDir(env)}
+	return []string{targetkit.ForEnv(env).OpenCodeConfigDir(), targetkit.RenderedDir(env)}
 }
 
 // Editors implements apply.EditorProvider: the JSONC editor, told which instructions entries are quiver's
@@ -61,7 +61,7 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 	if env.Manifest == nil {
 		return nil, nil
 	}
-	p := targetkit.Paths{Home: env.Paths.Home}
+	p := targetkit.ForEnv(env)
 	var items []apply.Item
 
 	// Instructions are part of the profile when the manifest has a key for this target (even an empty

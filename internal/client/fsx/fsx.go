@@ -68,6 +68,9 @@ func Check(path string) error {
 	return nil
 }
 
+// ResolveExisting resolves symlinks in the longest existing prefix of p (the rest is joined on unchanged).
+func ResolveExisting(p string) string { return resolveExisting(p) }
+
 // resolveExisting resolves symlinks in the longest existing prefix of p, so a write through a symlink into a
 // denied directory is caught too.
 func resolveExisting(p string) string {

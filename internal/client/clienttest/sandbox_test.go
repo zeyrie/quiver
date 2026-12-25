@@ -144,7 +144,7 @@ func TestProtectedAndWatchedDirs(t *testing.T) {
 		paths.EnvCacheHome:  "/fast/cache",
 	}
 	prot := protectedDirs(homes, env)
-	for _, want := range []string{"/Users/dev", "/var/home/dev", "/opt/qh", "/dots/config/quiver", "/fast/cache/quiver"} {
+	for _, want := range []string{"/Users/dev", "/var/home/dev", "/opt/qh", "/dots/config/quiver", "/fast/cache/quiver", "/dots/config/opencode"} {
 		if !slices.Contains(prot, want) {
 			t.Errorf("protected dirs %v miss %s", prot, want)
 		}
@@ -166,6 +166,11 @@ func TestProtectedAndWatchedDirs(t *testing.T) {
 		if !slices.Contains(watch, want) {
 			t.Errorf("watched dirs %v miss %s", watch, want)
 		}
+	}
+
+	// The real OpenCode config is write-protected but not compared (OpenCode may change it meanwhile).
+	if slices.Contains(watch, "/dots/config/opencode") {
+		t.Error("the real OpenCode config dir is watched")
 	}
 
 	// Without QUIVER_HOME, the directories the real XDG values resolve to are watched.
@@ -198,6 +203,13 @@ func TestGuardDeniesRealDirs(t *testing.T) {
 	}
 	if qh := realEnv[paths.EnvQuiverHome]; filepath.IsAbs(qh) {
 		probes = append(probes, filepath.Join(qh, "probe"))
+	}
+	// The real OpenCode config: ~/.config/opencode, and $XDG_CONFIG_HOME/opencode wherever it points.
+	for _, h := range realHomes {
+		probes = append(probes, filepath.Join(h, ".config", "opencode", "opencode.json"))
+	}
+	if ch := realEnv[paths.EnvConfigHome]; filepath.IsAbs(ch) {
+		probes = append(probes, filepath.Join(ch, "opencode", "opencode.json"))
 	}
 	for _, p := range probes {
 		if err := fsx.Check(p); !errors.Is(err, fsx.ErrDenied) {

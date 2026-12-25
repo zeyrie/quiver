@@ -38,6 +38,9 @@ type cli struct {
 	// getenv is the CLI's environment; nil = the sandbox's (os.Getenv shows the process environment, which
 	// the sandbox has set too).
 	getenv func(string) string
+	// fileKeychain uses the production keychain choice (keychain.Default with the sandbox's
+	// QUIVER_KEYCHAIN=file) instead of the memory keychain.
+	fileKeychain bool
 }
 
 func newCLI(t *testing.T) *cli { return newCLILayout(t, clienttest.LayoutDefault) }
@@ -70,6 +73,12 @@ func (c *cli) run(args ...string) (string, string, int) {
 	}
 	if c.allTargets {
 		a.targets = targets.All()
+	}
+	if c.fileKeychain {
+		if os.Getenv("QUIVER_KEYCHAIN") != "file" {
+			c.t.Fatal("fileKeychain needs the sandbox's QUIVER_KEYCHAIN=file")
+		}
+		a.keychain = func(p paths.Paths) (keychain.Store, error) { return keychain.Default(p.Keyring()) }
 	}
 	code := a.execute(context.Background(), args)
 	c.t.Logf("$ quiver %s  (exit %d)\n%s%s", strings.Join(args, " "), code, out.String(), errb.String())

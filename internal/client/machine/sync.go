@@ -12,6 +12,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 	"github.com/zeyrie/quiver/internal/version"
 )
 
@@ -119,7 +120,7 @@ func (d *Deps) Decisions(m *manifest.Manifest) ([]targets.Decision, error) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	return targets.Resolve(m, d.Paths.Home, cfg.Targets, lookPath), nil
+	return targets.Resolve(m, targetkit.For(d.Paths), cfg.Targets, lookPath), nil
 }
 
 // SyncResult is a finished sync.

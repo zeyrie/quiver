@@ -105,7 +105,7 @@ func TestInstalledNilLookPathFindsNoBinaries(t *testing.T) {
 	// Nil lookPath must find no binaries even when they are on the real PATH: detection by files only,
 	// and the fresh temp home has none.
 	for _, tool := range []string{"opencode", "claude-code", "codex", "agents"} {
-		if targetkit.Installed(tool, home, nil) {
+		if targetkit.Installed(tool, targetkit.Paths{Home: home}, nil) {
 			t.Errorf("Installed(%q, emptyHome, nil) = true, want false", tool)
 		}
 	}
@@ -119,13 +119,13 @@ func TestInstalledStubLookPath(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-	if !targetkit.Installed("codex", home, stub) {
+	if !targetkit.Installed("codex", targetkit.Paths{Home: home}, stub) {
 		t.Error(`Installed("codex") with codex on PATH = false, want true`)
 	}
-	if !targetkit.Installed("agents", home, stub) {
+	if !targetkit.Installed("agents", targetkit.Paths{Home: home}, stub) {
 		t.Error(`Installed("agents") with only codex on PATH = false, want true`)
 	}
-	if targetkit.Installed("opencode", home, stub) {
+	if targetkit.Installed("opencode", targetkit.Paths{Home: home}, stub) {
 		t.Error(`Installed("opencode") with only codex on PATH = true, want false`)
 	}
 }

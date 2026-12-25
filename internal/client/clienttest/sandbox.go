@@ -54,12 +54,16 @@ var (
 	watched = watchedDirs(realHomes, realEnv)
 )
 
-// protectedDirs are the directories no test may write under: every real home, the real QUIVER_HOME, and
-// <base>/quiver for every real absolute XDG base directory (which may be outside the home).
+// protectedDirs are the directories no test may write under: every real home, the real QUIVER_HOME,
+// <base>/quiver for every real absolute XDG base directory (which may be outside the home), and the real
+// $XDG_CONFIG_HOME/opencode, where the OpenCode adapter writes when XDG_CONFIG_HOME is set.
 func protectedDirs(homes []string, env map[string]string) []string {
 	out := append([]string(nil), homes...)
 	if qh := env[paths.EnvQuiverHome]; filepath.IsAbs(qh) {
 		out = append(out, filepath.Clean(qh))
+	}
+	if ch := env[paths.EnvConfigHome]; filepath.IsAbs(ch) {
+		out = append(out, filepath.Join(filepath.Clean(ch), "opencode"))
 	}
 	for _, k := range []string{paths.EnvConfigHome, paths.EnvDataHome, paths.EnvStateHome, paths.EnvCacheHome} {
 		if v := env[k]; filepath.IsAbs(v) {
@@ -91,7 +95,13 @@ func watchedDirs(homes []string, env map[string]string) []string {
 			}
 		}
 	}
-	out = append(out, protectedDirs(nil, env)...)
+	for _, d := range protectedDirs(nil, env) {
+		// The real OpenCode config is only write-protected, not compared: OpenCode itself may change it
+		// while the tests run.
+		if filepath.Base(d) != "opencode" {
+			out = append(out, d)
+		}
+	}
 	return dedupe(out)
 }
 

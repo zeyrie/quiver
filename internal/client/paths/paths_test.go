@@ -1,6 +1,7 @@
 package paths
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -93,7 +94,7 @@ func TestResolveNamedPaths(t *testing.T) {
 		{p.Keyring(), "/h/u/.local/state/quiver/keyring"},
 		{p.Logs(), "/h/u/.local/state/quiver/logs"},
 		{p.BlobStore(), "/h/u/.cache/quiver/store"},
-		{p.Work(), "/h/u/.cache/quiver/work"},
+		{p.Work(), "/h/u/.local/share/quiver/work"},
 	} {
 		if c[0] != c[1] {
 			t.Errorf("got %s, want %s", c[0], c[1])
@@ -198,5 +199,202 @@ func TestEnsureQuiverHomeIsPrivate(t *testing.T) {
 	// One directory for all four kinds holds state, so it's 700.
 	if got := mode(t, p.QuiverHome); got != 0o700 {
 		t.Fatalf("QUIVER_HOME mode %v", got)
+	}
+}
+
+// realTemp is a temp dir with its symlinks resolved (on macOS t.TempDir is under /var, a link to /private/var).
+func realTemp(t *testing.T) string {
+	t.Helper()
+	d, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func mkdir(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func symlink(t *testing.T, target, link string) string {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+// The home check compares real directories, not path text: a symlink to HOME, a case variant on a
+// case-insensitive file system, /var vs /private/var and a link to a directory containing HOME are refused.
+func TestResolveRefusesHomeByRealDirectory(t *testing.T) {
+	root := realTemp(t)
+	home := mkdir(t, filepath.Join(root, "Home"))
+	refuse := func(name string, m map[string]string) {
+		t.Helper()
+		m["HOME"] = home
+		if p, err := Resolve(env(m)); err == nil {
+			t.Errorf("%s: accepted %v → %+v", name, m, p)
+		}
+	}
+	refuse("symlink to HOME", map[string]string{"QUIVER_HOME": symlink(t, home, filepath.Join(root, "link-to-home"))})
+	refuse("symlink to HOME's parent", map[string]string{"QUIVER_HOME": symlink(t, root, filepath.Join(root, "link-to-root"))})
+	refuse("symlink inside the path", map[string]string{"QUIVER_HOME": filepath.Join(root, "link-to-root", "Home")})
+	if fi, err := os.Stat(filepath.Join(root, "HOME")); err == nil && fi.IsDir() {
+		refuse("case variant", map[string]string{"QUIVER_HOME": filepath.Join(root, "HOME")})
+		refuse("case variant of the parent", map[string]string{"QUIVER_HOME": strings.ToUpper(root)})
+	} else {
+		t.Log("temp file system is case-sensitive; case variants not tested")
+	}
+	// The unresolved temp path (e.g. /var/… vs /private/var/…) of the home itself.
+	if raw := t.TempDir(); raw != realTemp(t) {
+		rawHome := mkdir(t, filepath.Join(raw, "h"))
+		if r, _ := filepath.EvalSymlinks(rawHome); r != rawHome {
+			if _, err := Resolve(env(map[string]string{"HOME": r, "QUIVER_HOME": rawHome})); err == nil {
+				t.Error("accepted QUIVER_HOME spelled through /var while HOME is /private/var")
+			}
+		}
+	}
+	// An XDG directory that resolves to the home: HOME named quiver, XDG_DATA_HOME a link to its parent.
+	qhome := mkdir(t, filepath.Join(root, "x", "quiver"))
+	link := symlink(t, filepath.Join(root, "x"), filepath.Join(root, "link-to-x"))
+	_, err := Resolve(env(map[string]string{"HOME": qhome, "XDG_DATA_HOME": link}))
+	if err == nil || !strings.Contains(err.Error(), "XDG_DATA_HOME") {
+		t.Errorf("XDG_DATA_HOME resolving to HOME: %v", err)
+	}
+	// A directory of its own (even through a symlink) is fine.
+	own := mkdir(t, filepath.Join(root, "own"))
+	if _, err := Resolve(env(map[string]string{"HOME": home, "QUIVER_HOME": symlink(t, own, filepath.Join(root, "link-to-own"))})); err != nil {
+		t.Errorf("refused a symlink to a directory of its own: %v", err)
+	}
+}
+
+func TestQuiverHomeErrorSuggestsUnsetOrNewDir(t *testing.T) {
+	_, err := Resolve(env(map[string]string{"HOME": "/h/u", "QUIVER_HOME": "/h"}))
+	if err == nil || !strings.Contains(err.Error(), "unset QUIVER_HOME") || !strings.Contains(err.Error(), "/h/u/quiver-test") ||
+		strings.Contains(err.Error(), ".local/share") {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+func TestEnsureQuiverHomeTakeover(t *testing.T) {
+	cases := []struct {
+		name   string
+		files  []string // entries created before Ensure (dirs end in /)
+		mode   os.FileMode
+		refuse bool
+	}{
+		{"missing", nil, 0, false},
+		{"empty", []string{}, 0o755, false},
+		{"only quiver's entries", []string{"config.toml", "skills/", "store/"}, 0o755, false},
+		{"quiver's state.json among other files", []string{"state.json", "notes.txt"}, 0o755, false},
+		{"someone else's files", []string{"notes.txt", "Photos/"}, 0o755, true},
+		{"someone else's files next to quiver's", []string{"config.toml", "notes.txt"}, 0o755, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			qh := filepath.Join(root, "qh")
+			if c.files != nil {
+				mkdir(t, qh)
+				if err := os.Chmod(qh, c.mode); err != nil {
+					t.Fatal(err)
+				}
+				for _, f := range c.files {
+					if strings.HasSuffix(f, "/") {
+						mkdir(t, filepath.Join(qh, f))
+					} else if err := os.WriteFile(filepath.Join(qh, f), nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			err := InOne(root, qh).Ensure()
+			if c.refuse {
+				if !errors.Is(err, ErrNotQuiverHome) || !strings.Contains(err.Error(), "new or empty") {
+					t.Fatalf("Ensure = %v, want ErrNotQuiverHome", err)
+				}
+				if got := mode(t, qh); got != c.mode {
+					t.Errorf("mode changed to %v", got)
+				}
+				if _, err := os.Stat(filepath.Join(qh, "backups")); !os.IsNotExist(err) {
+					t.Error("created quiver's directories in someone else's directory")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := mode(t, qh); got != 0o700 {
+				t.Errorf("mode %v, want 700", got)
+			}
+			// Running again (now holding quiver's layout, no state.json yet) still works.
+			if err := InOne(root, qh).Ensure(); err != nil {
+				t.Fatalf("second Ensure: %v", err)
+			}
+		})
+	}
+}
+
+func TestEnsureRefusesFileWhereDirectoryGoes(t *testing.T) {
+	root := t.TempDir()
+	p, err := Resolve(env(map[string]string{"HOME": root}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, filepath.Dir(p.ConfigDir))
+	if err := os.WriteFile(p.ConfigDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Ensure(); err == nil || !strings.Contains(err.Error(), "isn't a directory") {
+		t.Fatalf("Ensure with a file at %s: %v", p.ConfigDir, err)
+	}
+	// The same through ensureDir's race path (Mkdir says it exists): a dangling symlink.
+	dangling := symlink(t, filepath.Join(root, "missing"), filepath.Join(root, "dangling"))
+	if err := ensureDir(dangling, 0o755); err == nil || !strings.Contains(err.Error(), "isn't a directory") {
+		t.Fatalf("ensureDir on a dangling symlink: %v", err)
+	}
+	// A symlink to a directory (a dotfiles repo) is fine.
+	target := mkdir(t, filepath.Join(root, "dotfiles", "quiver"))
+	if err := ensureDir(symlink(t, target, filepath.Join(root, "linked")), 0o700); err != nil {
+		t.Fatalf("symlink to a directory: %v", err)
+	}
+}
+
+func TestIgnored(t *testing.T) {
+	w := Ignored(env(map[string]string{
+		"HOME": "/h/u", "XDG_CONFIG_HOME": "~/.config", "XDG_DATA_HOME": "rel", "XDG_STATE_HOME": "", "XDG_CACHE_HOME": "/abs",
+	}))
+	if len(w) != 2 || !strings.Contains(w[0], `XDG_CONFIG_HOME="~/.config"`) || !strings.Contains(w[1], `XDG_DATA_HOME="rel"`) {
+		t.Fatalf("warnings: %q", w)
+	}
+	// With QUIVER_HOME only XDG_CONFIG_HOME matters (agent tools' config).
+	w = Ignored(env(map[string]string{"HOME": "/h/u", "QUIVER_HOME": "/q", "XDG_CONFIG_HOME": "rel", "XDG_DATA_HOME": "rel"}))
+	if len(w) != 1 || !strings.Contains(w[0], "XDG_CONFIG_HOME") {
+		t.Fatalf("warnings with QUIVER_HOME: %q", w)
+	}
+	if w := Ignored(env(map[string]string{"HOME": "/h/u"})); len(w) != 0 {
+		t.Fatalf("warnings without XDG: %q", w)
+	}
+}
+
+func TestXDGConfigHome(t *testing.T) {
+	for _, c := range []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"HOME": "/h/u"}, "/h/u/.config"},
+		{map[string]string{"HOME": "/h/u", "XDG_CONFIG_HOME": "/dots/cfg/"}, "/dots/cfg"},
+		{map[string]string{"HOME": "/h/u", "XDG_CONFIG_HOME": "~/cfg"}, "/h/u/.config"},
+		// QUIVER_HOME moves quiver's files only, not where agent tools keep config.
+		{map[string]string{"HOME": "/h/u", "QUIVER_HOME": "/q", "XDG_CONFIG_HOME": "/dots/cfg"}, "/dots/cfg"},
+		{map[string]string{"HOME": "/h/u", "QUIVER_HOME": "/q"}, "/h/u/.config"},
+	} {
+		p, err := Resolve(env(c.env))
+		if err != nil || p.XDGConfigHome != c.want {
+			t.Errorf("%v: XDGConfigHome = %q (%v), want %q", c.env, p.XDGConfigHome, err, c.want)
+		}
 	}
 }

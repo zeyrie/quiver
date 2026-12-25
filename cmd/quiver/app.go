@@ -41,6 +41,8 @@ type app struct {
 
 	jsonOut bool
 	in      *bufio.Reader
+	// warnedEnv is set once the warnings about ignored XDG variables were printed (once per run).
+	warnedEnv bool
 }
 
 // exitError carries an exit code without printing anything more.
@@ -87,6 +89,12 @@ func (a *app) deps() (*machine.Deps, error) {
 	p, err := paths.Resolve(a.getenv)
 	if err != nil {
 		return nil, err
+	}
+	if !a.warnedEnv {
+		a.warnedEnv = true
+		for _, w := range paths.Ignored(a.getenv) {
+			a.warn("Warning: %s.", w) // stderr, human output only: never mixed into --json
+		}
 	}
 	kc, err := a.keychain(p)
 	if err != nil {

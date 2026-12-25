@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/config"
+	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
 	"github.com/zeyrie/quiver/internal/client/targets/opencode"
@@ -549,7 +551,7 @@ func TestDecisionsStatus(t *testing.T) {
 	h.Targets(manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex)
 	h.Install("opencode")
 	h.Install("claude-code")
-	dec := targets.Resolve(h.M, h.SB.Paths.Home, configTargets(), nil)
+	dec := targets.Resolve(h.M, targetkit.For(h.SB.Paths), configTargets(), nil)
 	byName := map[string]targets.Decision{}
 	for _, d := range dec {
 		byName[d.Name] = d
@@ -643,4 +645,52 @@ func TestConfigRemovalKeepsCommentsAndNeverEmptiesTheFile(t *testing.T) {
 			t.Fatalf("user's config after removal: %q", got)
 		}
 	})
+}
+
+// With XDG_CONFIG_HOME set (absolute), OpenCode reads $XDG_CONFIG_HOME/opencode, so the adapter detects,
+// writes and records its config there, never in ~/.config/opencode.
+func TestXDGConfigHome(t *testing.T) {
+	h := targettest.NewLayout(t, clienttest.LayoutXDG)
+	ocDir := targetkit.For(h.SB.Paths).OpenCodeConfigDir()
+	if want := filepath.Join(h.SB.Env["XDG_CONFIG_HOME"], "opencode"); ocDir != want || fsx.Within(h.SB.Paths.Home, ocDir) {
+		t.Fatalf("OpenCode config dir %s, want %s (outside the fake home)", ocDir, want)
+	}
+	h.Targets(manifest.TargetOpenCode)
+	h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
+	h.Rev()
+
+	// ~/.config/opencode isn't where OpenCode looks now: it doesn't count as installed.
+	if err := os.MkdirAll(h.Home(".config/opencode"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if targetkit.Installed(manifest.TargetOpenCode, targetkit.For(h.SB.Paths), nil) {
+		t.Fatal("detected OpenCode from ~/.config/opencode although XDG_CONFIG_HOME is set")
+	}
+	h.Install("opencode")
+	if !targetkit.Installed(manifest.TargetOpenCode, targetkit.For(h.SB.Paths), nil) {
+		t.Fatal("OpenCode in $XDG_CONFIG_HOME/opencode not detected")
+	}
+	h.SB.WriteFile(t, filepath.Join(ocDir, "opencode.json"), "{\"theme\": \"dark\"}\n")
+
+	h.Sync()
+	got := h.SB.ReadFile(t, filepath.Join(ocDir, "opencode.json"))
+	rendered := filepath.Join(h.SB.Paths.Rendered(), "opencode.md")
+	if !strings.Contains(got, rendered) || !strings.Contains(got, "dark") {
+		t.Fatalf("opencode.json in XDG_CONFIG_HOME:\n%s", got)
+	}
+	if _, err := os.Stat(h.Home(".config/opencode/opencode.json")); !os.IsNotExist(err) {
+		t.Fatal("wrote ~/.config/opencode/opencode.json although XDG_CONFIG_HOME is set")
+	}
+	recorded := false
+	for _, it := range h.State().Items {
+		if it.Path == filepath.Join(ocDir, "opencode.json") {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatal("the XDG opencode.json isn't recorded in state.json")
+	}
+	if p := h.Plan(); p.Pending() {
+		t.Fatalf("second plan not clean: %v", targettest.Actions(p))
+	}
 }

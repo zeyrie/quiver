@@ -27,13 +27,13 @@ func (Target) Name() string { return Name }
 
 // Roots implements apply.Target: ~/.claude (skills and rules).
 func (Target) Roots(env apply.Env) []string {
-	return []string{targetkit.Paths{Home: env.Paths.Home}.ClaudeDir()}
+	return []string{targetkit.ForEnv(env).ClaudeDir()}
 }
 
 // Desired implements apply.Target: a skill symlink per skill and, when the manifest has fragments for
 // Claude Code, the rules file.
 func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
-	p := targetkit.Paths{Home: env.Paths.Home}
+	p := targetkit.ForEnv(env)
 	items := targetkit.SkillItems(targetkit.SkillLinks(env.Manifest, env, p.ClaudeSkills()))
 	// Instructions are part of the profile when the manifest has a key for this target: with no fragments
 	// the file is the header line only (quiver's placeholder). Without the key the file isn't desired.

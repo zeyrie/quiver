@@ -32,7 +32,7 @@ func (Target) Name() string { return Name }
 
 // Roots implements apply.Target: ~/.codex (AGENTS.md).
 func (Target) Roots(env apply.Env) []string {
-	return []string{targetkit.Paths{Home: env.Paths.Home}.CodexDir()}
+	return []string{targetkit.ForEnv(env).CodexDir()}
 }
 
 // Desired implements apply.Target: the managed block with the rendered instructions, when the manifest has
@@ -48,7 +48,7 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := targetkit.Paths{Home: env.Paths.Home}.CodexAgentsMD()
+	path := targetkit.ForEnv(env).CodexAgentsMD()
 	it := apply.Block(path, targetkit.CodexBlockBegin, targetkit.CodexBlockEnd, body)
 	it.Label = "instructions"
 	// The 32 KiB check looks at the file as it is on disk now; the engine plans the item from this same

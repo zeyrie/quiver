@@ -24,6 +24,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/client/targets"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 )
 
 // Harness is one fake machine: a sandbox home, a blob cache and the registry of real adapters.
@@ -43,7 +44,14 @@ type Harness struct {
 // New creates a harness with an empty manifest (revision 1, profile "personal").
 func New(t *testing.T) *Harness {
 	t.Helper()
-	sb := clienttest.New(t)
+	return NewLayout(t, clienttest.LayoutDefault)
+}
+
+// NewLayout is New with a sandbox layout (clienttest.LayoutXDG puts quiver's directories and OpenCode's
+// config under XDG directories outside the fake home).
+func NewLayout(t *testing.T, layout clienttest.Layout) *Harness {
+	t.Helper()
+	sb := clienttest.NewLayout(t, layout)
 	if err := sb.Paths.Ensure(); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +162,7 @@ func (h *Harness) Install(tool string) {
 	var dir string
 	switch tool {
 	case "opencode":
-		dir = h.Home(".config/opencode")
+		dir = targetkit.For(h.SB.Paths).OpenCodeConfigDir()
 	case "claude-code":
 		dir = h.Home(".claude")
 	case "codex":
@@ -186,7 +194,7 @@ func (h *Harness) Decisions() []targets.Decision {
 	if lookPath == nil {
 		lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	}
-	return targets.Resolve(h.M, h.SB.Paths.Home, h.Config, lookPath)
+	return targets.Resolve(h.M, targetkit.For(h.SB.Paths), h.Config, lookPath)
 }
 
 // Plan computes the plan for the harness's manifest and machine state, using the resolved targets (or only

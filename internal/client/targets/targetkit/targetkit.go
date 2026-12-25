@@ -13,12 +13,23 @@ import (
 
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/manifest"
+	"github.com/zeyrie/quiver/internal/client/paths"
 )
 
-// Paths of one agent tool, resolved from the user's home directory.
+// Paths of the agent tools, resolved from the user's home directory and XDG config base directory.
 type Paths struct {
 	Home string
+	// ConfigHome is the XDG config base directory ($XDG_CONFIG_HOME when absolute, else ~/.config), for tools
+	// that follow XDG (OpenCode). "" means ~/.config.
+	ConfigHome string
 }
+
+// For returns the agent tool paths for quiver's resolved layout: the same HOME and XDG_CONFIG_HOME the paths
+// package read, never the process environment directly.
+func For(p paths.Paths) Paths { return Paths{Home: p.Home, ConfigHome: p.XDGConfigHome} }
+
+// ForEnv is For(env.Paths).
+func ForEnv(env apply.Env) Paths { return For(env.Paths) }
 
 // AgentsSkills is the shared skill directory read by OpenCode and Codex: ~/.agents/skills.
 func (p Paths) AgentsSkills() string { return filepath.Join(p.Home, ".agents", "skills") }
@@ -26,8 +37,15 @@ func (p Paths) AgentsSkills() string { return filepath.Join(p.Home, ".agents", "
 // ClaudeSkills is Claude Code's skill directory: ~/.claude/skills.
 func (p Paths) ClaudeSkills() string { return filepath.Join(p.Home, ".claude", "skills") }
 
-// OpenCodeConfigDir is where OpenCode keeps its global config: ~/.config/opencode.
-func (p Paths) OpenCodeConfigDir() string { return filepath.Join(p.Home, ".config", "opencode") }
+// OpenCodeConfigDir is where OpenCode keeps its global config: $XDG_CONFIG_HOME/opencode when
+// XDG_CONFIG_HOME is an absolute path, otherwise ~/.config/opencode (as OpenCode itself decides).
+func (p Paths) OpenCodeConfigDir() string {
+	base := p.ConfigHome
+	if base == "" {
+		base = filepath.Join(p.Home, ".config")
+	}
+	return filepath.Join(base, "opencode")
+}
 
 // OpenCodeConfigFile returns OpenCode's global config file: opencode.jsonc when it exists (also when both
 // exist: OpenCode reads both, and the .jsonc one is the newer default), otherwise opencode.json. When neither
@@ -87,11 +105,12 @@ func OpenCodeRenderedFile(env apply.Env) string {
 // Installed reports whether tool's files or binary exist on this machine. lookPath finds a binary on PATH:
 // exec.LookPath in production; nil finds none (detection by files only, for tests). The rules (docs/06):
 //
-//   - opencode: ~/.config/opencode exists, opencode.json(c) exists, or the `opencode` binary is on PATH.
+//   - opencode: its config directory ($XDG_CONFIG_HOME/opencode or ~/.config/opencode) exists,
+//     opencode.json(c) exists, or the `opencode` binary is on PATH.
 //   - claude-code: ~/.claude exists, ~/.claude.json exists, or the `claude` binary is on PATH.
 //   - codex: ~/.codex exists, or the `codex` binary is on PATH.
 //   - agents: ~/.agents exists, or OpenCode or Codex is installed (both read ~/.agents/skills).
-func Installed(tool string, home string, lookPath func(string) (string, error)) bool {
+func Installed(tool string, p Paths, lookPath func(string) (string, error)) bool {
 	if lookPath == nil {
 		lookPath = noBinaries
 	}
@@ -107,7 +126,6 @@ func Installed(tool string, home string, lookPath func(string) (string, error)) 
 		_, err := lookPath(name)
 		return err == nil
 	}
-	p := Paths{Home: home}
 	switch tool {
 	case manifest.TargetOpenCode:
 		return dirExists(p.OpenCodeConfigDir()) || len(p.OpenCodeConfigFiles()) > 0 || bin("opencode")
@@ -116,8 +134,8 @@ func Installed(tool string, home string, lookPath func(string) (string, error)) 
 	case manifest.TargetCodex:
 		return dirExists(p.CodexDir()) || bin("codex")
 	case manifest.TargetAgents:
-		return dirExists(filepath.Join(home, ".agents")) ||
-			Installed(manifest.TargetOpenCode, home, lookPath) || Installed(manifest.TargetCodex, home, lookPath)
+		return dirExists(filepath.Join(p.Home, ".agents")) ||
+			Installed(manifest.TargetOpenCode, p, lookPath) || Installed(manifest.TargetCodex, p, lookPath)
 	}
 	return false
 }

@@ -31,6 +31,6 @@ func (Target) Roots(env apply.Env) []string {
 
 // Desired implements apply.Target.
 func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
-	p := targetkit.Paths{Home: env.Paths.Home}
+	p := targetkit.ForEnv(env)
 	return targetkit.SkillItems(targetkit.SkillLinks(env.Manifest, env, p.AgentsSkills())), nil
 }
