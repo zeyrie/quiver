@@ -200,7 +200,7 @@ func locate(root *hujson.Value, steps []step) (at, error) {
 				return at{container: cur, parent: parent, idx: -1}, nil
 			}
 			if _, isArr := obj.Members[mi].Value.Value.(*hujson.Array); !isArr {
-				return at{}, fmt.Errorf("member %q of %s isn't an array; fix it by hand", s.name, orTop(prefix))
+				return at{}, &wrongKindError{msg: fmt.Sprintf("member %q of %s isn't an array; fix it by hand", s.name, orTop(prefix))}
 			}
 			parent, idx, cur = cur, mi, &obj.Members[mi].Value
 		default:
@@ -311,6 +311,14 @@ func canonicalAST(v hujson.Value) ([]byte, error) {
 
 // Set implements apply.ConfigEditor.
 func (e Editor) Set(doc []byte, keyPath string, value []byte) ([]byte, error) {
+	out, err := e.set(doc, keyPath, value)
+	if err != nil {
+		return nil, err
+	}
+	return checked(keyPath, out)
+}
+
+func (e Editor) set(doc []byte, keyPath string, value []byte) ([]byte, error) {
 	doc, root, err := parse(doc)
 	if err != nil {
 		return nil, err
@@ -404,18 +412,29 @@ func wrapObject(name string, text []byte) []byte {
 	return append(out, '}')
 }
 
-// Delete implements apply.ConfigEditor.
+// Delete implements apply.ConfigEditor. Removing the last member leaves an empty object; Empty reports
+// that, so the engine can remove a file quiver created (and keeps "{}" in a file the user created).
+//
+// Removal works on the syntax tree, so the result is valid by construction: the item goes with its comma, the
+// comments between it and its comma, and (when it's alone on its line) its line, including a trailing comment
+// on that line. Comments on lines of their own stay. When the last item goes the comma before it goes too,
+// unless the file used a trailing comma.
 func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
-	doc, root, err := parse(doc)
+	out, err := e.delete(doc, keyPath)
+	if err != nil {
+		return nil, err
+	}
+	return checked(keyPath, out)
+}
+
+func (e Editor) delete(doc []byte, keyPath string) ([]byte, error) {
+	_, root, err := parse(doc)
 	if err != nil {
 		return nil, err
 	}
 	steps, err := parsePath(keyPath)
 	if err != nil {
 		return nil, err
-	}
-	if len(steps) > 0 && steps[len(steps)-1].list && e.Owned != nil {
-		return e.deleteOwned(doc, steps)
 	}
 	a, err := locate(&root, steps)
 	if err != nil && !isWrongKind(err) {
@@ -424,62 +443,215 @@ func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
 	if err != nil || !a.ok || a.parent == nil {
 		return doc, nil
 	}
-	return emptyDocToNil(removeSpan(doc, a.parent, a.idx)), nil
-}
-
-// deleteOwned removes quiver's entries from the array member at steps, leaving the user's entries in place.
-// The member goes when no entries are left. A missing member is left alone.
-func (e Editor) deleteOwned(doc []byte, steps []step) ([]byte, error) {
-	for {
-		_, root, err := parse(doc)
-		if err != nil {
-			return nil, err
-		}
-		a, err := locate(&root, steps)
-		if err != nil && !isWrongKind(err) {
-			return nil, err
-		}
-		if err != nil || !a.ok || a.parent == nil {
-			return doc, nil
-		}
+	if steps[len(steps)-1].list && e.Owned != nil {
 		arr := a.val.Value.(*hujson.Array)
-		remove := -1
-		for i := len(arr.Elements) - 1; i >= 0; i-- {
-			if e.owned(arr.Elements[i]) {
-				remove = i
-				break
+		owned := len(e.ownedIn(arr))
+		if owned == 0 {
+			// Nothing of quiver's in the array: the user's entries stay.
+			return doc, nil
+		}
+		if owned < len(arr.Elements) || !arrayExtrasBlank(arr) {
+			// The user has entries or comments in the array: remove only quiver's entries.
+			for i := len(arr.Elements) - 1; i >= 0; i-- {
+				if e.owned(arr.Elements[i]) {
+					removeAt(a.val, i)
+				}
 			}
+			return root.Pack(), nil
 		}
-		if remove < 0 {
-			// Nothing of quiver's left in the array.
-			return doc, nil
-		}
-		lastOwned := len(e.ownedIn(arr)) == 1
-		if lastOwned && len(arr.Elements) == 1 {
-			// Only quiver's entries were in the array: remove the whole member.
-			doc = removeSpan(doc, a.parent, a.idx)
-			doc = emptyDocToNil(doc)
-			continue
-		}
-		doc = removeSpan(doc, a.val, remove)
-		if lastOwned {
-			// Removing the last owned entry from a mixed array is done.
-			return doc, nil
-		}
+		// Only quiver's entries and whitespace: the whole member goes.
 	}
+	removeAt(a.parent, a.idx)
+	return root.Pack(), nil
 }
 
-// emptyDocToNil turns a document whose top-level object has no members left into an empty document, so the
-// engine removes a config file quiver created.
-func emptyDocToNil(doc []byte) []byte {
-	_, root, err := parse(doc)
+// arrayExtrasBlank reports whether everything in arr besides its elements is whitespace (no comments).
+func arrayExtrasBlank(arr *hujson.Array) bool {
+	for _, el := range arr.Elements {
+		if !blank(el.BeforeExtra) || !blank(el.AfterExtra) {
+			return false
+		}
+	}
+	return blank(arr.AfterExtra)
+}
+
+// blank reports whether x is only whitespace.
+func blank(x []byte) bool { return len(bytes.TrimSpace(x)) == 0 }
+
+// Empty implements apply.ConfigEditor: the document is an empty object with nothing but whitespace around and
+// inside it (a comment counts as content), or no document at all.
+func (Editor) Empty(doc []byte) bool {
+	if blank(doc) {
+		return true
+	}
+	v, err := hujson.Parse(doc)
 	if err != nil {
-		return doc
+		return false
 	}
-	if obj, ok := root.Value.(*hujson.Object); ok && len(obj.Members) == 0 {
-		return nil
+	obj, ok := v.Value.(*hujson.Object)
+	return ok && len(obj.Members) == 0 && blank(obj.AfterExtra) && blank(v.BeforeExtra) && blank(v.AfterExtra)
+}
+
+// checked is the safety net for every edit: the result must parse as JSONC with an object at the top, or
+// nothing is returned (and nothing written).
+func checked(keyPath string, out []byte) ([]byte, error) {
+	if blank(out) {
+		return out, nil
 	}
-	return doc
+	v, err := hujson.Parse(out)
+	if err == nil {
+		if _, ok := v.Value.(*hujson.Object); ok {
+			return out, nil
+		}
+		err = errors.New("the top-level value isn't an object")
+	}
+	return nil, fmt.Errorf("%s: editing the file would make it invalid (%w); nothing was written. This is a bug in quiver: please report it", keyPath, err)
+}
+
+// --- removing -----------------------------------------------------------------------------------------------
+
+// removeAt removes item i of the object or array at cv from the tree.
+//
+// In the text an item is: lead, the item, tail, a comma, then next (the next item's lead, or the extra before
+// the closing bracket). tail is nil for a last item without a trailing comma. The comma, the item and its
+// tail always go; lead and next are joined by joinAround.
+func removeAt(cv *hujson.Value, i int) {
+	var lead hujson.Extra
+	var hadComma bool
+	var next, after, prevTail *hujson.Extra
+	var n int
+	switch c := cv.Value.(type) {
+	case *hujson.Object:
+		n = len(c.Members)
+		lead, hadComma = c.Members[i].Name.BeforeExtra, c.Members[i].Value.AfterExtra != nil
+		after = &c.AfterExtra
+		next = after
+		if i < n-1 {
+			next = &c.Members[i+1].Name.BeforeExtra
+		}
+		if i > 0 {
+			prevTail = &c.Members[i-1].Value.AfterExtra
+		}
+		defer func() { c.Members = append(c.Members[:i:i], c.Members[i+1:]...) }()
+	case *hujson.Array:
+		n = len(c.Elements)
+		lead, hadComma = c.Elements[i].BeforeExtra, c.Elements[i].AfterExtra != nil
+		after = &c.AfterExtra
+		next = after
+		if i < n-1 {
+			next = &c.Elements[i+1].BeforeExtra
+		}
+		if i > 0 {
+			prevTail = &c.Elements[i-1].AfterExtra
+		}
+		defer func() { c.Elements = append(c.Elements[:i:i], c.Elements[i+1:]...) }()
+	default:
+		return
+	}
+	last := i == n-1
+	joined := joinAround(lead, *next, last)
+	if !last {
+		*next = joined
+		return
+	}
+	if prevTail != nil && !hadComma {
+		// The item before becomes the last one, and the file had no trailing comma: its comma goes. What was
+		// between it and its comma moves before the closing bracket (as hujson stores it).
+		joined = concat(*prevTail, joined)
+		*prevTail = nil
+	}
+	if prevTail != nil && hadComma && *prevTail == nil {
+		// The file used a trailing comma: the item before keeps its comma. hujson leaves the extra of an item
+		// that isn't last nil when it's empty, but emits a last item's comma only for a non-nil extra.
+		*prevTail = hujson.Extra{}
+	}
+	*after = joined
+}
+
+// joinAround returns what replaces lead + item + next once the item is gone.
+//
+//   - The item is alone on its line (lead ends with a line break and indentation, next has a line break): the
+//     item's line goes, with whatever followed the item on it (a trailing comment).
+//   - Otherwise, before another item: lead stays, next's leading spaces go (`[1, 2, 3]` → `[1, 3]`).
+//   - Otherwise, the last item: lead's trailing spaces go (`[1, 2]` → `[1]`; `["u" /* c */]` stays as it was).
+func joinAround(lead, next hujson.Extra, last bool) hujson.Extra {
+	if nl := bytes.LastIndexByte(lead, '\n'); nl >= 0 && isIndent(lead[nl+1:]) {
+		if j := firstNewline(next); j >= 0 {
+			return concat(lead[:nl+1], next[j+1:])
+		}
+	}
+	if !last {
+		return concat(lead, bytes.TrimLeft(next, " \t\r\n"))
+	}
+	return concat(trimRightExtra(lead), next)
+}
+
+// isIndent reports whether b is only spaces, tabs and carriage returns.
+func isIndent(b []byte) bool { return len(bytes.Trim(b, " \t\r")) == 0 }
+
+// firstNewline returns the offset of the first line break in an extra that isn't inside a block comment, or -1.
+func firstNewline(x []byte) int {
+	for i := 0; i < len(x); i++ {
+		switch {
+		case x[i] == '\n':
+			return i
+		case bytes.HasPrefix(x[i:], []byte("/*")):
+			j := bytes.Index(x[i+2:], []byte("*/"))
+			if j < 0 {
+				return -1
+			}
+			i += j + 3
+		case bytes.HasPrefix(x[i:], []byte("//")):
+			j := bytes.IndexByte(x[i:], '\n')
+			if j < 0 {
+				return -1
+			}
+			return i + j
+		}
+	}
+	return -1
+}
+
+// trimRightExtra removes trailing whitespace from an extra, keeping the line break that ends a line comment.
+func trimRightExtra(x []byte) []byte {
+	t := bytes.TrimRight(x, " \t\r\n")
+	// Is the last thing left a line comment? Find the start of the last line of t and look for "//" outside
+	// a block comment on it.
+	if lineCommentAtEnd(t) {
+		rest := x[len(t):]
+		if j := bytes.IndexByte(rest, '\n'); j >= 0 {
+			return x[:len(t)+j+1]
+		}
+	}
+	return t
+}
+
+// lineCommentAtEnd reports whether the extra x ends inside a line comment.
+func lineCommentAtEnd(x []byte) bool {
+	in := false
+	for i := 0; i < len(x); i++ {
+		switch {
+		case in:
+			if x[i] == '\n' {
+				in = false
+			}
+		case bytes.HasPrefix(x[i:], []byte("/*")):
+			j := bytes.Index(x[i+2:], []byte("*/"))
+			if j < 0 {
+				return false
+			}
+			i += j + 3
+		case bytes.HasPrefix(x[i:], []byte("//")):
+			in = true
+			i++
+		}
+	}
+	return in
+}
+
+func concat(a, b []byte) []byte {
+	out := make([]byte, 0, len(a)+len(b))
+	return append(append(out, a...), b...)
 }
 
 // --- text helpers -------------------------------------------------------------------------------------------
@@ -580,27 +752,6 @@ func skipOne(doc []byte, i *int, end int) bool {
 	return false
 }
 
-// isTokenByte reports whether c is a byte that isn't whitespace.
-func isTokenByte(c byte) bool { return c != ' ' && c != '\t' && c != '\n' && c != '\r' }
-
-// nextToken returns the offset of the first token byte in doc[from:to], skipping whitespace and comments,
-// or -1.
-func nextToken(doc []byte, from, to int) int {
-	if to > len(doc) {
-		to = len(doc)
-	}
-	for i := from; i < to; {
-		if isTokenByte(doc[i]) {
-			if skipOne(doc, &i, to) {
-				continue
-			}
-			return i
-		}
-		i++
-	}
-	return -1
-}
-
 // findComma returns the offset of the first comma that is a token in doc[from:to], or -1.
 func findComma(doc []byte, from, to int) int {
 	if to > len(doc) {
@@ -691,6 +842,10 @@ func addMember(doc []byte, v *hujson.Value, name string, text []byte) []byte {
 	}
 	if !multiline {
 		return splice(doc, closeAt, closeAt, append([]byte{' '}, lead...))
+	}
+	if lastComma >= 0 {
+		// One member per line with a trailing comma: the new member gets one too.
+		lead = append(lead, ',')
 	}
 	// On its own line: before the closing bracket's line when the bracket has one (the usual style), or
 	// right before the bracket when it shares the last member's line.
@@ -807,8 +962,9 @@ func appendElements(doc []byte, arrV *hujson.Value, raws [][]byte) []byte {
 		cl := lineStart(doc, closeAt)
 		return splice(doc, cl, cl, append(body, eolStr...))
 	}
-	// The bracket shares the last element's line: break before it, and put the elements on their own lines.
-	return splice(doc, closeAt, closeAt, append([]byte(sep), append(body, eolStr...)...))
+	// The bracket shares the last element's line (`"u"]`): the elements go on their own lines and the bracket
+	// stays at the end of the last one.
+	return splice(doc, closeAt, closeAt, append([]byte(eolStr), body...))
 }
 
 // indentUnit guesses the indentation of the document: two spaces when its indentation uses spaces, a tab
@@ -849,79 +1005,4 @@ func mergeArray(doc []byte, arrV *hujson.Value, want *hujson.Array) []byte {
 		raws = append(raws, bytes.TrimSpace(el.Pack()))
 	}
 	return appendElements(doc, arrV, raws)
-}
-
-// --- removing -----------------------------------------------------------------------------------------------
-
-// removeSpan removes item idx of the container at v (*hujson.Value holding an object or array), with its
-// comma. When the item is alone on its line the line and its line break go too. When the last item goes its
-// preceding comma goes too, so no dangling trailing comma is left that the file didn't have.
-func removeSpan(doc []byte, v *hujson.Value, idx int) []byte {
-	_, closeAt := boundsOf(doc, v)
-	var start, end, prevEnd int
-	var last bool
-	switch c := v.Value.(type) {
-	case *hujson.Object:
-		m := c.Members[idx]
-		start, end, last = m.Name.StartOffset, m.Value.EndOffset, idx == len(c.Members)-1
-		if idx > 0 {
-			prevEnd = c.Members[idx-1].Value.EndOffset
-		}
-	case *hujson.Array:
-		e := c.Elements[idx]
-		start, end, last = e.StartOffset, e.EndOffset, idx == len(c.Elements)-1
-		if idx > 0 {
-			prevEnd = c.Elements[idx-1].EndOffset
-		}
-	default:
-		return doc
-	}
-	after := end
-	comma := findComma(doc, end, closeAt)
-	hadTrailing := last && comma >= 0 && nextToken(doc, comma+1, closeAt) < 0
-	if comma >= 0 && (last || nextToken(doc, end, closeAt) == comma) {
-		after = comma + 1
-	}
-	for after < closeAt && (doc[after] == ' ' || doc[after] == '\t') {
-		after++
-	}
-	lineAlone := ownLine(doc, start)
-	if lineAlone {
-		start = lineStart(doc, start)
-		if after < len(doc) && doc[after] == '\r' {
-			after++
-		}
-		if after < len(doc) && doc[after] == '\n' {
-			after++
-		}
-	} else if last && !hadTrailing {
-		// Inline `[1, 2, 3]`: removing the last element takes the comma and spaces before it too.
-		for start > 0 && (doc[start-1] == ' ' || doc[start-1] == '\t') {
-			start--
-		}
-		if start > 0 && doc[start-1] == ',' {
-			start--
-		}
-	}
-	doc = splice(doc, start, after, nil)
-	if last && prevEnd > 0 && !hadTrailing && lineAlone {
-		// The removed item was the last and had no trailing comma of its own: the comma after the item
-		// that's now last would dangle, remove it. (A file written with a trailing comma keeps it.)
-		doc = stripDanglingComma(doc, prevEnd)
-	}
-	return doc
-}
-
-// stripDanglingComma removes the comma right after the item ending at itemEnd when the next token after the
-// comma is a closing bracket.
-func stripDanglingComma(doc []byte, itemEnd int) []byte {
-	c := nextToken(doc, itemEnd, len(doc))
-	if c < 0 || doc[c] != ',' {
-		return doc
-	}
-	t := nextToken(doc, c+1, len(doc))
-	if t < 0 || (doc[t] != '}' && doc[t] != ']') {
-		return doc
-	}
-	return splice(doc, c, c+1, nil)
 }
