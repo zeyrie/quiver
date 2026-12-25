@@ -557,27 +557,26 @@ func walkStringArray(path []string, items []string, out *[]finding) {
 	}
 }
 
-// matchShape returns the kind and token part of the first shape (in order) that value matches with a token
-// that isn't a placeholder or a reference: a value whose first match is a placeholder (sk-REPLACE_ME_xxxx…)
-// can still match a later shape (a real token after it).
+// matchShape returns the kind and token part of the first match of the first shape (in shape order, then
+// position) whose token isn't a placeholder or a reference: a value whose earlier match is a placeholder
+// (sk-REPLACE_ME_xxxx…, sk-your-key-here-xxxx…) or reference can still match a later occurrence or shape (a
+// real token after it).
 func matchShape(value string) (kind, token string) {
 	for _, s := range shapes {
 		if s.prefix != "" && !containsFold(value, s.prefix) {
 			continue
 		}
-		m := s.re.FindStringSubmatch(value)
-		if m == nil {
-			continue
+		for _, m := range s.re.FindAllStringSubmatch(value, -1) {
+			if s.group == -1 {
+				token = m[0]
+			} else {
+				token = m[s.group]
+			}
+			if token == "" || isReference(token) || isPlaceholder(token) {
+				continue
+			}
+			return s.kind, token
 		}
-		if s.group == -1 {
-			token = m[0]
-		} else {
-			token = m[s.group]
-		}
-		if token == "" || isReference(token) || isPlaceholder(token) {
-			continue
-		}
-		return s.kind, token
 	}
 	return "", ""
 }

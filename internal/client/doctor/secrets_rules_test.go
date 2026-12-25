@@ -678,3 +678,17 @@ func TestShapePlaceholderFallsThrough(t *testing.T) {
 		t.Errorf("classify(value, placeholder-then-token) = %q, %v; want %q", kind, ok, KindAccessToken)
 	}
 }
+
+// TestShapeAllMatches (S3): an earlier placeholder match of the same shape doesn't hide a later real token.
+func TestShapeAllMatches(t *testing.T) {
+	tok := "sk-proj-" + randText(40)
+	value := "sk-your-key-here-xxxxxxxxxxxxxxxxxxxx " + tok
+	if kind, ok := classify("value", value); !ok || kind != KindAPIKey {
+		t.Errorf("classify(value, placeholder-then-same-shape) = %q, %v; want %q", kind, ok, KindAPIKey)
+	}
+	doc := `{"a": "` + value + `"}`
+	fs, problem := scanJSON([]byte(doc))
+	if problem != "" || len(fs) != 1 || fs[0].keyPath != "a" || fs[0].kind != KindAPIKey {
+		t.Errorf("scanJSON = %+v (%q), want exactly one API-key finding at a", fs, problem)
+	}
+}
