@@ -90,6 +90,8 @@ func TestLoadTooDeep(t *testing.T) {
 		"bare dotted":   strings.Repeat("a.", segs) + "a = 1\n",
 		"inline dotted": "x = {" + strings.Repeat("a.", segs) + "a = 1}\n",
 		"header dotted": "[" + strings.Repeat("a.", segs) + "a]\n",
+		// Nested inline tables whose keys have 99 dots each: no single key is too long, the path is.
+		"nested path": "x = " + strings.Repeat("{"+strings.Repeat("a.", 99)+"a = ", 300) + "1" + strings.Repeat("}", 300) + "\n",
 	} {
 		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
@@ -127,7 +129,7 @@ func TestLoadNotRegularOrTooLarge(t *testing.T) {
 		t.Fatal("Load hung on a FIFO")
 	}
 	big := filepath.Join(dir, "big.toml")
-	if err := os.WriteFile(big, []byte(strings.Repeat("a = 1\n", (16<<20)/6+2)), 0o600); err != nil {
+	if err := os.WriteFile(big, []byte(strings.Repeat("a = 1\n", (1<<20)/6+2)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(big); err == nil || err.Error() != "reading "+big+": is too large" {

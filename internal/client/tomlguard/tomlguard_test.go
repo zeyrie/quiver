@@ -107,6 +107,52 @@ func TestDeeplyDottedKeys(t *testing.T) {
 	}
 }
 
+// TestNestedPathSegments: nested inline tables (or arrays of them) whose keys have 99 dots each are refused
+// quickly although no single key is over MaxKeySegments: the parser's cost grows with the whole path. Shallow
+// nesting with short keys still parses.
+func TestNestedPathSegments(t *testing.T) {
+	key99 := strings.Repeat("a.", 99) + "a"
+	deep := []struct{ name, doc string }{
+		{"inline tables, 300 levels", "x = " + strings.Repeat("{"+key99+" = ", 300) + "1" + strings.Repeat("}", 300) + "\n"},
+		{"inline tables, 2 levels", "x = {" + key99 + " = {" + key99 + " = 1}}\n"},
+		{"arrays of inline tables, 300 levels", key99 + " = " + strings.Repeat("[{"+key99+" = ", 300) + "1" + strings.Repeat("}]", 300) + "\n"},
+	}
+	for _, tc := range deep {
+		start := time.Now()
+		if !TooDeep([]byte(tc.doc)) {
+			t.Errorf("%s: TooDeep = false, want true", tc.name)
+		}
+		if d := time.Since(start); d >= 100*time.Millisecond {
+			t.Errorf("%s: TooDeep took %v, want well under a second", tc.name, d)
+		}
+	}
+	legit := []string{
+		// 10 levels, short keys.
+		"x = " + strings.Repeat("{a = ", 10) + "1" + strings.Repeat("}", 10) + "\n",
+		// 10 levels, 5-segment keys (40 dots along the path), and siblings at each level.
+		"x = " + strings.Repeat("{b = 2, a.b.c.d.e = ", 10) + "1" + strings.Repeat(", c = 3}", 10) + "\n",
+		// Arrays of inline tables, a few levels.
+		"servers = [{name = \"a\", env = {A_B = \"1.2.3\"}}, {name = \"b\", args = [\"--x\", \"1.5\"]}]\n",
+		// Sibling dotted keys inside one inline table don't add up.
+		"x = {a.b.c.d.e.f.g.h.i.j = 1, k.l.m.n.o.p.q.r.s.t = 2}\n",
+		idiomatic(),
+	}
+	for _, doc := range legit {
+		if TooDeep([]byte(doc)) {
+			t.Errorf("TooDeep(%q) = true, want false", doc[:min(len(doc), 60)])
+		}
+		var m map[string]any
+		if _, err := toml.Decode(doc, &m); err != nil {
+			t.Errorf("legitimate nesting (%q) doesn't parse: %v", doc[:min(len(doc), 60)], err)
+		}
+	}
+	// Siblings: many inline tables side by side, each with a 99-dot key, don't add up (the path pops at `}`).
+	siblings := "x = [" + strings.TrimSuffix(strings.Repeat("{"+key99+" = 1}, ", 50), ", ") + "]\n"
+	if TooDeep([]byte(siblings)) {
+		t.Error("sibling inline tables were summed as one path")
+	}
+}
+
 // idiomatic is a realistic config.toml: dots in URLs, versions and comments, table headers, arrays.
 func idiomatic() string {
 	return `# quiver config: see https://quiver.example/docs/v1.2.3

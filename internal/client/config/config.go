@@ -43,13 +43,13 @@ func (c Config) Enrolled() bool { return c.ServerURL != "" && c.MachineID != "" 
 // ErrNotFound is returned by Load when there's no config file.
 var ErrNotFound = errors.New("not enrolled: no config.toml")
 
-// maxConfigSize caps config.toml at 16 MiB, the same limit the agent config scan reads with: large enough for
-// tomlguard to refuse a deeply dotted file with "isn't valid TOML (too deeply nested)" rather than "too large",
-// and small enough that a runaway file is never read.
-const maxConfigSize = 16 << 20
+// maxConfigSize caps config.toml at 1 MiB. Quiver writes the file itself and it's a few hundred bytes; a
+// bigger cap only lets a hostile file cost more (16 MiB of keys with 99 dots each takes the parser ~30 s).
+const maxConfigSize = 1 << 20
 
 // Load reads path through fsx.ReadRegular: a FIFO or device where config.toml should be is refused without
-// reading, and anything over 1 MiB is refused too.
+// reading, and anything over 1 MiB is refused too. A file that is both too large and too deeply nested in its
+// first MiB is reported as too deeply nested (the more specific reason); neither error quotes the file.
 func Load(path string) (Config, error) {
 	data, err := fsx.ReadRegular(path, maxConfigSize)
 	switch {
@@ -58,6 +58,9 @@ func Load(path string) (Config, error) {
 	case errors.Is(err, fsx.ErrNotRegular):
 		return Config{}, fmt.Errorf("reading %s: isn't a regular file", path)
 	case errors.Is(err, fsx.ErrTooLarge):
+		if tomlguard.TooDeep(data) { // the first maxConfigSize bytes
+			return Config{}, fmt.Errorf("reading %s: isn't valid TOML (too deeply nested)", path)
+		}
 		return Config{}, fmt.Errorf("reading %s: is too large", path)
 	case err != nil:
 		return Config{}, fmt.Errorf("reading %s: %w", path, err)

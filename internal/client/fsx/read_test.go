@@ -21,8 +21,8 @@ func TestReadRegular(t *testing.T) {
 	if err != nil || string(got) != "hello" {
 		t.Fatalf("ReadRegular = %q, %v", got, err)
 	}
-	if _, err := ReadRegular(f, 4); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("over the limit = %v, want ErrTooLarge", err)
+	if data, err := ReadRegular(f, 4); !errors.Is(err, ErrTooLarge) || len(data) != 4 {
+		t.Fatalf("over the limit = %d bytes, %v; want the first 4 bytes and ErrTooLarge", len(data), err)
 	}
 	if _, err := ReadRegular(filepath.Join(dir, "nope"), 5); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing = %v, want fs.ErrNotExist", err)

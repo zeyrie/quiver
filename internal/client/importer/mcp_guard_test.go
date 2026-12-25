@@ -50,8 +50,10 @@ func TestMCPCountDeepFiles(t *testing.T) {
 		"bare":   strings.Repeat("a.", segs) + "a = 1\n",
 		"inline": "x = {" + strings.Repeat("a.", segs) + "a = 1}\n",
 		"header": "[" + strings.Repeat("a.", segs) + "a]\n",
+		// Nested inline tables whose keys have 99 dots each: no single key is too long, the path is.
+		"nested path": "[mcp_servers.x]\ny = " + strings.Repeat("{"+strings.Repeat("a.", 99)+"a = ", 300) + "1" + strings.Repeat("}", 300) + "\n",
 	} {
-		dotted := filepath.Join(p.CodexDir(), "dotted-"+name+".toml")
+		dotted := filepath.Join(p.CodexDir(), "dotted-"+strings.ReplaceAll(name, " ", "-")+".toml")
 		sb.WriteFile(t, dotted, doc)
 		start := time.Now()
 		f := countTOML(manifest.TargetCodex, dotted)

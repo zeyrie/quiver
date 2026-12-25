@@ -18,7 +18,7 @@ var (
 // ReadRegular reads a user-writable file (an agent tool's config, quiver's own) of at most limit bytes, like
 // os.ReadFile but safe on anything that isn't a regular file: it opens with O_NONBLOCK, so a FIFO or device
 // where a config file should be doesn't hang the reader, and checks Stat before reading (ErrNotRegular when it
-// isn't a regular file; ErrTooLarge when the file is over the limit). Symlinks are followed on purpose: dotfile
+// isn't a regular file; ErrTooLarge, with the first limit bytes, when the file is over the limit). Symlinks are followed on purpose: dotfile
 // managers link these files.
 func ReadRegular(path string, limit int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- the caller chose this config path
@@ -38,7 +38,9 @@ func ReadRegular(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, ErrTooLarge
+		// The first limit bytes come back with ErrTooLarge, for a caller that still wants to look at them (to
+		// say why a file is unusable, say); others just check the error.
+		return data[:limit], ErrTooLarge
 	}
 	return data, nil
 }

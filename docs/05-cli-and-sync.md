@@ -334,7 +334,13 @@ Phase 1 checks, in this order:
    path and the kind of value, never the value, a prefix, a suffix or its length; a key path segment that is
    itself a secret or a high-entropy value becomes `<redacted>`; the fix says to remove it and rotate it. A file
    that can't be read or parsed (not a regular file, invalid, too deeply nested, or over 16 MiB) is a warning
-   with a fixed message and never the parser's error (which can quote the line). The summary counts secrets and
+   with a fixed message and never the parser's error (which can quote the line). "Too deeply nested" means more
+   than 1,000 open brackets, a key with more than 100 dots, or nested inline tables whose keys have more than 150
+   dots in total; those files are refused before parsing. Within those limits a hostile file can still slow the
+   TOML parser down: the worst case for a 16 MiB agent config (keys of 99 dots each, one after another) is about
+   30 s. quiver's own `config.toml` is capped at 1 MiB. An all-caps value (an environment variable name to the
+   reference rules) counts as a name only when it has an underscore or is shorter than 24 characters, so a long
+   all-caps random value is still checked. The summary counts secrets and
    files; only the count (`plain_text_secrets`) goes to the server, never a path or key path. `--fix` never
    touches config files with secrets. **Known gaps:** secrets in comments, in key names (beyond a redacted key
    path), split across several fields, in files not listed above, values that are base32-only random text
