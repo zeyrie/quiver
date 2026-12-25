@@ -136,7 +136,7 @@ adapter keeps a placeholder `~/.config/opencode/AGENTS.md`: one fixed comment li
 with no profile or revision in it, so its content never changes.
 
 - It's wanted only while `~/.claude/CLAUDE.md` exists, and only when `AGENTS.md` is missing or already
-  quiver's (recorded in `state.json`, or starting with the placeholder's exact line).
+  quiver's (recorded in `state.json`, or exactly the placeholder's content).
 - The user's own `AGENTS.md` (including a symlink) is never part of the plan: it's no adopt prompt, and neither
   `--adopt` nor import replaces it.
 - Edits to the placeholder are local drift and are kept. Since its content never changes, they never turn

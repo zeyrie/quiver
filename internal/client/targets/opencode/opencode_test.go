@@ -311,31 +311,35 @@ func TestAgentsPlaceholder(t *testing.T) {
 }
 
 func TestUsersOwnAgentsMDNeverPlanned(t *testing.T) {
-	for _, mode := range []string{"plain", "adopt confirmed", "import (adopt allowed)"} {
-		t.Run(mode, func(t *testing.T) {
-			h := targettest.New(t)
-			h.Install("opencode")
-			h.Targets(manifest.TargetOpenCode)
-			h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
-			h.Rev()
-			h.Write(".claude/CLAUDE.md", "# Claude rules\n")
-			h.Write(".config/opencode/AGENTS.md", "# my own rules\n")
-			if mode == "import (adopt allowed)" {
-				h.AllowAdopt()
-			}
-			p := h.Plan()
-			// Not an adopt prompt: the user's own AGENTS.md isn't in the plan at all.
-			if c := targettest.Find(p, h.Home(".config/opencode/AGENTS.md"), ""); c != nil {
-				t.Fatalf("user's AGENTS.md planned: %v", c)
-			}
-			h.Apply(p, apply.Options{AdoptConfirmed: mode == "adopt confirmed"})
-			if got := h.Read(".config/opencode/AGENTS.md"); got != "# my own rules\n" {
-				t.Fatalf("user's AGENTS.md replaced: %q", got)
-			}
-			if h.Owner(".config/opencode/AGENTS.md") != "" {
-				t.Fatal("user's AGENTS.md recorded in state.json")
-			}
-		})
+	// The second content is the placeholder's text with the user's own rules below it, not recorded in
+	// state.json (dotfiles copied from another machine, or state.json lost): still the user's file.
+	for _, own := range []string{"# my own rules\n", targetkit.OpenCodeAgentsPlaceholder + "\n# my own rules\n"} {
+		for _, mode := range []string{"plain", "adopt confirmed", "import (adopt allowed)"} {
+			t.Run(mode, func(t *testing.T) {
+				h := targettest.New(t)
+				h.Install("opencode")
+				h.Targets(manifest.TargetOpenCode)
+				h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
+				h.Rev()
+				h.Write(".claude/CLAUDE.md", "# Claude rules\n")
+				h.Write(".config/opencode/AGENTS.md", own)
+				if mode == "import (adopt allowed)" {
+					h.AllowAdopt()
+				}
+				p := h.Plan()
+				// Not an adopt prompt: the user's own AGENTS.md isn't in the plan at all.
+				if c := targettest.Find(p, h.Home(".config/opencode/AGENTS.md"), ""); c != nil {
+					t.Fatalf("user's AGENTS.md planned: %v", c)
+				}
+				h.Apply(p, apply.Options{AdoptConfirmed: mode == "adopt confirmed"})
+				if got := h.Read(".config/opencode/AGENTS.md"); got != own {
+					t.Fatalf("user's AGENTS.md replaced: %q", got)
+				}
+				if h.Owner(".config/opencode/AGENTS.md") != "" {
+					t.Fatal("user's AGENTS.md recorded in state.json")
+				}
+			})
+		}
 	}
 	// A symlinked AGENTS.md is the user's too, even when it points at a missing file.
 	h := targettest.New(t)
@@ -352,7 +356,7 @@ func TestUsersOwnAgentsMDNeverPlanned(t *testing.T) {
 	}
 }
 
-func TestPlaceholderRecognisedByItsLine(t *testing.T) {
+func TestPlaceholderRecognisedByContent(t *testing.T) {
 	// A placeholder quiver wrote whose state.json entry is gone (state.json moved aside) is still quiver's:
 	// planned as record (same content) rather than left out.
 	h := targettest.New(t)

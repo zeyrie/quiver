@@ -22,7 +22,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/jsonc"
@@ -92,8 +91,8 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 
 // agentsPlaceholder returns the ~/.config/opencode/AGENTS.md placeholder item when ~/.claude/CLAUDE.md
 // exists (OpenCode falls back to the Claude instructions file when there is no global AGENTS.md), and only
-// when AGENTS.md is missing or already quiver's: recorded in state.json, or starting with the placeholder's
-// line. A user's own AGENTS.md is never part of the plan, so it never shows up as an adopt and neither
+// when AGENTS.md is missing or already quiver's: recorded in state.json, or exactly the placeholder's
+// content. A user's own AGENTS.md is never part of the plan, so it never shows up as an adopt and neither
 // --adopt nor import can replace it. The content is fixed, so edits to the placeholder stay as kept drift.
 func agentsPlaceholder(env apply.Env, p targetkit.Paths) *apply.Item {
 	if _, err := os.Stat(filepath.Join(p.Home, ".claude", "CLAUDE.md")); err != nil {
@@ -108,8 +107,8 @@ func agentsPlaceholder(env apply.Env, p targetkit.Paths) *apply.Item {
 	return &it
 }
 
-// missingOrPlaceholder reports whether nothing is at path, or a regular file starting with the placeholder's
-// line. Anything else (the user's file, a symlink, something unreadable) is the user's.
+// missingOrPlaceholder reports whether nothing is at path, or a regular file holding exactly the placeholder.
+// Anything else (including the placeholder line followed by the user's own text) (the user's file, a symlink, something unreadable) is the user's.
 func missingOrPlaceholder(path string) bool {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -122,6 +121,5 @@ func missingOrPlaceholder(path string) bool {
 	if err != nil {
 		return false
 	}
-	line, _, _ := strings.Cut(targetkit.OpenCodeAgentsPlaceholder, "\n")
-	return bytes.HasPrefix(b, []byte(line))
+	return bytes.Equal(b, []byte(targetkit.OpenCodeAgentsPlaceholder))
 }
