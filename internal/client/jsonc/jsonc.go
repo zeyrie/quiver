@@ -1,0 +1,828 @@
+// Package jsonc is an apply.ConfigEditor for JSONC files: JSON with comments and trailing commas, as
+// OpenCode's opencode.json(c) is. github.com/tailscale/hujson parses the file into a syntax tree in which
+// every value knows its byte offsets in the document; the editor rewrites the document by splicing its text.
+// A replaced value changes only its own bytes; a value that's added or removed takes its separator (comma and,
+// when it's alone on its line, that line) with it. Every other comment, key, order and piece of whitespace
+// stays byte-for-byte (docs/06, "Editing config files").
+//
+// Key paths are dotted. Two segment forms address arrays:
+//
+//   - `name[]` as the last segment is the array member `name`: `instructions[]` is the `instructions` array
+//     of the root object. Set merges the desired elements into it: elements already there (compared as
+//     canonical JSON) stay as they are, missing ones are appended, and any other element is the user's and
+//     stays. When there's no such member yet it's added with the desired elements.
+//   - `#<n>` is element n (0-based) of the array before it: `items.#1` is the second element and `items.#1.url`
+//     is url in the object that is the second element. Set on `items.#<n>` replaces element n, or appends it
+//     when the array has fewer than n+1 elements.
+//
+// Get returns a value in canonical form (compact JSON, sorted keys), so equal values hash equally wherever
+// they appear. Delete removes a member or an element; deleting something that isn't there returns the
+// document unchanged. Missing objects on the way are created. A value of a kind other than the one the path
+// needs (a string where an array or object should be) is an error: quiver never replaces a user's value with
+// one of another kind.
+package jsonc
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/tailscale/hujson"
+)
+
+// Name is the editor's name in items and state.json.
+const Name = "jsonc"
+
+// Editor edits JSONC config files.
+type Editor struct{}
+
+// Name implements apply.ConfigEditor.
+func (Editor) Name() string { return Name }
+
+// Canonical implements apply.ConfigEditor.
+func (Editor) Canonical(value []byte) ([]byte, error) {
+	return canonicalBytes(value)
+}
+
+func canonicalBytes(data []byte) ([]byte, error) {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return nil, fmt.Errorf("value isn't JSON: %w", err)
+	}
+	return json.Marshal(v)
+}
+
+// --- key paths ----------------------------------------------------------------------------------------------
+
+// step is one key-path segment.
+type step struct {
+	name  string
+	index int
+	el    bool // #<index>: an array element
+	list  bool // name[]: an array member
+}
+
+func (s step) String() string {
+	switch {
+	case s.el:
+		return "#" + strconv.Itoa(s.index)
+	case s.list:
+		return s.name + "[]"
+	}
+	return s.name
+}
+
+func pathString(steps []step) string {
+	out := make([]string, len(steps))
+	for i, s := range steps {
+		out[i] = s.String()
+	}
+	return strings.Join(out, ".")
+}
+
+func parsePath(keyPath string) ([]step, error) {
+	if keyPath == "" {
+		return nil, fmt.Errorf("empty key path")
+	}
+	parts := strings.Split(keyPath, ".")
+	steps := make([]step, len(parts))
+	for i, p := range parts {
+		switch {
+		case p == "":
+			return nil, fmt.Errorf("invalid key path %q", keyPath)
+		case strings.HasPrefix(p, "#"):
+			if i == 0 {
+				return nil, fmt.Errorf("invalid key path %q: an element needs an array before it", keyPath)
+			}
+			n, err := strconv.Atoi(p[1:])
+			if err != nil || n < 0 || p != "#"+strconv.Itoa(n) {
+				return nil, fmt.Errorf("invalid key path %q: bad element %q", keyPath, p)
+			}
+			steps[i] = step{index: n, el: true}
+		case strings.HasSuffix(p, "[]"):
+			if i != len(parts)-1 {
+				return nil, fmt.Errorf("invalid key path %q: [] is only allowed on the last segment", keyPath)
+			}
+			if strings.TrimSuffix(p, "[]") == "" {
+				return nil, fmt.Errorf("invalid key path %q", keyPath)
+			}
+			steps[i] = step{name: strings.TrimSuffix(p, "[]"), list: true}
+		default:
+			steps[i] = step{name: p}
+		}
+	}
+	return steps, nil
+}
+
+// --- the tree -----------------------------------------------------------------------------------------------
+
+// parse parses a JSONC document. An empty document stands for a missing file: it's treated as an empty
+// object, and returned as "{}" so offsets match. The top-level value must be an object.
+func parse(doc []byte) ([]byte, hujson.Value, error) {
+	if len(bytes.TrimSpace(doc)) == 0 {
+		doc = []byte("{}")
+		v, err := hujson.Parse(doc)
+		return doc, v, err
+	}
+	v, err := hujson.Parse(doc)
+	if err != nil {
+		return doc, v, fmt.Errorf("the file isn't valid JSON or JSONC: %w", err)
+	}
+	if _, ok := v.Value.(*hujson.Object); !ok {
+		return doc, v, fmt.Errorf("the file's top-level value isn't a JSON object")
+	}
+	return doc, v, nil
+}
+
+// memberIndex returns the index of the last member called name (JSON's last-one-wins), or -1.
+func memberIndex(obj *hujson.Object, name string) int {
+	for i := len(obj.Members) - 1; i >= 0; i-- {
+		if lit, ok := obj.Members[i].Name.Value.(hujson.Literal); ok && lit.Kind() == '"' && lit.String() == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// at locates a step in the tree. parent is the *hujson.Value of the object or array holding the value (nil
+// for the root). ok is false when the member or element isn't there: container is then the object or array
+// and idx where the missing thing would go (-1 for a missing member; the index past the end for an element).
+type at struct {
+	val       *hujson.Value
+	parent    *hujson.Value
+	idx       int
+	ok        bool
+	container *hujson.Value // the object or array that lacks the member or element, when !ok
+}
+
+// locate walks steps from root. A path through a value of the wrong kind is an error.
+func locate(root *hujson.Value, steps []step) (at, error) {
+	cur := root
+	parent := (*hujson.Value)(nil)
+	idx := 0
+	for i, s := range steps {
+		prefix := pathString(steps[:i])
+		switch {
+		case s.el:
+			arr, isArr := cur.Value.(*hujson.Array)
+			if !isArr {
+				return at{}, wrongKind(prefix, "an array", cur)
+			}
+			if s.index >= len(arr.Elements) {
+				return at{container: cur, parent: parent, idx: s.index}, nil
+			}
+			parent, idx, cur = cur, s.index, &arr.Elements[s.index]
+		case s.list:
+			obj, isObj := cur.Value.(*hujson.Object)
+			if !isObj {
+				return at{}, wrongKind(prefix, "an object", cur)
+			}
+			mi := memberIndex(obj, s.name)
+			if mi < 0 {
+				return at{container: cur, parent: parent, idx: -1}, nil
+			}
+			if _, isArr := obj.Members[mi].Value.Value.(*hujson.Array); !isArr {
+				return at{}, fmt.Errorf("member %q of %s isn't an array; fix it by hand", s.name, orTop(prefix))
+			}
+			parent, idx, cur = cur, mi, &obj.Members[mi].Value
+		default:
+			obj, isObj := cur.Value.(*hujson.Object)
+			if !isObj {
+				return at{}, wrongKind(prefix, "an object", cur)
+			}
+			mi := memberIndex(obj, s.name)
+			if mi < 0 {
+				return at{container: cur, parent: parent, idx: -1}, nil
+			}
+			parent, idx, cur = cur, mi, &obj.Members[mi].Value
+		}
+	}
+	return at{val: cur, parent: parent, idx: idx, ok: true}, nil
+}
+
+func orTop(prefix string) string {
+	if prefix == "" {
+		return "the top-level value"
+	}
+	return prefix
+}
+
+// errWrongKind marks a path that runs through a value of the wrong kind; Get and Delete treat it as not
+// found, Set reports it.
+type wrongKindError struct{ msg string }
+
+func (w *wrongKindError) Error() string { return w.msg }
+
+func isWrongKind(err error) bool {
+	var w *wrongKindError
+	return errors.As(err, &w)
+}
+
+func wrongKind(prefix, want string, v *hujson.Value) error {
+	return &wrongKindError{msg: wrongKindMsg(prefix, want, v)}
+}
+
+func wrongKindMsg(prefix, want string, v *hujson.Value) string {
+	got := "a literal"
+	switch v.Value.(type) {
+	case *hujson.Object:
+		got = "an object"
+	case *hujson.Array:
+		got = "an array"
+	}
+	if prefix == "" {
+		return fmt.Sprintf("the top-level value is %s, not %s", got, want)
+	}
+	return fmt.Sprintf("%s is %s, not %s; fix it by hand", prefix, got, want)
+}
+
+// --- ConfigEditor -------------------------------------------------------------------------------------------
+
+// Get implements apply.ConfigEditor.
+func (e Editor) Get(doc []byte, keyPath string) ([]byte, bool, error) {
+	_, root, err := parse(doc)
+	if err != nil {
+		return nil, false, err
+	}
+	steps, err := parsePath(keyPath)
+	if err != nil {
+		return nil, false, err
+	}
+	a, err := locate(&root, steps)
+	if err != nil && !isWrongKind(err) {
+		return nil, false, err
+	}
+	if err != nil || !a.ok {
+		return nil, false, nil
+	}
+	c, err := canonicalAST(*a.val)
+	return c, err == nil, err
+}
+
+func canonicalAST(v hujson.Value) ([]byte, error) {
+	c := v.Clone()
+	c.Minimize()
+	return canonicalBytes(c.Pack())
+}
+
+// Set implements apply.ConfigEditor.
+func (e Editor) Set(doc []byte, keyPath string, value []byte) ([]byte, error) {
+	doc, root, err := parse(doc)
+	if err != nil {
+		return nil, err
+	}
+	steps, err := parsePath(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	raw := bytes.TrimSpace(value)
+	parsed, err := hujson.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: the value isn't JSON: %w", keyPath, err)
+	}
+	last := steps[len(steps)-1]
+	if last.list {
+		if _, isArr := parsed.Value.(*hujson.Array); !isArr {
+			return nil, fmt.Errorf("%s: the value for an array member must be an array", keyPath)
+		}
+	}
+	a, err := locate(&root, steps)
+	if err != nil {
+		return nil, err
+	}
+	if !a.ok {
+		if last.el {
+			// locate stops at an element index past the end; a.idx is that index and a.container the array.
+			prefix, err := locate(&root, steps[:len(steps)-1])
+			if err != nil {
+				return nil, err
+			}
+			if !prefix.ok {
+				return nil, fmt.Errorf("%s: the array doesn't exist; fix it by hand", keyPath)
+			}
+			arr := prefix.val.Value.(*hujson.Array)
+			if last.index > len(arr.Elements) {
+				return nil, fmt.Errorf("%s: element %d is past the end of the array (it has %d elements)", keyPath, last.index, len(arr.Elements))
+			}
+			return appendElements(doc, prefix.val, [][]byte{raw}), nil
+		}
+		missing, obj, err := missingTail(&root, steps)
+		if err != nil {
+			return nil, err
+		}
+		if missing == nil {
+			return nil, fmt.Errorf("%s: the array doesn't exist; fix it by hand", keyPath)
+		}
+		text := raw
+		for i := len(missing) - 1; i >= 1; i-- {
+			text = wrapObject(missing[i].name, text)
+		}
+		return addMember(doc, obj, missing[0].name, text), nil
+	}
+	if last.list {
+		return mergeArray(doc, a.val, parsed.Value.(*hujson.Array)), nil
+	}
+	return splice(doc, a.val.StartOffset, a.val.EndOffset, raw), nil
+}
+
+// missingTail returns the missing steps (from the first one on) and the object that holds it. Every missing
+// step must be an object member (or the last one an array member): a missing array before a #n element is
+// an error. For a #n past the end of an existing array, missing is empty and the object is nil: the caller
+// reports the index.
+func missingTail(root *hujson.Value, steps []step) ([]step, *hujson.Value, error) {
+	for i := 1; i <= len(steps); i++ {
+		a, err := locate(root, steps[:i])
+		if err != nil {
+			return nil, nil, err
+		}
+		if a.ok {
+			continue
+		}
+		missing := steps[i-1:]
+		if missing[0].el {
+			return nil, nil, nil
+		}
+		for _, s := range missing {
+			if s.el {
+				return nil, nil, fmt.Errorf("%s: the array doesn't exist; fix it by hand", pathString(steps))
+			}
+		}
+		return missing, a.container, nil
+	}
+	return nil, nil, fmt.Errorf("%s: inconsistent path", pathString(steps))
+}
+
+func wrapObject(name string, text []byte) []byte {
+	n, _ := json.Marshal(name)
+	out := append([]byte{'{'}, n...)
+	out = append(out, ':', ' ')
+	out = append(out, text...)
+	return append(out, '}')
+}
+
+// Delete implements apply.ConfigEditor.
+func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
+	doc, root, err := parse(doc)
+	if err != nil {
+		return nil, err
+	}
+	steps, err := parsePath(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	a, err := locate(&root, steps)
+	if err != nil && !isWrongKind(err) {
+		return nil, err
+	}
+	if err != nil || !a.ok || a.parent == nil {
+		return doc, nil
+	}
+	return removeSpan(doc, a.parent, a.idx), nil
+}
+
+// --- text helpers -------------------------------------------------------------------------------------------
+
+// splice replaces doc[start:end] with repl.
+func splice(doc []byte, start, end int, repl []byte) []byte {
+	out := make([]byte, 0, len(doc)-(end-start)+len(repl))
+	out = append(out, doc[:start]...)
+	out = append(out, repl...)
+	out = append(out, doc[end:]...)
+	return out
+}
+
+// eol returns the document's line ending.
+func eol(doc []byte) string {
+	if bytes.Contains(doc, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+// lineStart is the offset of the first byte of the line holding offset.
+func lineStart(doc []byte, offset int) int {
+	if offset <= 0 {
+		return 0
+	}
+	if offset > len(doc) {
+		offset = len(doc)
+	}
+	return bytes.LastIndexByte(doc[:offset], '\n') + 1
+}
+
+// wsOnly reports whether doc[from:to] is only spaces, tabs and carriage returns.
+func wsOnly(doc []byte, from, to int) bool {
+	for i := from; i < to; i++ {
+		if doc[i] != ' ' && doc[i] != '\t' && doc[i] != '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+// lineIndent returns the spaces and tabs before offset on its line, or nil when something else comes
+// earlier on the line.
+func lineIndent(doc []byte, offset int) []byte {
+	if offset < 0 || offset > len(doc) {
+		return nil
+	}
+	ls := lineStart(doc, offset)
+	if !wsOnly(doc, ls, offset) {
+		return nil
+	}
+	return doc[ls:offset]
+}
+
+// ownLine reports whether nothing but whitespace comes before offset on its line.
+func ownLine(doc []byte, offset int) bool { return lineIndent(doc, offset) != nil }
+
+// skipOne skips a string or comment starting at doc[*i] (if there is one) and reports whether it did.
+func skipOne(doc []byte, i *int, end int) bool {
+	if *i >= end {
+		return false
+	}
+	switch doc[*i] {
+	case '"':
+		*i++
+		for ; *i < end; *i++ {
+			if doc[*i] == '\\' {
+				*i++
+				continue
+			}
+			if doc[*i] == '"' {
+				return true
+			}
+		}
+		*i = end
+		return true
+	case '/':
+		if *i+1 < end && doc[*i+1] == '/' {
+			j := bytes.IndexByte(doc[*i:end], '\n')
+			if j < 0 {
+				*i = end
+			} else {
+				*i += j
+			}
+			return true
+		}
+		if *i+1 < end && doc[*i+1] == '*' {
+			j := bytes.Index(doc[*i+2:end], []byte("*/"))
+			if j < 0 {
+				*i = end
+			} else {
+				*i += j + 3
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// isTokenByte reports whether c is a byte that isn't whitespace.
+func isTokenByte(c byte) bool { return c != ' ' && c != '\t' && c != '\n' && c != '\r' }
+
+// nextToken returns the offset of the first token byte in doc[from:to], skipping whitespace and comments,
+// or -1.
+func nextToken(doc []byte, from, to int) int {
+	if to > len(doc) {
+		to = len(doc)
+	}
+	for i := from; i < to; {
+		if isTokenByte(doc[i]) {
+			if skipOne(doc, &i, to) {
+				continue
+			}
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
+// findComma returns the offset of the first comma that is a token in doc[from:to], or -1.
+func findComma(doc []byte, from, to int) int {
+	if to > len(doc) {
+		to = len(doc)
+	}
+	for i := from; i < to; i++ {
+		if doc[i] == ',' {
+			return i
+		}
+		if skipOne(doc, &i, to) {
+			continue
+		}
+	}
+	return -1
+}
+
+// matchingBracket returns the offset of the bracket closing the one at doc[open] ('{' or '['), skipping
+// strings and comments. It assumes the document is valid JSONC.
+func matchingBracket(doc []byte, open int) int {
+	depth := 0
+	for i := open; i < len(doc); i++ {
+		switch doc[i] {
+		case '"', '/':
+			// skipOne leaves i on the last byte of the string or comment; the loop's i++ moves past it, except
+			// for a // comment, where i is on the newline before it (the newline ends the comment).
+			if doc[i] == '/' && i+1 < len(doc) && doc[i+1] == '/' {
+				j := bytes.IndexByte(doc[i:], '\n')
+				if j < 0 {
+					return len(doc) - 1
+				}
+				i += j - 1
+				continue
+			}
+			skipOne(doc, &i, len(doc))
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(doc) - 1
+}
+
+// boundsOf returns the offsets of the opening and closing brackets of the object or array at v.
+func boundsOf(doc []byte, v *hujson.Value) (open, closeAt int) {
+	open = v.StartOffset
+	return open, matchingBracket(doc, open)
+}
+
+// --- adding -------------------------------------------------------------------------------------------------
+
+// addMember appends a member to the object at v, following the object's layout: a new line at the members'
+// indentation when they are one per line, inline otherwise. An empty object becomes `{"name": value}` (or,
+// with the braces on separate lines, the member on a line of its own between them).
+func addMember(doc []byte, v *hujson.Value, name string, text []byte) []byte {
+	obj := v.Value.(*hujson.Object)
+	open, closeAt := boundsOf(doc, v)
+	lead := append(memberName(name), ':', ' ')
+	lead = append(lead, text...)
+
+	if len(obj.Members) == 0 {
+		switch {
+		case ownLine(doc, closeAt) && lineStart(doc, closeAt) > open:
+			// `{\n}` or `{\n  }`: the member goes on its own line, indented one tab deeper than the brace's
+			// line (like a member added to a one-per-line object).
+			indent := append(append([]byte(nil), lineIndent(doc, open)...), indentUnit(doc)...)
+			cl := lineStart(doc, closeAt)
+			return splice(doc, cl, cl, append(append(indent, lead...), eol(doc)...))
+		case len(bytes.TrimSpace(doc[open+1:closeAt])) == 0:
+			// `{}` or `{ }`: one line.
+			return splice(doc, open, closeAt+1, append(append([]byte{'{'}, lead...), '}'))
+		default:
+			// `{ /* comment */ }`: the comment stays, the member goes after it before the bracket.
+			return splice(doc, closeAt, closeAt, append([]byte{' '}, lead...))
+		}
+	}
+	first := obj.Members[0].Name.StartOffset
+	multiline := ownLine(doc, first) && lineStart(doc, first) > open+1
+	indent := lineIndent(doc, first)
+	last := obj.Members[len(obj.Members)-1].Value
+	lastComma := findComma(doc, last.EndOffset, closeAt)
+	if lastComma < 0 {
+		doc = splice(doc, last.EndOffset, last.EndOffset, []byte(","))
+		closeAt++
+	}
+	if !multiline {
+		return splice(doc, closeAt, closeAt, append([]byte{' '}, lead...))
+	}
+	// On its own line: before the closing bracket's line when the bracket has one (the usual style), or
+	// right before the bracket when it shares the last member's line.
+	if ownLine(doc, closeAt) {
+		cl := lineStart(doc, closeAt)
+		return splice(doc, cl, cl, append(append(append([]byte(nil), indent...), lead...), eol(doc)...))
+	}
+	return splice(doc, closeAt, closeAt, append([]byte(eol(doc)+string(indent)), lead...))
+}
+
+func memberName(name string) []byte {
+	b, _ := json.Marshal(name)
+	return b
+}
+
+// arrayLayout is how an array is written.
+type arrayLayout struct {
+	multiline bool   // elements are on their own lines
+	indent    []byte // the indentation of the elements' lines
+	closeOwn  bool   // the closing bracket is alone on its line
+	trailing  bool   // the last element is followed by a comma
+}
+
+// layoutOf describes the array at arrV.
+func layoutOf(doc []byte, arrV *hujson.Value) arrayLayout {
+	open, closeAt := boundsOf(doc, arrV)
+	arr := arrV.Value.(*hujson.Array)
+	if len(arr.Elements) == 0 {
+		return arrayLayout{closeOwn: lineStart(doc, closeAt) > open && wsOnly(doc, lineStart(doc, closeAt), closeAt)}
+	}
+	first, last := arr.Elements[0], arr.Elements[len(arr.Elements)-1]
+	var l arrayLayout
+	l.multiline = ownLine(doc, first.StartOffset) && lineStart(doc, first.StartOffset) > open+1
+	l.indent = lineIndent(doc, first.StartOffset)
+	if l.indent == nil {
+		// The first element shares its line with the bracket, but later elements could be on their own
+		// lines; treat the array as inline in that case.
+		l.multiline = false
+	}
+	l.closeOwn = l.multiline && ownLine(doc, closeAt)
+	l.trailing = findComma(doc, last.EndOffset, closeAt) >= 0
+	return l
+}
+
+// join joins raws with sep between them.
+func join(raws [][]byte, sep string) []byte {
+	var b []byte
+	for i, r := range raws {
+		if i > 0 {
+			b = append(b, sep...)
+		}
+		b = append(b, r...)
+	}
+	return b
+}
+
+// appendElements appends raws to the array at arrV, following the array's layout: one element per line when
+// its elements are written so, inline otherwise. Existing elements, comments and whitespace stay as they are;
+// the array's trailing-comma style is kept.
+func appendElements(doc []byte, arrV *hujson.Value, raws [][]byte) []byte {
+	if len(raws) == 0 {
+		return doc
+	}
+	open, closeAt := boundsOf(doc, arrV)
+	arr := arrV.Value.(*hujson.Array)
+	l := layoutOf(doc, arrV)
+	eolStr := eol(doc)
+	unit := indentUnit(doc)
+
+	if len(arr.Elements) == 0 {
+		if l.closeOwn {
+			// `[\n  ]`: the elements go on their own lines before the bracket's line, indented one unit
+			// deeper than the bracket's line.
+			indent := append(append([]byte(nil), lineIndent(doc, closeAt)...), unit...)
+			sep := eolStr + string(indent)
+			cl := lineStart(doc, closeAt)
+			text := append([]byte(string(indent)), join(raws, sep)...)
+			if l.trailing {
+				text = append(text, ',')
+			}
+			return splice(doc, cl, cl, append(text, eolStr...))
+		}
+		if len(bytes.TrimSpace(doc[open+1:closeAt])) == 0 {
+			// `[]` or `[ ]`: `[elem, elem]` on one line.
+			return splice(doc, open, closeAt+1, append(append([]byte{'['}, join(raws, ", ")...), ']'))
+		}
+		// `[ /* comment */ ]`: the comment stays, the elements go after it, before the bracket.
+		return splice(doc, closeAt, closeAt, join(raws, ", "))
+	}
+	last := arr.Elements[len(arr.Elements)-1]
+	if !l.multiline {
+		// Inline: `[1, 2]` or `[1, 2,]`. A comma on the last element, then the new ones before the bracket.
+		if !l.trailing {
+			doc = splice(doc, last.EndOffset, last.EndOffset, []byte(","))
+			closeAt++
+		}
+		return splice(doc, closeAt, closeAt, append([]byte{' '}, join(raws, ", ")...))
+	}
+	// One element per line. Give the last element a comma if it lacks one. Inserting before the closing
+	// bracket's line keeps that line (and its indentation) as it is.
+	hadTrailing := l.trailing
+	if !hadTrailing {
+		doc = splice(doc, last.EndOffset, last.EndOffset, []byte(","))
+		closeAt++
+		last.EndOffset++
+	}
+	indent := l.indent
+	sep := eolStr + string(indent)
+	body := []byte(string(indent) + string(join(raws, sep)))
+	if hadTrailing {
+		body = append(body, ',')
+	}
+	if ownLine(doc, closeAt) {
+		cl := lineStart(doc, closeAt)
+		return splice(doc, cl, cl, append(body, eolStr...))
+	}
+	// The bracket shares the last element's line: break before it, and put the elements on their own lines.
+	return splice(doc, closeAt, closeAt, append([]byte(sep), append(body, eolStr...)...))
+}
+
+// indentUnit guesses the indentation of the document: two spaces when its indentation uses spaces, a tab
+// otherwise.
+func indentUnit(doc []byte) []byte {
+	for _, line := range bytes.Split(doc, []byte("\n")) {
+		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') && len(bytes.TrimSpace(line)) > 0 {
+			if line[0] == '\t' {
+				return []byte("\t")
+			}
+			n := 0
+			for n < len(line) && line[n] == ' ' {
+				n++
+			}
+			return bytes.Repeat([]byte(" "), n)
+		}
+	}
+	return []byte("  ")
+}
+
+// mergeArray appends the elements of want that aren't in the array at arrV already (by canonical value).
+// Existing elements stay exactly as they are.
+func mergeArray(doc []byte, arrV *hujson.Value, want *hujson.Array) []byte {
+	arr := arrV.Value.(*hujson.Array)
+	have := make(map[string]bool, len(arr.Elements))
+	for _, el := range arr.Elements {
+		if c, err := canonicalAST(el); err == nil {
+			have[string(c)] = true
+		}
+	}
+	var raws [][]byte
+	for _, el := range want.Elements {
+		c, err := canonicalAST(el)
+		if err != nil || have[string(c)] {
+			continue
+		}
+		have[string(c)] = true
+		raws = append(raws, bytes.TrimSpace(el.Pack()))
+	}
+	return appendElements(doc, arrV, raws)
+}
+
+// --- removing -----------------------------------------------------------------------------------------------
+
+// removeSpan removes item idx of the container at v (*hujson.Value holding an object or array), with its
+// comma. When the item is alone on its line the line and its line break go too. When the last item goes its
+// preceding comma goes too, so no dangling trailing comma is left that the file didn't have.
+func removeSpan(doc []byte, v *hujson.Value, idx int) []byte {
+	_, closeAt := boundsOf(doc, v)
+	var start, end, prevEnd int
+	var last bool
+	switch c := v.Value.(type) {
+	case *hujson.Object:
+		m := c.Members[idx]
+		start, end, last = m.Name.StartOffset, m.Value.EndOffset, idx == len(c.Members)-1
+		if idx > 0 {
+			prevEnd = c.Members[idx-1].Value.EndOffset
+		}
+	case *hujson.Array:
+		e := c.Elements[idx]
+		start, end, last = e.StartOffset, e.EndOffset, idx == len(c.Elements)-1
+		if idx > 0 {
+			prevEnd = c.Elements[idx-1].EndOffset
+		}
+	default:
+		return doc
+	}
+	after := end
+	comma := findComma(doc, end, closeAt)
+	hadTrailing := last && comma >= 0 && nextToken(doc, comma+1, closeAt) < 0
+	if comma >= 0 && (last || nextToken(doc, end, closeAt) == comma) {
+		after = comma + 1
+	}
+	for after < closeAt && (doc[after] == ' ' || doc[after] == '\t') {
+		after++
+	}
+	lineAlone := ownLine(doc, start)
+	if lineAlone {
+		start = lineStart(doc, start)
+		if after < len(doc) && doc[after] == '\r' {
+			after++
+		}
+		if after < len(doc) && doc[after] == '\n' {
+			after++
+		}
+	} else if last && !hadTrailing {
+		// Inline `[1, 2, 3]`: removing the last element takes the comma and spaces before it too.
+		for start > 0 && (doc[start-1] == ' ' || doc[start-1] == '\t') {
+			start--
+		}
+		if start > 0 && doc[start-1] == ',' {
+			start--
+		}
+	}
+	doc = splice(doc, start, after, nil)
+	if last && prevEnd > 0 && !hadTrailing && lineAlone {
+		// The removed item was the last and had no trailing comma of its own: the comma after the item
+		// that's now last would dangle, remove it. (A file written with a trailing comma keeps it.)
+		doc = stripDanglingComma(doc, prevEnd)
+	}
+	return doc
+}
+
+// stripDanglingComma removes the comma right after the item ending at itemEnd when the next token after the
+// comma is a closing bracket.
+func stripDanglingComma(doc []byte, itemEnd int) []byte {
+	c := nextToken(doc, itemEnd, len(doc))
+	if c < 0 || doc[c] != ',' {
+		return doc
+	}
+	t := nextToken(doc, c+1, len(doc))
+	if t < 0 || (doc[t] != '}' && doc[t] != ']') {
+		return doc
+	}
+	return splice(doc, c, c+1, nil)
+}
