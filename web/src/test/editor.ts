@@ -29,7 +29,10 @@ export function editorView(container: ParentNode): EditorView {
   return view
 }
 
-/** Types text into a view through a transaction, at the end of the doc unless a position is given. */
+/**
+ * Types text into a view through a transaction, at the end of the doc unless a position is given. Tagged as user
+ * input (`input.type`), so it goes through the same filters a person's typing does (such as CRLF on a CRLF doc).
+ */
 export function typeInto(view: EditorView, text: string, at?: number) {
-  view.dispatch({ changes: { from: at ?? view.state.doc.length, insert: text } })
+  view.dispatch({ changes: { from: at ?? view.state.doc.length, insert: text }, userEvent: 'input.type' })
 }

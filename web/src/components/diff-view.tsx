@@ -1,7 +1,7 @@
 import { MergeView } from '@codemirror/merge'
 import { useEffect, useRef } from 'react'
 
-import { editorExtensions, shadowMount } from '@/components/editor'
+import { editorExtensions, shadowMount, watchColorScheme } from '@/components/editor'
 
 export interface DiffViewProps {
   a: string
@@ -26,7 +26,12 @@ export function DiffView({ a, b, aLabel, bLabel }: DiffViewProps) {
       a: { doc: a, extensions },
       b: { doc: b, extensions },
     })
+    // Both editors follow prefers-color-scheme like Editor does.
+    const stopA = watchColorScheme(view.a)
+    const stopB = watchColorScheme(view.b)
     return () => {
+      stopA()
+      stopB()
       view.destroy()
       inner.remove()
     }
