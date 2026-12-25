@@ -1,0 +1,394 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"runtime"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/zeyrie/quiver/internal/client/api"
+	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/machine"
+	"github.com/zeyrie/quiver/internal/client/textdiff"
+)
+
+func (a *app) enrollCmd() *cobra.Command {
+	var label, profile string
+	var noBrowser bool
+	cmd := &cobra.Command{
+		Use:   "enroll <server-url>",
+		Short: "Enroll this machine (approve it in the console)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := a.deps()
+			if err != nil {
+				return err
+			}
+			host, _ := a.hostname()
+			opts := machine.EnrollOptions{
+				ServerURL: args[0], Label: label, Profile: profile, Hostname: host,
+				Platform: runtime.GOOS + "/" + runtime.GOARCH, Wait: a.wait,
+				OnCode: func(er api.EnrollResponse) { a.showCode(cmd.Context(), args[0], er, noBrowser) },
+			}
+			cfg, err := d.Enroll(cmd.Context(), opts)
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				a.printJSON(map[string]any{"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL})
+				return nil
+			}
+			a.say("Approved. This machine is enrolled as %s on %s.", cfg.MachineID, cfg.ServerURL)
+			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind()))
+			a.say("Next: run `quiver sync --dry-run` to see what quiver would change, then `quiver sync`.")
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&label, "label", "", "name for this machine in the console")
+	cmd.Flags().StringVar(&profile, "profile", "", "profile to request (the owner confirms it when approving)")
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "don't open the approval page in a browser")
+	return cmd
+}
+
+// showCode prints the user code and opens the approval page when it's safe to.
+func (a *app) showCode(ctx context.Context, serverURL string, er api.EnrollResponse, noBrowser bool) {
+	open := er.VerificationURIComplete
+	if open == "" {
+		if u, err := url.Parse(er.VerificationURI); err == nil {
+			q := u.Query()
+			q.Set("code", er.UserCode)
+			u.RawQuery = q.Encode()
+			open = u.String()
+		}
+	}
+	if a.jsonOut {
+		a.printJSON(map[string]string{"user_code": er.UserCode, "verification_uri": er.VerificationURI, "open": open})
+	} else {
+		a.say("To approve this machine, open %s", er.VerificationURI)
+		a.say("and check that it shows the code %s.", er.UserCode)
+	}
+	if noBrowser || !a.isTTY() || !sameOrigin(serverURL, open) {
+		a.say("Waiting for approval…")
+		return
+	}
+	if err := a.openBrowser(ctx, open); err == nil {
+		a.say("Opened the page in your browser. Waiting for approval…")
+	} else {
+		a.say("Waiting for approval…")
+	}
+}
+
+// sameOrigin reports whether u is on the server the user typed (quiver only opens pages there).
+func sameOrigin(server, u string) bool {
+	s, err1 := api.ParseServerURL(server)
+	p, err2 := url.Parse(u)
+	return err1 == nil && err2 == nil && strings.EqualFold(s.Scheme, p.Scheme) && strings.EqualFold(s.Host, p.Host)
+}
+
+func (a *app) syncCmd() *cobra.Command {
+	var dryRun, yes, adopt bool
+	var target string
+	cmd := &cobra.Command{
+		Use:   "sync",
+		Short: "Fetch the manifest and apply it",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			d, err := a.deps()
+			if err != nil {
+				return err
+			}
+			unlock, err := d.Lock()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			f, err := d.Fetch(ctx)
+			if err != nil {
+				return err
+			}
+			a.sayManifestSource(f)
+			var only []string
+			if target != "" {
+				only = []string{target}
+			}
+			e, p, err := d.Plan(ctx, f, machine.PlanOptions{Only: only})
+			if err != nil {
+				return err
+			}
+			if dryRun {
+				if a.jsonOut {
+					a.printJSON(map[string]any{"dry_run": true, "revision": p.Revision, "source": f.Source, "changes": planJSON(p)})
+					return nil
+				}
+				a.printPlan(p)
+				a.say("Dry run: nothing was changed.")
+				return nil
+			}
+			a.printPlan(p)
+
+			opts := apply.Options{AdoptConfirmed: adopt}
+			writes := false
+			for _, c := range p.Changes {
+				needsAdopt := c.Action == apply.ActionAdopt && c.NeedsConfirm
+				if c.Action.Writes() && !needsAdopt {
+					writes = true
+				}
+			}
+			if writes && !yes {
+				ok, err := a.confirm("Apply these changes?")
+				if err != nil {
+					return err
+				}
+				if !ok {
+					a.say("Nothing was changed.")
+					return nil
+				}
+			}
+			if n := len(p.NeedsConfirmation()); n > 0 && !adopt && !yes {
+				if !a.isTTY() {
+					return fmt.Errorf("%d existing items aren't managed by quiver yet and quiver can't ask here (not a terminal); "+
+						"run again with --adopt to replace them (they're backed up first), or with --yes to leave them alone", n)
+				}
+				ok, err := a.confirm(fmt.Sprintf("Replace %d existing items that quiver doesn't manage yet? They're backed up first.", n))
+				if err != nil {
+					return err
+				}
+				opts.AdoptConfirmed = ok
+			}
+
+			sr, err := d.Apply(ctx, f, e, p, opts)
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				out := resultJSON(sr.Result)
+				out["source"] = f.Source
+				out["reported"] = sr.Reported
+				a.printJSON(out)
+			} else {
+				a.printResult(sr.Result)
+				switch {
+				case sr.Reported:
+					a.say("Reported revision %d to the server.", sr.Result.AppliedRevision)
+				case sr.ReportErr != nil:
+					a.warn("Couldn't report the result to the server: %v", sr.ReportErr)
+				}
+			}
+			if n := len(sr.Result.Errors()); n > 0 {
+				return fmt.Errorf("%d items failed; fix them and run quiver sync again", n)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show the plan without changing anything")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "apply without asking (existing unmanaged files are still left alone unless --adopt)")
+	cmd.Flags().BoolVar(&adopt, "adopt", false, "replace existing files quiver doesn't manage yet (backed up first)")
+	cmd.Flags().StringVar(&target, "target", "", "only sync this target (e.g. claude-code)")
+	return cmd
+}
+
+func (a *app) diffCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "diff",
+		Short: "Show what sync would change, as a unified diff",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			d, err := a.deps()
+			if err != nil {
+				return err
+			}
+			unlock, err := d.Lock()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			f, err := d.Fetch(ctx)
+			if err != nil {
+				return err
+			}
+			e, p, err := d.Plan(ctx, f, machine.PlanOptions{})
+			if err != nil {
+				return err
+			}
+			type diffJSON struct {
+				changeJSON
+				Diff string `json:"diff"`
+			}
+			out := []diffJSON{}
+			for _, c := range p.Changes {
+				if !c.Action.Writes() {
+					continue
+				}
+				before, after, err := e.Preview(c)
+				if err != nil {
+					return err
+				}
+				name := apply.Tilde(a.home(), c.Item.Path)
+				dt := textdiff.Unified("a/"+name, "b/"+name, before, after)
+				if a.jsonOut {
+					out = append(out, diffJSON{toChangeJSON(c), dt})
+					continue
+				}
+				a.say("# %s %s [%s]", c.Action, c.Item.Describe(a.home()), c.Target)
+				if dt != "" {
+					_, _ = fmt.Fprint(a.stdout, dt)
+				}
+			}
+			if a.jsonOut {
+				a.printJSON(out)
+			} else if len(out) == 0 && !p.Pending() {
+				a.say("Nothing to change.")
+			}
+			return nil
+		},
+	}
+}
+
+func (a *app) statusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Server, profile, revision, last sync and pending changes",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			d, err := a.deps()
+			if err != nil {
+				return err
+			}
+			s, err := d.Status(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				out := map[string]any{
+					"enrolled": s.Enrolled, "server_url": s.ServerURL, "machine_id": s.MachineID, "profile": s.Profile,
+					"keychain": s.Keychain, "token_present": s.TokenPresent, "applied_revision": s.AppliedRevision,
+					"last_sync": s.LastSync, "syncs": s.Syncs, "managed_items": s.ManagedItems,
+					"cached_revision": s.CachedRevision, "cached_at": s.CachedAt,
+				}
+				if s.Plan != nil {
+					out["pending"] = planJSON(s.Plan)
+				}
+				if s.PlanErr != nil {
+					out["plan_error"] = s.PlanErr.Error()
+				}
+				a.printJSON(out)
+				return nil
+			}
+			if !s.Enrolled {
+				a.say("This machine isn't enrolled. Run quiver enroll <server-url>.")
+			} else {
+				a.say("Server:   %s", s.ServerURL)
+				a.say("Machine:  %s", s.MachineID)
+				presence := "present"
+				if !s.TokenPresent {
+					presence = "MISSING (run quiver unenroll, then enroll again)"
+				}
+				a.say("Token:    %s (in %s)", presence, keychainName(s.Keychain))
+			}
+			if s.Profile != "" {
+				a.say("Profile:  %s (revision %d fetched %s)", s.Profile, s.CachedRevision, when(s.CachedAt))
+			}
+			a.say("Applied:  revision %d, last sync %s, %d items managed", s.AppliedRevision, when(s.LastSync), s.ManagedItems)
+			switch {
+			case s.PlanErr != nil:
+				a.warn("Couldn't work out pending changes: %v", s.PlanErr)
+			case s.Plan != nil:
+				a.say("Pending against the cached manifest: %s.", pendingSummary(s.Plan))
+				for _, c := range s.Plan.Changes {
+					if c.Action == apply.ActionDrift || c.Action == apply.ActionConflict || c.Action == apply.ActionError {
+						a.say("  %-8s %s: %s", c.Action, c.Item.Describe(a.home()), explain(c))
+					}
+				}
+			}
+			return nil
+		},
+	}
+}
+
+func (a *app) unenrollCmd() *cobra.Command {
+	var keepFiles, yes, dryRun bool
+	cmd := &cobra.Command{
+		Use:   "unenroll",
+		Short: "Remove the machine token, the keychain items and (by default) everything quiver wrote",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			d, err := a.deps()
+			if err != nil {
+				return err
+			}
+			unlock, err := d.Lock()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			if dryRun {
+				st, err := apply.LoadState(d.Paths.State())
+				if err != nil {
+					return err
+				}
+				if a.jsonOut {
+					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items)})
+					return nil
+				}
+				if !keepFiles {
+					a.say("Would back up and remove the %d items quiver wrote.", len(st.Items))
+				}
+				a.say("Would delete quiver's keychain items, %s, config.toml and the cached manifest.", apply.Tilde(d.Paths.Home, d.Paths.Secrets()))
+				a.say("Dry run: nothing was changed.")
+				return nil
+			}
+			if !yes {
+				q := "Remove everything quiver wrote and this machine's credentials?"
+				if keepFiles {
+					q = "Remove this machine's credentials (files quiver wrote stay)?"
+				}
+				ok, err := a.confirm(q)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					a.say("Nothing was changed.")
+					return nil
+				}
+			}
+			res, err := d.Unenroll(cmd.Context(), keepFiles)
+			if res != nil && res.Removed != nil && !a.jsonOut {
+				a.printResult(res.Removed)
+			}
+			if err != nil {
+				return err
+			}
+			if a.jsonOut {
+				out := map[string]any{"unenrolled": true}
+				if res.Removed != nil {
+					out["removed"] = resultJSON(res.Removed)
+				}
+				a.printJSON(out)
+				return nil
+			}
+			a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&keepFiles, "keep-files", false, "leave the files quiver wrote in place")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask for confirmation")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed without changing anything")
+	return cmd
+}
+
+// keychainName describes a keychain kind in a sentence.
+func keychainName(kind string) string {
+	switch kind {
+	case "macos-keychain":
+		return "the macOS login keychain, never in a file"
+	case "file":
+		return "a file readable only by you under ~/.quiver/keyring (no OS keychain available)"
+	default:
+		return kind
+	}
+}

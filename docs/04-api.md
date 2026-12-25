@@ -1,0 +1,307 @@
+# 04 — API
+
+REST/JSON under `/api/v1`, defined with Huma. `api/openapi.yaml` is generated from code and drives the Go client
+the CLI uses and the TypeScript client the console uses. Errors are RFC 9457 problem+json. Lists return plain
+arrays (wrapped per resource, see below) in phase 1; cursor pagination (`?cursor=&limit=`) is added when a list
+can grow large.
+
+Every library, blob and profile endpoint needs a signed-in actor. The API guard checks it before anything else
+(and before any body is read): without a valid session the answer is 401 `sign_in_required`, with a sign-in still
+at its TOTP step 401 `sign_in_incomplete`, and a state-changing request from another site 403 `cross_origin`
+(see [Authentication](#authentication)). An actor that may not do something gets 403 `forbidden` (see the table below). Everything
+is scoped to the caller's owner: another user's slug, ID or blob hash is reported exactly like something that
+doesn't exist (404 `not_found`, or the same 422 a missing reference gets), with the same problem body.
+
+Request bodies are bounded: 1 MiB by default, 8 MiB for `PUT /blobs/{sha256}` and 72 MiB for skill pushes
+(enough for a 50 MB skill as base64 JSON); larger bodies are 413. Uploads (skill pushes and blob uploads) are
+limited to two in flight per user and six for the whole server; one past either limit is **429
+`too_many_requests`** with `Retry-After` (a different code from the sign-in limits' `rate_limited`). Like the
+guard's refusals, it is answered before the body is read. If two changes collide in the database (a deadlock or serialization failure, which lock ordering should
+prevent), the answer is **409 `conflict_retry`**: send the request again.
+
+## Authentication
+
+| Caller | Credential | Scope |
+|---|---|---|
+| Console (browser) | Session cookie `__Host-quiver_session` (`HttpOnly`, `Secure`, `SameSite=Lax`); state-changing requests must be same-origin (`Sec-Fetch-Site` / `Origin`, else `403 cross_origin`) | Everything that user can do |
+| Machine (CLI, background agent) | `Authorization: Bearer qv_dev_…` | Only its own manifest, blobs, the ciphertext of secrets granted to it, its sealed vault key, the passphrase-wrapped vault key, sealing the vault key to another of the user's machines, and reporting its own status |
+| Scripts / agents | `Authorization: Bearer qv_pat_…` with scopes | As scoped (e.g. `library:write` lets an agent push a skill) |
+
+A machine token can never change the library, profiles or secrets. Pushing a skill from a machine (`quiver
+skill push`) uses the owner's PAT, or a short-lived token issued to the CLI after the owner approves in the
+console. Machine tokens are read-only towards the library ([08](08-security.md)). Machines may
+only fetch blobs reachable from their manifest. Until machines are linked to profiles (QVR-5) that reachability
+check can't run, so for now machine tokens are refused (403 `forbidden`) on every library and profile endpoint
+except `GET /blobs/{sha256}`, where they see their owner's blobs; the check lands with QVR-5.
+
+Library scopes for personal access tokens: `library:read` allows every library, blob and profile read
+(including the manifest preview); `library:write` allows those reads and every change (skills, blobs,
+instructions, profiles). A token without either is 403 `forbidden` on these endpoints.
+
+Every operation declares its access level; one that doesn't needs a full session (fail-closed). The guard
+authenticates the request and hands the resulting actor to the handlers, which pass it to the domain; the domain
+decides what that kind of actor may do. Machine and PAT credentials (QVR-5) will produce their actors in the same
+guard, so the library endpoints don't change.
+
+**The server never sees secret values** (ADR-015). Every secret value and key in the API below is ciphertext or a
+wrapped key, produced and opened on a client. The server checks only shapes, sizes and generations.
+
+API endpoints answer `401` problem+json without a valid session: `sign_in_required` (no or invalid session) or
+`sign_in_incomplete` (a sign-in still at its TOTP step). `GET /api/v1/meta`, `/healthz` and `/readyz` are public.
+Sensitive actions answer `403 step_up_required` without a TOTP code in the last 5 minutes ([08](08-security.md#console-sign-in)).
+
+## Resources
+
+### Sign-in and account
+
+The console's `/auth/*` pages drive these. Every step answers with `{stage}`: `none`, `totp`, `totp_setup` or `active`.
+
+```
+POST   /api/v1/auth/magic-link             {email} → 202 always (no enumeration); rate-limited per network and per address
+POST   /api/v1/auth/magic-link/confirm     {token} → sets the session cookie, {stage: totp | totp_setup}. Sign-in, setup and login links;
+                                           only setup and login links lead to totp_setup (an emailed link of a user without TOTP: 401 sign_in_failed)
+GET    /api/v1/auth/state                  {stage} of this browser
+POST   /api/v1/auth/totp                   {code} → {stage: active}, new cookie. 401 invalid_code, 403 totp_locked
+POST   /api/v1/auth/recovery-code          {code} → {stage: totp_setup}
+POST   /api/v1/auth/totp/setup             → {otpauth_uri, secret, qr_code}  (a new secret on every call)
+POST   /api/v1/auth/totp/setup/confirm     {code} → {stage: active, recovery_codes[10]}  (shown once), new cookie
+POST   /api/v1/auth/step-up                {code} → {totp_verified_at, valid_until}
+POST   /api/v1/auth/sign-out               → 204, cookie cleared (any stage)
+GET    /api/v1/me                          the signed-in user and this session
+GET    /api/v1/sessions                    your active sessions, newest first
+DELETE /api/v1/sessions/{id}               revoke one of yours (another user's is 404)
+```
+
+A sign-in step that collides with another step of the same user at the same moment may answer `409 retry`; sending it
+again works. Too many attempts answer `429 rate_limited` with `Retry-After`; state-changing requests from another
+site answer `403 cross_origin`.
+
+### Machines and enrollment
+
+```
+POST   /api/v1/enroll                      CLI: {public_key, platform, hostname, label?, profile?} → {device_code, user_code, verification_uri, interval}
+POST   /api/v1/enroll/poll                 CLI: {device_code} → 428 pending | {machine_id, token}   (token shown once)
+GET    /api/v1/enrollments                 console: pending requests
+POST   /api/v1/enrollments/{id}/approve    console: {label, profile} (needs TOTP step-up)
+GET    /api/v1/machines                    list with status, last seen, revision, drift summary
+PATCH  /api/v1/machines/{id}               label, profile
+POST   /api/v1/machines/{id}/revoke        {reason} → also returns the secrets this machine received and its vault generation, for rotation
+GET    /api/v1/machines/me                 machine: itself
+GET    /api/v1/machines/me/manifest        machine: resolved manifest; supports If-None-Match (ETag = revision)
+POST   /api/v1/machines/me/report          machine: {applied_revision, cli_version, doctor:{…}, local_skills:[…]}
+GET    /api/v1/machines/me/secrets         machine: ciphertext of the secrets granted to it and referenced by its manifest:
+                                           [{name, version, ciphertext, wrapped_dek, vault_generation}]. Recorded in secret_deliveries
+POST   /api/v1/machines/me/vault/request   machine: ask for the vault key (shows up in GET /vault/requests)
+GET    /api/v1/machines/me/vault/seal      machine: {generation, sealed_key} sealed to this machine; 404 until approved
+```
+
+### Vault
+
+```
+GET    /api/v1/vault                       state: set up?, generation, machines holding which generation, pending requests (no key material)
+POST   /api/v1/vault                       first client: {passphrase_wrapped, passphrase_kdf, recovery_wrapped, format} → generation 1; 409 if it exists
+GET    /api/v1/vault/passphrase            {generation, passphrase_wrapped, passphrase_kdf}  — session with TOTP step-up, or a machine token
+GET    /api/v1/vault/recovery              {generation, recovery_wrapped}                    — same rules
+PUT    /api/v1/vault/passphrase            change passphrase: {generation, passphrase_wrapped, passphrase_kdf}
+PUT    /api/v1/vault/recovery              new recovery key: {generation, recovery_wrapped}
+GET    /api/v1/vault/requests              machines waiting for the vault key: {machine_id, label, hostname, public_key, fingerprint, requested_at}
+PUT    /api/v1/vault/seals/{machine_id}    {generation, sealed_key} from an unlocked client: an active machine of the same user, or a session with step-up
+DELETE /api/v1/vault/seals/{machine_id}    remove a seal (also done on revoke)
+POST   /api/v1/vault/rotate                {base_generation, passphrase_wrapped, passphrase_kdf, recovery_wrapped,
+                                            secrets:[{version_id, wrapped_dek}], seals:[{machine_id, sealed_key}]} → generation+1.
+                                           Rewraps every stored secret version and seals to every active machine that holds the key.
+                                           All or nothing; 409 if base_generation is stale or a version or such a machine is missing
+```
+
+Fetching a wrapped vault key (`passphrase`, `recovery`) is rate-limited per user and per IP and is an audited
+event, because it's what an attacker would guess passphrases against. Seals are accepted only for active
+machines of the same user that asked for the key, and only for the current generation.
+
+### Library
+
+#### Skills
+
+```
+GET    /api/v1/skills?include_archived=false
+POST   /api/v1/skills                                      → 201
+GET    /api/v1/skills/{slug}
+PATCH  /api/v1/skills/{slug}                               {description}
+DELETE /api/v1/skills/{slug}                               archives
+GET    /api/v1/skills/{slug}/versions                      newest first
+POST   /api/v1/skills/{slug}/versions                      → 201
+POST   /api/v1/skills/{slug}/versions/{v}/restore          {message?} → 201
+```
+
+- `GET /skills` → `{skills: [Skill]}` sorted by slug (archived left out unless `include_archived=true`).
+- A `Skill` is `{id, slug, origin, description, current_version, archived_at?, created_at, updated_at}`.
+  `GET /skills/{slug}` → `{skill, current}` where `current` is a `SkillVersion`.
+- A `SkillVersion` is `{id, version, tree_sha256, frontmatter, message, author_id?, created_from, created_at}`;
+  `tree_sha256` is `sha256:<hex>`, `frontmatter` is the parsed YAML frontmatter object (for listing and
+  warnings), and `created_from` is `console | cli-push | import | source-sync`.
+- `POST /skills` takes `{slug, message?, files?, tar_gz_base64?, created_from?}` (JSON) or
+  `multipart/form-data` with a `file` field holding a tar.gz (plus optional `message` and `created_from`,
+  which defaults to `cli-push` for multipart and `console` for JSON). `files` is
+  `[{path, content_base64, mode?}]` with `mode` `"0644"` or `"0755"` (default `"0644"`). Give either `files`
+  or a tar.gz, not both. The answer is `{skill, version, warnings?}`.
+- `POST /skills/{slug}/versions` takes the same content body without `slug` and answers
+  `{version, warnings?}`. `POST .../restore` creates a new version pointing at version `v`'s tree and answers
+  `{version}`.
+- `PATCH /skills/{slug}` takes `{description}` and answers `{skill}`. `DELETE` archives and answers `{skill}`
+  with `archived_at` set; archiving twice is a no-op. An archived skill's versions stay readable, but pushing
+  or restoring is 409 `skill_archived`.
+- `SKILL.md` at the root is required; SKILL.md and all files are stored byte-for-byte. Content is validated:
+  **5 MB per file, 50 MB per skill, 1000 files**; relative UTF-8 paths only (no absolute paths, `..`,
+  backslashes, control or format characters, links or devices; duplicates, paths equal after Unicode NFC
+  normalization and case folding, or a file that is also a directory are rejected; see the canonical tree rules in
+  [02](02-architecture.md#content-store)). A tar.gz may hold at most 2,000 entries (directories included) and
+  expand to at most the skill limit plus header room; git archive's global header is ignored. These are 422 problem+json
+  with codes `missing_skill_md`, `unsafe_path`, `duplicate_path`, `path_conflict`, `invalid_mode`,
+  `file_too_large`, `skill_too_large`, `too_many_files`. A duplicate slug is 409 `slug_taken`.
+- `warnings` are non-fatal: `missing_description`, `description_too_long` (`description` + `when_to_use` over
+  1,536 characters), `frontmatter_invalid` (not YAML, not a map, or something JSON can't hold: NUL bytes, NaN or
+  infinite numbers, non-string keys; `frontmatter` is then `{}`), `name_mismatch` (frontmatter `name` differs
+  from the slug).
+- Multipart uploads are parsed straight into the push (the archive isn't re-encoded); the form may only have
+  `file` plus the text fields above.
+- A push over the owner's storage quota is 413 problem+json with code `quota_exceeded`.
+
+#### Blobs
+
+```
+POST /api/v1/blobs/missing                 {sha256: [<64 hex>]} → {missing: [<64 hex>]}
+PUT  /api/v1/blobs/{sha256}                raw bytes (application/octet-stream) → 204
+GET  /api/v1/blobs/{sha256}                raw bytes, application/octet-stream
+```
+
+- Blobs belong to one user: `missing`, upload and fetch only see the caller's owner's blobs. A hash that only
+  another user has is reported as missing by `POST /blobs/missing`.
+- `POST /blobs/missing` returns the hashes the owner doesn't have, in input order and deduplicated.
+- `PUT /blobs/{sha256}` checks that the bytes hash to the path's SHA-256; a mismatch is 422 `hash_mismatch`,
+  more than 5 MB is 422 `file_too_large`, and an upload that would take the owner past their storage quota
+  (1 GiB for now) is **413 problem+json with code `quota_exceeded`**. Storing bytes the owner already has is a
+  no-op and isn't charged again. The answer is 204. Uploading a blob writes no event (nothing visible changes
+  until a version references it).
+- `GET /blobs/{sha256}` returns raw bytes with `Cache-Control: private, max-age=31536000, immutable`,
+  `X-Content-Type-Options: nosniff` and an `ETag` of the quoted hash. Blobs are private to one user, so shared
+  caches must not keep them. `If-None-Match` with that ETag (or `*`) answers **304** with no body, but only after
+  checking the caller's owner has the blob. A hash the caller's owner doesn't have returns **404 `not_found`**,
+  exactly the same problem whether the hash doesn't exist at all or only belongs to another user.
+
+#### Instructions
+
+```
+GET    /api/v1/instructions                                  → {instructions: [Instruction]}
+POST   /api/v1/instructions                                  {slug, title, targets?, position?, body, message?} → 201 {instruction, version}
+GET    /api/v1/instructions/{slug}                           → {instruction, current, body}
+PATCH  /api/v1/instructions/{slug}                           {title?, targets?, position?} → {instruction}
+POST   /api/v1/instructions/{slug}/versions                 {body, message?, base_version} → 201 {version}
+```
+
+- An `Instruction` is `{id, slug, title, targets, position, current_version, created_at, updated_at}`.
+  `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`, `agents`, in canonical
+  order. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?, created_at}`.
+- `position` is between -1,000,000 and 1,000,000 (otherwise 422).
+- `GET /instructions` is in `position` order, then slug. `GET /instructions/{slug}` includes the current
+  version and its `body`.
+- `PATCH` changes only the fields sent; send `"targets": []` to apply the fragment to all targets. Changing
+  `targets` or `position` bumps the revision of profiles that include it; changing `title` doesn't.
+- `POST .../versions` is optimistic: `base_version` is required and must be the current version, otherwise the
+  answer is **409 problem+json with code `stale_version`**. A new version bumps the revision of profiles that
+  include the fragment.
+- `GET /profiles/{slug}/instructions/{target}` previews the rendered file for a target that the profile has in `targets`
+  (otherwise 422 `invalid`). Format: the generated header line
+  `<!-- Managed by quiver (profile: <slug>, revision <N>). Edit in the console or with `quiver instructions edit`. -->`
+  followed, when there are fragments, by a blank line and the fragments' bodies in position order, each
+  ending with a newline and separated by a blank line. `sha256` is the hash (`sha256:<hex>`) of `content`.
+
+### Profiles
+
+```
+GET    /api/v1/profiles                         → {profiles: [Profile]}   sorted by slug
+POST   /api/v1/profiles                         {slug, name, parent?, targets?} → 201 {profile}
+GET    /api/v1/profiles/{slug}                  → {profile}
+PATCH  /api/v1/profiles/{slug}                  {name?, targets?, parent?} → {profile}
+DELETE /api/v1/profiles/{slug}                  → 204
+GET    /api/v1/profiles/{slug}/items            → {revision, items}
+PUT    /api/v1/profiles/{slug}/items            {base_revision, items: [...]} → {revision, items}
+GET    /api/v1/profiles/{slug}/manifest         manifest preview (docs/02)
+GET    /api/v1/profiles/{slug}/instructions/{target}   rendered instructions preview → {profile, target, revision, content, sha256}
+```
+
+- A `Profile` is `{id, slug, name, parent, targets, revision, created_at, updated_at}`; `parent` is the parent
+  profile's slug or `null`.
+- `targets` defaults to the parent's targets for a child, or all four (`opencode`, `claude-code`, `codex`,
+  `agents`) for a root profile; an explicit list must be a subset. Inheritance is one level deep: a parent
+  can't itself have a parent (422 `invalid`), and a profile with children can't take a parent.
+- `PATCH` changes the fields sent; send `"parent": ""` to remove the parent. Any real change bumps `revision`;
+  the revision also increases when the profile's parent's items change (every child profile bumps), when a
+  skill or fragment it includes gets a new current version (or is archived / updated), and when its items are
+  replaced.
+- `DELETE` removes the profile and its items. A profile with child profiles is 409 `has_children`.
+- Items are `{kind, ref_id, mode, pin?, settings?}`: `kind` is `skill` or `instruction_fragment`, `mode` is
+  `include` or `exclude` (removes something inherited from the parent), `pin` is `{"version": N}` or omitted
+  for the current version, `settings` is an object (empty for now). References must belong to the caller and
+  exist; including an archived skill or pinning a missing version is 422 `invalid`.
+- `GET /items` → `{revision, items}`; each item adds `id`, `ref_slug` and `ref_label`, plus timestamps.
+- `PUT /items` is a full replace with optimistic concurrency: `base_revision` is required and must equal the
+  current revision, otherwise **409 problem+json with code `stale_revision`**. On success the profile's
+  revision increases, each child profile's revision increases, and the answer is the new `{revision, items}`.
+- The revision bumps of other profiles (children when a parent's items change, includers when a skill or
+  fragment changes) write no events of their own; the event of the change that caused them is the record.
+- Concurrent changes take their locks in a fixed order (referenced skills and fragments first, then profiles in
+  ID order), so a child attached while its parent's items change, or a new version published while a profile
+  starts including it, still bumps every affected revision.
+- `GET /profiles/{slug}/manifest` returns the resolved manifest (`docs/02-architecture.md`), including parent
+  items, excludes and pins, current versions, and per-target instruction body hashes. It and the instructions
+  preview read one consistent snapshot (a `REPEATABLE READ`, read-only transaction).
+
+### Sources
+
+Sources: see private design notes (QVR-15).
+
+### Secrets
+
+```
+GET/POST           /api/v1/secrets                       names and metadata; POST takes the first version's ciphertext
+GET/PATCH/DELETE   /api/v1/secrets/{name}
+POST               /api/v1/secrets/{name}/versions       {ciphertext, wrapped_dek, vault_generation} (rotate); 409 on a stale generation
+GET                /api/v1/secrets/{name}/versions/{v}   {ciphertext, wrapped_dek, vault_generation} for an unlocked console (session with step-up)
+GET/PUT            /api/v1/secrets/{name}/grants
+GET                /api/v1/secrets/{name}/holders        machines that downloaded the current or an old version
+```
+
+The console shows names, descriptions, delivery settings, grants, which profiles and MCP servers use each
+secret, versions and holders without unlocking. To **show** or **set** a value, the browser unlocks the vault
+with the passphrase or recovery key and decrypts locally ([08](08-security.md#in-the-console)). Writing secrets
+needs a session or a PAT with `secrets:write`, as before.
+
+### MCP
+
+```
+GET/POST           /api/v1/mcp/servers
+GET/PATCH/DELETE   /api/v1/mcp/servers/{name}
+```
+
+Definitions only (`local-stdio`, `direct-remote`). There are no connect, status or test endpoints: the server
+never contacts MCP servers (ADR-015). `quiver mcp test <name>` checks a server from the machine.
+
+### Events
+
+```
+GET  /api/v1/events?subject=&kind=        audit log
+GET  /api/v1/events/stream                SSE. Machines get {type:"manifest", revision}; the console also gets job progress
+```
+
+A streaming route must clear the per-request write deadline (see `writeDeadline` in `internal/server`).
+
+## Non-API routes
+
+```
+/auth/*                 console pages (SPA routes): sign-in, check-email, confirm#token=, setup#token=, totp, recovery,
+                        totp-setup; later the device approval page (/auth/device?code=…). Their API is /api/v1/auth/*
+/catalog/{token}/…      optional OpenCode HTTP skill catalog (index.json + files) for machines that don't run the CLI
+/healthz, /readyz
+```
+
+`/mcp/*` and `/oauth/*` stay reserved (they answer 404) for the deferred single-user gateway
+([09](09-mcp-gateway.md)).

@@ -1,0 +1,273 @@
+# 05 — CLI and sync
+
+The `quiver` CLI is one Go binary for macOS (arm64, amd64) and Linux (amd64, arm64). It is the only thing that
+writes to a machine. The background agent is the same binary running `quiver agent run`.
+
+## Commands
+
+```
+quiver enroll <server-url> [--label L] [--profile P]   enroll this machine (device approval in the console)
+quiver sync [--dry-run] [--target T] [--yes] [--adopt] fetch the manifest and apply it
+quiver status                                          server, profile, revision, last sync, pending changes
+quiver doctor [--json] [--fix]                         find drift and problems (see below); exit code 0 = clean, 1 = drift, 2 = error
+quiver diff                                            what sync would change, as a unified diff
+quiver import [--dry-run]                              first run: adopt what's already on this machine (see below)
+
+quiver skill list | show <id> | edit <id> | push <dir> [--message M] | pull <id> <dir>
+quiver instructions edit [<fragment>] | render [--target T]
+quiver vault init                                      first client: create the vault key, choose a passphrase, print the recovery key
+quiver vault status                                    generation, this machine's fingerprint, whether it holds the key, waiting machines
+quiver vault unlock [--recovery-key]                   get the vault key on this machine with the passphrase (or the recovery key)
+quiver vault approve [<machine>]                       seal the vault key to a waiting machine after comparing its fingerprint
+quiver vault rotate                                    new vault key: rewrap every DEK, reseal to all machines, new recovery key
+quiver vault passphrase | recovery-key                 change the passphrase / issue a new recovery key
+quiver secret list | get <name> | set <name> [--from-stdin] | env [--profile]   (encrypted on this machine; writing needs owner approval)
+quiver run [--] <command…>                             run a command with the granted secrets as env vars (no files)
+quiver mcp list | test <name> | login <name>           test: check the server from this machine; login: start each tool's own OAuth login
+quiver mcp headers <name>                              helper for Claude Code / Codex: prints a server's static headers, values from the Keychain
+quiver source list | check [<slug>] | pin <slug> <rev>  sources (phase 2)
+
+quiver agent install | uninstall | run | status        background agent (launchd / systemd user unit)
+quiver backup list | restore <id>                      restore files quiver replaced (local backups)
+quiver unenroll [--keep-files]                         remove the machine token, the Keychain items and (by default) everything quiver wrote
+quiver self-update
+```
+
+Every command that changes files supports `--dry-run`. Commands print what they do in plain sentences. `--json`
+is there for scripts and agents.
+
+`sync` shows the plan and asks before applying; `--yes` skips the question (and is required when there's no
+terminal). Replacing a file that exists but that quiver doesn't manage yet (*adopt*, below) needs its own
+confirmation: a second question in a terminal, or `--adopt`. `--yes` alone never adopts; those items are
+skipped and reported. `--target T` limits the plan to one target: other targets' items are neither written
+nor removed.
+
+## Enrollment
+
+Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
+
+1. The CLI generates an X25519 key pair and stores the private key in the Keychain (`service=quiver`,
+   `account=machine-key`, accessible only after first unlock, not synced to iCloud).
+2. `POST /api/v1/enroll` with the public key, platform and hostname → `user_code` (e.g. `KXQM-4TRB`) and a URL.
+3. The CLI prints the code and opens `https://<server>/auth/device?code=KXQM-4TRB` in the browser if it can.
+4. The owner signs in to the console (magic link + TOTP), checks the code, the hostname and the requested
+   profile, picks a label, and approves. Approval needs a TOTP code (step-up).
+5. The CLI's poll returns the machine token (`qv_dev_…`). It goes into the Keychain. `~/.quiver/config.toml` gets
+   the server URL and machine ID, never the token.
+6. **Vault key** (if the user has a vault): the CLI asks for it and prints its fingerprint, then offers both
+   ways ([08](08-security.md#a-new-machine-gets-the-vault-key)):
+   ```
+   This machine needs your vault key to use secrets. Fingerprint: KQ7M-D2XR-9TBF-4WNA
+   On a trusted machine run `quiver vault approve` (or approve in the unlocked console), or
+   press Enter to type your vault passphrase here instead.
+   ```
+   It waits for the seal (SSE wake-up, polling as a fallback) or takes the passphrase. Skipping is fine:
+   everything except secrets syncs, and `doctor` reports the missing key. If the console was unlocked while
+   approving the enrollment, the seal is already there and this step is silent.
+7. The CLI runs `quiver import --dry-run` if the machine already has agent config, otherwise `quiver sync`. On
+   the user's first machine, import offers `quiver vault init`.
+   (Until `import` exists, it prints the next step, `quiver sync --dry-run`, instead.)
+
+Requests expire after 10 minutes. The console shows the requesting IP and hostname, so a stray enrollment is
+easy to spot.
+
+What the CLI expects from the enrollment endpoints ([04](04-api.md#machines-and-enrollment)), RFC 8628 style:
+`public_key` is standard base64 of the 32 raw bytes. The enroll answer may add `expires_in` (seconds, default
+600) and `verification_uri_complete`; without the latter the CLI opens `verification_uri?code=<user_code>`.
+It opens the browser only in a terminal, only for a page on the server's own origin, and never with
+`--no-browser`. Polls wait `interval` seconds (default 5). Poll answers: `428` or problem code
+`authorization_pending` → keep polling; `slow_down` (or `429`) → poll 5 s less often; `expired_token` (or
+`410`) → expired; `access_denied` → denied. If the key pair can't be enrolled, it's deleted again. The server
+URL must be `https` (plain `http` only for loopback addresses, for development).
+
+## The manifest
+
+`GET /api/v1/machines/me/manifest` returns the resolved desired state for the machine's profile
+([02](02-architecture.md#desired-state--manifest--apply)). The response has an `ETag` (the profile revision).
+The background agent polls with `If-None-Match` every 15 minutes and also listens on the SSE stream, so a
+change in the console reaches machines within seconds when they're online.
+
+The CLI keeps the last manifest with its ETag in `~/.quiver/manifest.json` and sends `If-None-Match` on every
+sync. When the server can't be reached at all, `sync` applies the cached manifest (with the blobs already in
+`~/.quiver/store/`), says so, and skips the report. Blob downloads are checked against their SHA-256 before
+they're stored, and cached blobs are checked again when read.
+
+## Applying: how `sync` works
+
+```
+fetch manifest ─► check due sources ─► fetch missing blobs ─► fetch ciphertext (if changed),
+decrypt locally ─► plan ─► show plan ─► apply ─► report
+```
+
+**Sources.** Each source that is due for a check (or "check now" was requested in the console) is checked by
+the CLI on this machine. A failed check is reported and never blocks the rest of the sync.
+
+**Secrets.** If the manifest's secret versions or vault generation changed, the CLI downloads the ciphertext
+granted to it, decrypts it with the vault key from the Keychain, and stores the values in the Keychain. If the
+generation is newer than the key it holds, it first fetches its new seal. Without a vault key, secret items are
+skipped and reported.
+
+**Plan.** For every target enabled in the profile, the adapter produces a list of *desired items*: a file with
+content, a symlink, a key in a config file, a Keychain item. The engine compares each one with two things:
+
+- `~/.quiver/state.json`: what quiver wrote last time (path, kind, content hash, config key path).
+- The real disk: what's there now.
+
+| Disk vs last applied | Desired vs last applied | Action |
+|---|---|---|
+| disk already equals desired | any | nothing on disk; record it in `state.json` if it isn't recorded yet (this is what makes a re-run after an interrupted sync safe) |
+| same | same | nothing |
+| same | changed | update |
+| missing | any | create (log that it was deleted outside quiver) |
+| **changed** (local edit) | same | **local drift**: keep the local edit and report it. `doctor` offers *push it* (it becomes a new version), *discard it* (restore the managed content), or *ignore it* |
+| **changed** | changed | **conflict**: back up the local file, apply the desired content, report it |
+| not managed yet, file exists | new item | **adopt**: back it up, replace it, record it (first sync only after `import`, otherwise ask) |
+| managed, no longer desired | — | remove (back up first). If something of another kind replaced it (a real directory where quiver's symlink was), quiver lets go of it instead. A directory is removed only when empty |
+
+**Apply.** The engine writes atomically (temp file + rename) and edits config files by key, keeping the
+user's other keys, comments and formatting ([06](06-agent-targets.md#editing-config-files)). Every replaced
+or removed file goes to `~/.quiver/backups/<timestamp>/` first. Backups are kept for 30 days or the last 20 syncs,
+whichever is more. `state.json` is updated only after an item is applied, so an interrupted sync can safely run again.
+
+Engine details (`internal/client/apply`):
+
+- **Item kinds** adapters return: `File` (content + permissions), `Symlink`, `Dir`, `ManagedBlock` (the
+  lines between a begin and an end marker; the rest of the file is the user's; a missing block is appended, a
+  missing file created; a body that contains a marker line is refused) and `ConfigEdit` (one key, edited by a
+  pluggable editor per format). A file's hash covers its permissions, so a permission change is an update. A
+  file's content can be named by a cached blob instead of held in memory; it's read when the file is written.
+- **Directories:** a `Dir` that already exists is used as it is: quiver records that it didn't create it,
+  never changes its permissions and never removes it. Directories quiver created get their permissions set
+  at the end of the apply (so a read-only skill directory is filled first) and are removed only when empty.
+  Directories in `~/.quiver/skills/` always count as quiver's, even if they were there before (a lost
+  `state.json`, a crash between creating and recording them). Parent directories the engine creates
+  implicitly for other items, without a `Dir` item, are never recorded and are left behind when those items
+  are removed; an adapter that wants a directory cleaned up must emit a `Dir` item for it.
+- **Changing kind:** when an item changes kind (a file becomes a directory), "disk vs last applied" compares
+  the disk with what quiver wrote before, so an untouched file becomes an update (backed up), not a conflict.
+- **Unknown targets:** items in `state.json` from a target this CLI doesn't know (an older or newer version
+  wrote them) are reported as left alone and stay recorded; nothing is removed.
+- **Where it may write:** each target declares root directories. Items outside them are refused, and so is
+  any existing symlinked directory under a root that leads outside it. The item's own path is never followed:
+  a symlink there is replaced (backed up), not written through. Managed blocks and config keys are never
+  edited through a symlinked file.
+- **Re-read before write:** every item is looked at again just before it's written (for blocks and config
+  keys, the whole file). If it changed since planning (say, while the confirmation prompt was open), the item
+  is planned again, up to 3 times, then given up. So an edit made meanwhile becomes drift (kept) or a conflict
+  (backed up), and a file that appeared meanwhile becomes an adopt, which needs confirmation. Confirming
+  adopts covers only the items that were listed when the user confirmed; one that becomes an adopt during
+  the apply is skipped and reported.
+- **Backups:** everything that's modified, replaced or removed (updates included) is copied first, under its
+  path relative to home (symlinks stay symlinks), with an `index.json`, and flushed to disk before the
+  original is touched. Backup directories are named by UTC time with a zero-padded suffix when two land in the
+  same second (`20261225T120000Z`, `20261225T120000Z-002`), so they sort in time order. Quiver's own
+  rebuildable areas, `~/.quiver/skills/` and `~/.quiver/store/`, aren't backed up and need no adopt
+  confirmation; nothing else under `~/.quiver` gets those exemptions.
+- **state.json** is written (rename, no fsync) after every item and flushed at the end. The revision counts as
+  applied only when no item failed. A lock file (`~/.quiver/sync.lock`) keeps a manual sync and the
+  background agent from running at once.
+- **Skill store:** a built-in `store` target turns each skill tree into `Dir`/`File` items under
+  `~/.quiver/skills/<id>/`, so the store gets the same planning, drift detection and removal as everything
+  else.
+
+**Report.** `POST /api/v1/machines/me/report` sends the applied revision, a drift summary and the list of
+skills found on disk that quiver doesn't manage. The console uses it for the machine view and for "unmanaged
+skills on this machine: import?".
+
+The report's `doctor` object carries `drift`, `conflicts`, `skipped` (adopt not confirmed) and `errors`, each a
+list of `{target, kind, path, key_path, message}` with paths shortened to `~/…`. `local_skills` stays empty until
+the agent adapters (QVR-9) scan for unmanaged skills.
+
+**Revoked machine.** When any machine request gets `401` with code `machine_revoked`, the CLI deletes every
+keychain item under service `quiver`, `~/.quiver/secrets/`, the cached manifest and the machine ID in
+`config.toml` (so the machine counts as not enrolled), runs the revocation hooks (for later cleanup such as managed MCP entries),
+and tells the user. Files written for agent tools stay; they hold no secrets.
+
+**Unenroll** backs up and removes everything in `state.json` (unless `--keep-files`), then deletes the keychain
+items, `secrets/`, `config.toml` and the cached manifest. It doesn't contact the server (there's no endpoint
+for that), so it tells the user to revoke the machine in the console too.
+
+**Talking to the server.** The CLI never follows redirects (the request carries the machine token); a 3xx is
+reported as a wrong server URL. `429 too_many_requests` is retried: after `Retry-After` (capped at 30 s) or
+with exponential backoff and jitter, at most 5 attempts in all (enrollment polls excepted: there 429 means
+"slow down"). A sync waits at most 2 minutes on retries in total, across all its requests; after that, a 429
+fails at once with a message to try again in a few minutes. At most 2 uploads run at once, matching the server's per-user limit. A single blob larger than
+5 MiB, the server's limit for one file, is refused.
+
+**Where quiver lives.** `QUIVER_HOME` (default `~/.quiver`) can't be the home directory or contain it.
+`enroll` refuses when the machine is enrolled (even with the token missing) or a machine key is already in
+the keychain; `unenroll` first. A macOS build without cgo can't reach the Keychain and refuses to start unless
+`QUIVER_KEYCHAIN=file` is set explicitly.
+
+## Skills on disk
+
+Quiver keeps every skill it installs in its own store: `~/.quiver/skills/<id>/` (a real directory built from
+the manifest tree, read-only by default). Agent tools get a **symlink** to it, not a copy: `~/.agents/skills/<id>`
+(read by OpenCode and Codex) and `~/.claude/skills/<id>` (Claude Code). So all tools on the machine share one copy
+([06](06-agent-targets.md#skills)). A target that doesn't follow symlinks would get a copy instead. None of the
+current ones need that.
+
+Skills that another tool or app installs are never copied into the store. Quiver links to wherever they live,
+and `doctor` checks that the target exists.
+
+**Editing a skill locally.** The store copy is read-only, so agents and editors fail loudly instead of drifting
+quietly. To edit, run `quiver skill edit <id>`: it opens a working copy in `~/.quiver/work/<id>/`, and
+`quiver skill push` publishes it as a new version (then every machine gets it). Optionally, a profile setting
+`editable: true` makes the store copies writable and treats edits as local drift (see the table above), for
+people who let agents improve skills in place.
+
+## Doctor
+
+`quiver doctor` checks, and with `--fix` repairs where it safely can:
+
+- Server reachable, machine token valid, machine not revoked, CLI version supported.
+- Every managed file and link matches the manifest. Lists local drift and conflicts.
+- No **duplicate skill IDs** across the directories each tool reads (e.g. the same ID both in
+  `~/.claude/skills` and `~/.config/opencode/skills`, with different content).
+- Unmanaged skills, and whether they match a known source (then suggests adopting them).
+- Secrets: present in the Keychain, files at 600 permissions, the referenced files exist, and no plain-text
+  secret found in any agent config file (pattern scan for known token prefixes and high-entropy values in key
+  or token fields).
+- Vault: this machine holds the vault key at the current generation, and every secret its manifest needs
+  decrypts.
+- MCP: local stdio commands exist on PATH; remote servers answer (no credentials are sent for the check);
+  OAuth servers are signed in, where the tool can tell us (e.g. `claude mcp list`).
+- Sources: the last check for each source in the profile succeeded.
+- Tool versions (OpenCode, Claude Code, Codex) and known compatibility notes from the manifest.
+
+## Import (first run on an existing machine)
+
+`quiver import` adopts an existing setup so nothing gets lost:
+
+1. Scans every known skill directory, the global instructions files and the agent configs.
+2. Groups the skills: identical copies across directories → one skill; same ID with different content → asks
+   which one is canonical (shows a diff). Symlinks to skills that another tool or app installed become
+   `installer` or `local` entries, not copies.
+3. Splits the global instructions into fragments at top-level headings (the owner can merge or rename them in the
+   console later). When `CLAUDE.md` and `AGENTS.md` differ, it keeps both as fragments limited to their tool.
+4. Finds MCP server definitions. Inline secrets (API keys, bearer headers) are encrypted on this machine and
+   moved into the vault (set up first if needed), and the config is rewritten to use a reference. The user is
+   told which secrets were found in plain text, so they can rotate them. Each server becomes `local-stdio` or
+   `direct-remote`.
+5. Shows the full plan and uploads it after confirmation. Then `sync` replaces the local files with the
+   managed ones (backups kept).
+
+## Files on the machine
+
+```
+~/.quiver/
+├── config.toml          server URL, machine id, preferences (no secrets)
+├── state.json           everything quiver wrote: path, kind, hash, target, config key paths
+├── manifest.json        last fetched manifest and its ETag (used offline)
+├── store/<ab>/<sha256>  blob cache: skill files, trees, instruction documents (content-addressed)
+├── skills/<id>/         skill store (read-only by default)
+├── work/<id>/           working copies for `skill edit`
+├── sources/<slug>/      working copies for source checks (safe to delete)
+├── secrets/<name>       secret files with 600 permissions, only for OpenCode {file:} refs (directory is 700)
+├── rendered/            rendered instructions (opencode.md)
+├── backups/<timestamp>/ replaced files (with index.json)
+├── keyring/             file fallback for the Keychain where there's none (directory 700, files 600)
+├── sync.lock
+└── logs/
+Keychain (service "quiver"): machine-key (X25519 private key), machine-token, vault-key, secret/<name>
+```

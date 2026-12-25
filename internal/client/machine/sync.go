@@ -1,0 +1,158 @@
+package machine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/zeyrie/quiver/internal/client/api"
+	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/blobcache"
+	"github.com/zeyrie/quiver/internal/client/manifest"
+	"github.com/zeyrie/quiver/internal/client/targets"
+	"github.com/zeyrie/quiver/internal/version"
+)
+
+// Fetch gets the manifest (If-None-Match with the cached ETag; the cached copy when the server can't be
+// reached) and every blob it needs. A revoked machine is wiped and RevokedError returned.
+func (d *Deps) Fetch(ctx context.Context) (*Fetched, error) {
+	cfg, token, err := d.loadEnrollment()
+	if err != nil {
+		return nil, err
+	}
+	if err := d.Paths.Ensure(); err != nil {
+		return nil, err
+	}
+	c, err := d.client(cfg, token)
+	if err != nil {
+		return nil, err
+	}
+	cached, cachedM, cacheErr := manifest.LoadCache(d.Paths.Manifest())
+	etag := ""
+	if cacheErr == nil {
+		etag = cached.ETag
+	}
+
+	f := &Fetched{client: c}
+	res, err := c.Manifest(ctx, etag)
+	switch {
+	case err == nil && res.NotModified && cacheErr == nil:
+		f.Manifest, f.Source, f.FetchedAt = cachedM, SourceNotModified, cached.FetchedAt
+	case err == nil && res.NotModified:
+		// 304 without a usable cache: ask again without the ETag.
+		if res, err = c.Manifest(ctx, ""); err != nil {
+			return nil, d.revoked(ctx, err)
+		}
+		fallthrough
+	case err == nil:
+		m, perr := manifest.Parse(res.Body)
+		if perr != nil {
+			return nil, perr
+		}
+		now := d.clock().Now()
+		if err := manifest.SaveCache(d.Paths.Manifest(), manifest.Cached{ETag: res.ETag, FetchedAt: now, Manifest: res.Body}); err != nil {
+			return nil, err
+		}
+		f.Manifest, f.Source, f.FetchedAt = m, SourceServer, now
+	case api.IsOffline(err):
+		if cacheErr != nil {
+			return nil, fmt.Errorf("%w, and there's no cached manifest to fall back to", err)
+		}
+		f.Manifest, f.Source, f.FetchedAt, f.OfflineErr = cachedM, SourceCache, cached.FetchedAt, err
+		f.client = nil
+	default:
+		return nil, d.revoked(ctx, err)
+	}
+
+	var fetcher blobcache.Fetcher
+	if f.client != nil {
+		fetcher = f.client
+	}
+	n, err := d.blobs().Fetch(ctx, f.Manifest, fetcher)
+	if err != nil {
+		return nil, d.revoked(ctx, err)
+	}
+	f.Downloaded = n
+	return f, nil
+}
+
+// CachedManifest returns the cached manifest without contacting the server (for status).
+func (d *Deps) CachedManifest() (*Fetched, error) {
+	cached, m, err := manifest.LoadCache(d.Paths.Manifest())
+	if err != nil {
+		return nil, err
+	}
+	return &Fetched{Manifest: m, Source: SourceCache, FetchedAt: cached.FetchedAt}, nil
+}
+
+// PlanOptions narrow a plan.
+type PlanOptions struct {
+	Only []string // sync --target
+}
+
+// Plan computes what applying f's manifest would change. It never writes.
+func (d *Deps) Plan(ctx context.Context, f *Fetched, opts PlanOptions) (*apply.Engine, *apply.Plan, error) {
+	e := d.engine()
+	e.Only = opts.Only
+	env := apply.Env{Home: d.Paths.Home, QuiverHome: d.Paths.QuiverHome, Manifest: f.Manifest, Blobs: d.blobs()}
+	p, err := e.Plan(ctx, env, d.targets(), targets.Enabled(f.Manifest))
+	if err != nil {
+		return nil, nil, err
+	}
+	return e, p, nil
+}
+
+// SyncResult is a finished sync.
+type SyncResult struct {
+	Result    *apply.Result
+	Reported  bool
+	ReportErr error
+}
+
+// Apply applies a plan and reports the outcome to the server when it's reachable. The caller holds Lock.
+func (d *Deps) Apply(ctx context.Context, f *Fetched, e *apply.Engine, p *apply.Plan, opts apply.Options) (*SyncResult, error) {
+	res, err := e.Apply(ctx, p, opts)
+	if err != nil {
+		return nil, err
+	}
+	out := &SyncResult{Result: res}
+	if f.client != nil {
+		err := f.client.SendReport(ctx, buildReport(d.Paths.Home, res))
+		if errors.Is(err, api.ErrMachineRevoked) {
+			return out, d.revoked(ctx, err)
+		}
+		out.Reported, out.ReportErr = err == nil, err
+	}
+	return out, nil
+}
+
+func buildReport(home string, res *apply.Result) api.Report {
+	item := func(o apply.Outcome) api.ReportItem {
+		r := api.ReportItem{Target: o.Change.Target, Kind: string(o.Change.Item.Kind), Path: apply.Tilde(home, o.Change.Item.Path), KeyPath: o.Change.Item.KeyPath, Message: o.Note}
+		if o.Err != nil {
+			r.Message = o.Err.Error()
+		}
+		return r
+	}
+	rep := api.Report{
+		AppliedRevision: res.AppliedRevision,
+		CLIVersion:      version.Version,
+		LocalSkills:     []string{}, // unmanaged skills on disk: found by the agent adapters (QVR-9)
+		Doctor: api.ReportDoctor{
+			Drift: []api.ReportItem{}, Conflicts: []api.ReportItem{}, Skipped: []api.ReportItem{}, Errors: []api.ReportItem{},
+		},
+	}
+	for _, o := range res.Drift() {
+		rep.Doctor.Drift = append(rep.Doctor.Drift, item(o))
+	}
+	for _, o := range res.Conflicts() {
+		rep.Doctor.Conflicts = append(rep.Doctor.Conflicts, item(o))
+	}
+	for _, o := range res.Skipped() {
+		rep.Doctor.Skipped = append(rep.Doctor.Skipped, item(o))
+	}
+	for _, o := range res.Errors() {
+		rep.Doctor.Errors = append(rep.Doctor.Errors, item(o))
+	}
+	return rep
+}

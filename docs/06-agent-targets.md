@@ -1,0 +1,232 @@
+# 06 — Agent targets
+
+A **target** is one agent tool on a machine. Each target is an adapter in the CLI
+(`internal/client/targets/<name>`) that turns manifest entries into that tool's files and config keys. This doc
+is the contract for each adapter. Facts were checked against each tool's docs and this Mac in December 2026
+([research notes](#research-notes)). Re-check them when a tool changes its format.
+
+## Rules for every adapter
+
+1. **Prefer additive hooks over editing the user's files.** Where a tool can read an extra file or directory
+   (OpenCode `instructions`, Claude Code `~/.claude/rules/`), quiver writes its own file and leaves the
+   user's file alone.
+2. **Prefer the tool's own CLI for config it owns** (`claude mcp add-json`, `opencode mcp add`), and fall back
+   to direct editing only when the CLI can't express the change.
+3. **When editing a config file:** re-read it immediately before writing, change only quiver's keys, keep
+   comments, order and formatting, write atomically, and record every key path in `state.json`. These files
+   are also rewritten by the tools themselves ([editing config files](#editing-config-files)).
+4. **No secret values in config files.** Use the tool's helper command, env var or file-reference mechanism
+   ([secrets in configs](#secrets-in-configs)).
+5. **One copy of each skill per tool.** Never place a skill where a tool would see it twice with different
+   content. Codex in particular **shows duplicates instead of merging them**.
+6. Never touch reserved paths: `~/.claude/skills/synced/` (claude.ai synced skills), `anthropic-skills*`,
+   `~/.codex/skills/.system`.
+
+## Summary
+
+| | OpenCode (V2) | Claude Code | Codex | `~/.agents` |
+|---|---|---|---|---|
+| **Skills placed in** | `~/.agents/skills` (shared) | `~/.claude/skills/<id>` → symlink | `~/.agents/skills` (shared) | `~/.agents/skills/<id>` → symlink to `~/.quiver/skills/<id>` |
+| **Instructions** | `~/.quiver/rendered/opencode.md`, added to the global config's `instructions` array | `~/.claude/rules/quiver.md` (user-level rule file) | Marked block in `~/.codex/AGENTS.md` (32 KiB total cap) | — (no tool reads `~/.agents/AGENTS.md`) |
+| **MCP config** | `~/.config/opencode/opencode.json(c)` → `mcp.servers.<name>` | `~/.claude.json` → `mcpServers` (via `claude mcp add-json --scope user`) | `~/.codex/config.toml` → `[mcp_servers.<name>]` | — |
+| **Static headers** (remote, `auth: static`) | `headers: {"Authorization": "Bearer {file:~/.quiver/secrets/<name>}"}`, `oauth: false` | `headersHelper: "quiver mcp headers <name>"` (values read from the Keychain on each connect) | `http_headers_helper = "quiver mcp headers <name>"` | — |
+| **OAuth** (remote, `auth: oauth`) | The tool's own sign-in (`/mcps`) | The tool's own sign-in (`claude mcp login`) | The tool's own sign-in (`codex mcp login`) | — |
+| **Stdio secrets** | `environment: {"KEY": "{file:~/.quiver/secrets/<name>}"}` | `command: quiver`, `args: ["run", "--secrets", "<names>", "--", …]` | `command = "quiver"`, `args = ["run", …]` | — |
+| **Reloads** | Config and instructions live | Skills live. MCP: new session | Skills live. MCP: restart | — |
+
+The `~/.agents` target is implied whenever OpenCode or Codex is enabled, because both read skills from there.
+
+## Skills
+
+```
+~/.quiver/skills/<id>/            real directory (the store, built from the manifest tree)
+~/.agents/skills/<id>      ──►    symlink  (read by OpenCode and Codex)
+~/.claude/skills/<id>      ──►    symlink  (read by Claude Code)
+```
+
+- **OpenCode** also reads `~/.claude/skills`, so it sees each skill twice under the same ID. Both symlinks point
+  to the same directory, and OpenCode keeps one copy (the later source wins). That's harmless. Quiver **doesn't**
+  write to `~/.config/opencode/skills`, so there's no third copy.
+- **Codex** reads `~/.agents/skills`. It also still has a legacy `~/.codex/skills`. Quiver doesn't write there, and
+  `doctor` flags any skill ID present in both, because Codex would list it twice.
+- All three tools follow symlinked skill directories. Claude Code loads a skill once when several locations
+  point to the same target.
+- **Skill ID** is the directory name in every tool. Quiver enforces `^[a-z0-9]+(-[a-z0-9]+)*$`, ≤ 64 characters.
+  The frontmatter `name` is a label (Claude Code uses it as the command name, so quiver keeps it equal to the
+  ID for own skills).
+- **Frontmatter:** quiver stores SKILL.md byte-for-byte and doesn't rewrite it. The server rejects an ID that
+  doesn't match the pattern. On push it warns (without blocking) about: a missing `description` (OpenCode won't
+  advertise the skill), a `description` + `when_to_use` longer than 1,536 characters (Claude Code cuts it off),
+  frontmatter that isn't valid YAML, and a `name` that differs from the ID.
+- **Skills installed by other tools or apps** stay where those tools put them. Quiver links them into the same
+  two directories unless they're already there, and records the links.
+
+## Instructions
+
+Quiver renders, for each target, the profile's fragments selected for that target ([03](03-data-model.md#instructions))
+behind a generated header:
+
+```markdown
+<!-- Managed by quiver (profile: personal, revision 42). Edit in the console or with `quiver instructions edit`. -->
+```
+
+The header is one line. When fragments exist, a blank line follows, then each fragment's body in position
+order (then slug), separated by a blank line and ending with a newline. With no fragments the file is just the
+header line. The manifest lists the fragment body hashes per target in that order; the CLI fetches the bodies
+from `/api/v1/blobs/{sha256}`.
+
+| Target | Where | How |
+|---|---|---|
+| OpenCode | `~/.quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs. After import it's usually empty or deleted |
+| Claude Code | `~/.claude/rules/quiver.md` | User-level rule files apply in every project. No edit to `~/.claude/CLAUDE.md` is needed |
+| Codex | `~/.codex/AGENTS.md`, between `<!-- quiver:begin -->` and `<!-- quiver:end -->` | Codex has no include mechanism. If `~/.codex/AGENTS.override.md` exists, Codex ignores `AGENTS.md`, and `doctor` warns. Rendered size must stay under 32 KiB including project files. The console shows the size for each target |
+
+**Watch out for OpenCode's fallback:** OpenCode reads `~/.claude/CLAUDE.md` only when there's no global
+`~/.config/opencode/AGENTS.md`. After import, if `~/.config/opencode/AGENTS.md` is gone and
+`~/.claude/CLAUDE.md` exists, OpenCode would load the Claude file too. The adapter keeps an empty
+`~/.config/opencode/AGENTS.md` (with the managed header only) to make this predictable.
+
+## MCP servers
+
+Every MCP server in the manifest has a **mode**. The machine talks to MCP servers directly; quiver is never in
+the path and the server holds no MCP sign-ins (ADR-015).
+
+| Mode | Meaning | What adapters write |
+|---|---|---|
+| `local-stdio` | Runs on the machine (e.g. `xcrun mcpbridge`, `npx -y @dokploy/mcp@1.4.2`) | A stdio entry. If it needs secrets, they come from the Keychain: OpenCode `{file:}` refs, otherwise wrapped in `quiver run` |
+| `direct-remote` | Remote server each tool connects to itself | A remote entry. `auth: none`: just the URL. `auth: static`: headers whose values come from synced secrets (helper or file). `auth: oauth`: the tool signs in itself; `quiver mcp login <name>` starts each tool's login |
+
+**OAuth sign-ins** are made once per tool on each machine (`quiver mcp login <name>` runs `claude mcp login`,
+`codex mcp login` and shows OpenCode's `/mcps` steps) and stay in each tool's own storage. Quiver never reads,
+copies or syncs them. API-key servers need no sign-in: their keys sync as secrets.
+
+### Why some servers can't avoid per-tool sign-in: Figma
+
+Figma's remote MCP server only accepts clients in its catalog. Its registration endpoint checks the client name
+against an allowlist and returns `403` for others; personal access tokens are rejected. Claude Code and Codex
+are on the allowlist, so each signs in itself. This applies to any upstream with a client allowlist, and is one
+of the reasons for not building a gateway ([09](09-mcp-gateway.md)).
+
+### Modes for the current setup
+
+| Server | Today | Mode | Notes |
+|---|---|---|---|
+| `xcode-native` (`xcrun mcpbridge`) | local stdio | `local-stdio` | macOS only (`platforms: ["darwin"]`) |
+| `dokploy-mcp` (`npx -y @dokploy/mcp`, key inline) | local stdio, unpinned | `local-stdio` | Key moves to the vault and reaches the process through `{file:}` or `quiver run`. Pin the version |
+| `Astro docs` | remote, no auth | `direct-remote` (`auth: none`) | |
+| `mobbin` | remote, OAuth | `direct-remote` (`auth: oauth`) | One sign-in per tool per machine |
+| `hub` | remote, static PAT inline | `direct-remote` (`auth: static`) | PAT moves to the vault; header from a helper or file |
+| `figma` | remote, OAuth | `direct-remote` (`auth: oauth`) | Only approved clients |
+| `sketch` (`localhost:31126`) | remote on localhost | `direct-remote` to localhost | Must run on the machine with Sketch. macOS only |
+
+### OpenCode — `~/.config/opencode/opencode.json(c)`
+
+Quiver writes only under `mcp.servers` (the V2 shape) and never edits older top-level `mcp.<name>` entries,
+other than removing duplicates of servers it now manages (after confirmation, during import).
+
+```jsonc
+"mcp": { "servers": {
+  "hub":    { "type": "remote", "url": "https://hub.example/mcp", "oauth": false,
+              "headers": { "Authorization": "Bearer {file:~/.quiver/secrets/hub-pat}" } },
+  "dokploy": { "type": "local", "command": ["npx", "-y", "@dokploy/mcp@1.4.2"],
+              "environment": { "DOKPLOY_API_KEY": "{file:~/.quiver/secrets/dokploy-api-key}" } },
+  "xcode":  { "type": "local", "command": ["xcrun", "mcpbridge"] },
+  "figma":  { "type": "remote", "url": "https://mcp.figma.com/mcp" }
+} }
+```
+
+`{file:}` returns an empty string if the file is missing, so `doctor` checks that the file exists. A server
+with the same name in a project config replaces the whole entry. That's expected behaviour, and `doctor`
+reports it.
+
+### Claude Code — `~/.claude.json`
+
+`~/.claude.json` is mutable app state (about 80 top-level keys, rewritten often, with its own backups in
+`~/.claude/backups/`). The adapter uses `claude mcp add-json <name> '<json>' --scope user` and
+`claude mcp remove <name> --scope user`. It edits `mcpServers` directly (re-read, change, atomic write) only if
+the `claude` CLI isn't installed.
+
+```json
+"hub":   { "type": "http", "url": "https://hub.example/mcp", "headersHelper": "quiver mcp headers hub" },
+"figma": { "type": "http", "url": "https://mcp.figma.com/mcp" },
+"xcode": { "type": "stdio", "command": "xcrun", "args": ["mcpbridge"] },
+"local-tool": { "type": "stdio", "command": "quiver", "args": ["run", "--secrets", "local-tool-key", "--", "npx", "-y", "some-mcp@1.2.3"] }
+```
+
+- `headersHelper` runs on every connect, prints the server's static headers (e.g. `{"Authorization": "Bearer …"}`)
+  with values read from the Keychain. No token on disk.
+- Claude Code ignores `${ANTHROPIC_*}`-style variables in remote headers. Quiver doesn't rely on env expansion here.
+- If a header is set and rejected, Claude Code reports a failure and doesn't fall back to OAuth. That's good:
+  a revoked machine fails loudly.
+- Order when the same name exists in several places: local > project > user > plugin > claude.ai connector.
+  Connectors and plugin servers are matched by endpoint, so `doctor` warns when a claude.ai connector points
+  at the same upstream as a quiver-managed entry.
+
+### Codex — `~/.codex/config.toml`
+
+Codex writes this file itself (projects' trust levels, marketplaces, plugins), and it's mode 600. The adapter
+edits only `[mcp_servers.<name>]` tables it owns, with a format-preserving TOML editor. It doesn't use a
+library that rewrites the whole file. Quiver marks owned tables with a trailing comment `# managed by quiver`.
+
+```toml
+[mcp_servers.hub] # managed by quiver
+url = "https://hub.example/mcp"
+http_headers_helper = "quiver mcp headers hub"
+
+[mcp_servers.figma] # managed by quiver
+url = "https://mcp.figma.com/mcp"
+
+[mcp_servers.xcode] # managed by quiver
+command = "xcrun"
+args = ["mcpbridge"]
+```
+
+Codex doesn't document `${VAR}` substitution in MCP fields. Secrets reach it only through
+`http_headers_helper`, `bearer_token_env_var`, `env_vars` (passed through from the environment) or `quiver run`
+wrapping. Changing MCP config requires restarting Codex. `quiver sync` says so when an MCP entry changed.
+
+## Secrets in configs
+
+| Need | OpenCode | Claude Code | Codex |
+|---|---|---|---|
+| Secret env var for a local stdio server | `{file:~/.quiver/secrets/<name>}` in `environment` | `quiver run --secrets …` wrapper | `quiver run --secrets …` wrapper |
+| Static header for a direct remote server | `{file:~/.quiver/secrets/<name>}` in `headers` | `headersHelper` → Keychain | `http_headers_helper` → Keychain |
+
+OpenCode is the only target that needs secret **files** (it has no helper command). Everything else reads from
+the Keychain at the moment it's needed. The machine token is never written to a file.
+
+## Editing config files
+
+| File | Format | Written by the tool too? | Quiver's approach |
+|---|---|---|---|
+| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths, keep comments, atomic write |
+| `~/.claude.json` | JSON | Constantly | `claude mcp add-json/remove`. Direct patch only as a fallback |
+| `~/.claude/settings.json` | strict JSON | Yes | Phase 5 only (managed settings), JSON patch of owned keys |
+| `~/.codex/config.toml` | TOML | Yes | Format-preserving table edits, owned tables marked |
+
+Before each write the adapter checks the file's hash against the one it just read. If the tool changed the
+file in between, it retries (up to three times) instead of overwriting.
+
+## Later targets
+
+Each is one adapter. Order by need: **Gemini CLI** (`~/.gemini/skills`, `GEMINI.md`, `settings.json`),
+**Cursor**, **Amp**, **Pi**. Claude Code **plugins** (a private marketplace served by quiver, enabled through
+`extraKnownMarketplaces`) are a possible alternative channel for Claude Code skills and MCP. Revisit if
+symlinks prove fragile.
+
+## Research notes
+
+Checked 2026-12-25. Sources:
+
+- OpenCode V2: [skills](https://opencode.ai/docs/skills/), [instructions](https://opencode.ai/docs/instructions/),
+  [config](https://opencode.ai/docs/config/), [mcp-servers](https://opencode.ai/docs/mcp-servers/),
+  [migrate-v1](https://opencode.ai/docs/migrate-v1/). This Mac's `opencode.json` mixes V1-style `mcp.<name>`
+  entries with a V2 `mcp.servers` block. V2 accepts both.
+- Claude Code: [memory](https://code.claude.com/docs/en/memory), [skills](https://code.claude.com/docs/en/skills),
+  [mcp](https://code.claude.com/docs/en/mcp), [settings](https://code.claude.com/docs/en/settings). Claude Code
+  reads nothing under `.agents/`. OAuth tokens are kept in the macOS Keychain.
+- Codex: [agents-md](https://learn.chatgpt.com/docs/agent-configuration/agents-md),
+  [mcp](https://learn.chatgpt.com/docs/extend/mcp), [build-skills](https://learn.chatgpt.com/docs/build-skills),
+  [config-reference](https://learn.chatgpt.com/docs/config-file/config-reference) (formerly developers.openai.com/codex).
+- Unverified, check in phase 1: whether OpenCode V2 reloads MCP changes in a running session, and where V2
+  stores MCP OAuth state (`mcp-auth.json` from V1 still exists on this Mac).

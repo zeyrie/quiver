@@ -1,0 +1,10 @@
+.DS_Store
+/bin/
+.env
+*.local
+
+# Web: the build output is embedded into quiver-server; only the placeholder is committed.
+/web/node_modules/
+/web/dist/*
+!/web/dist/.gitkeep
+/.task/

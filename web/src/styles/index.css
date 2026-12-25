@@ -1,0 +1,12 @@
+@import 'tailwindcss';
+
+/* Design tokens and shadcn/ui come later; Tailwind v4 is ready to use. */
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Pre-push gate: nothing is pushed unless lint, generated files and tests pass.
+# Installed by `task hooks` (part of `task setup`). Bypass in an emergency with SKIP_PREPUSH=1 or `git push --no-verify`.
+set -euo pipefail
+
+if [ "${SKIP_PREPUSH:-}" = "1" ]; then
+  echo "pre-push: skipped (SKIP_PREPUSH=1)"
+  exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)"
+echo "pre-push: lint + check:gen + tests (SKIP_PREPUSH=1 to bypass)"
+task db:up >/dev/null
+task lint
+task check:gen
+task test

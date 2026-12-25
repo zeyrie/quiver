@@ -1,0 +1,2392 @@
+components:
+  schemas:
+    AddInstructionVersionInputBody:
+      additionalProperties: false
+      properties:
+        base_version:
+          description: The version this edit is based on; must be current or the answer is 409 stale_version
+          format: int64
+          minimum: 1
+          type: integer
+        body:
+          description: Markdown body
+          type: string
+        message:
+          description: A short note about this version
+          type: string
+      required:
+        - body
+        - base_version
+      type: object
+    AddInstructionVersionOutputBody:
+      additionalProperties: false
+      properties:
+        version:
+          $ref: "#/components/schemas/InstructionVersionResponse"
+      required:
+        - version
+      type: object
+    AddSkillVersionBody:
+      additionalProperties: false
+      properties:
+        created_from:
+          description: console, cli-push, import or source-sync; default console (cli-push for multipart)
+          type: string
+        files:
+          description: Skill files; give files or tar_gz_base64, not both
+          items:
+            $ref: "#/components/schemas/SkillFileInput"
+          type:
+            - array
+            - "null"
+        message:
+          description: A short note about this version
+          type: string
+        tar_gz_base64:
+          description: A tar.gz archive of the skill, base64-encoded
+          type: string
+      type: object
+    AddSkillVersionOutputBody:
+      additionalProperties: false
+      properties:
+        version:
+          $ref: "#/components/schemas/SkillVersionResponse"
+        warnings:
+          description: Non-fatal SKILL.md frontmatter warnings
+          items:
+            $ref: "#/components/schemas/WarningResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - version
+      type: object
+    ArchiveSkillOutputBody:
+      additionalProperties: false
+      properties:
+        skill:
+          $ref: "#/components/schemas/SkillResponse"
+      required:
+        - skill
+      type: object
+    CodeInputBody:
+      additionalProperties: false
+      properties:
+        code:
+          description: The code; spaces and dashes are ignored
+          examples:
+            - "123456"
+          maxLength: 40
+          type: string
+      required:
+        - code
+      type: object
+    CreateInstructionInputBody:
+      additionalProperties: false
+      properties:
+        body:
+          description: Markdown body
+          type: string
+        message:
+          description: A short note about this version
+          type: string
+        position:
+          description: Order within the rendered document (lower first)
+          format: int64
+          maximum: 1000000
+          minimum: -1000000
+          type: integer
+        slug:
+          description: "Fragment ID: lowercase letters, digits and single hyphens, at most 64 characters"
+          type: string
+        targets:
+          description: Targets it applies to; omit or send null for all
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        title:
+          description: What the fragment is about
+          type: string
+      required:
+        - slug
+        - title
+        - body
+      type: object
+    CreateInstructionOutputBody:
+      additionalProperties: false
+      properties:
+        instruction:
+          $ref: "#/components/schemas/InstructionResponse"
+        version:
+          $ref: "#/components/schemas/InstructionVersionResponse"
+      required:
+        - instruction
+        - version
+      type: object
+    CreateProfileInputBody:
+      additionalProperties: false
+      properties:
+        name:
+          description: Display name
+          type: string
+        parent:
+          description: Slug of the parent profile (optional; one level only)
+          type: string
+        slug:
+          description: "Profile ID: lowercase letters, digits and single hyphens, at most 64 characters"
+          type: string
+        targets:
+          description: Agent targets; omit to inherit the parent's, or all for a root profile
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - slug
+        - name
+      type: object
+    CreateProfileOutputBody:
+      additionalProperties: false
+      properties:
+        profile:
+          $ref: "#/components/schemas/ProfileResponse"
+      required:
+        - profile
+      type: object
+    CreateSkillBody:
+      additionalProperties: false
+      properties:
+        created_from:
+          description: console, cli-push, import or source-sync; default console (cli-push for multipart)
+          type: string
+        files:
+          description: Skill files; give files or tar_gz_base64, not both
+          items:
+            $ref: "#/components/schemas/SkillFileInput"
+          type:
+            - array
+            - "null"
+        message:
+          description: A short note about this version
+          type: string
+        slug:
+          description: "Skill ID: lowercase letters, digits and single hyphens, at most 64 characters"
+          type: string
+        tar_gz_base64:
+          description: A tar.gz archive of the skill, base64-encoded
+          type: string
+      required:
+        - slug
+      type: object
+    CreateSkillOutputBody:
+      additionalProperties: false
+      properties:
+        skill:
+          $ref: "#/components/schemas/SkillResponse"
+        version:
+          $ref: "#/components/schemas/SkillVersionResponse"
+        warnings:
+          description: Non-fatal SKILL.md frontmatter warnings
+          items:
+            $ref: "#/components/schemas/WarningResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - skill
+        - version
+      type: object
+    EmailInputBody:
+      additionalProperties: false
+      properties:
+        email:
+          examples:
+            - ann@example.com
+          maxLength: 254
+          type: string
+      required:
+        - email
+      type: object
+    GetInstructionOutputBody:
+      additionalProperties: false
+      properties:
+        body:
+          description: Current version's body
+          type: string
+        current:
+          $ref: "#/components/schemas/InstructionVersionResponse"
+        instruction:
+          $ref: "#/components/schemas/InstructionResponse"
+      required:
+        - instruction
+        - current
+        - body
+      type: object
+    GetProfileOutputBody:
+      additionalProperties: false
+      properties:
+        profile:
+          $ref: "#/components/schemas/ProfileResponse"
+      required:
+        - profile
+      type: object
+    GetSkillOutputBody:
+      additionalProperties: false
+      properties:
+        current:
+          $ref: "#/components/schemas/SkillVersionResponse"
+        skill:
+          $ref: "#/components/schemas/SkillResponse"
+      required:
+        - skill
+        - current
+      type: object
+    InstructionResponse:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        current_version:
+          format: int64
+          type: integer
+        id:
+          format: uuid
+          type: string
+        position:
+          description: Order within the rendered document
+          format: int64
+          type: integer
+        slug:
+          type: string
+        targets:
+          description: Targets this fragment applies to; null means all
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        title:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - slug
+        - title
+        - targets
+        - position
+        - current_version
+        - created_at
+        - updated_at
+      type: object
+    InstructionVersionResponse:
+      additionalProperties: false
+      properties:
+        author_id:
+          format: uuid
+          type: string
+        body_sha256:
+          description: Content hash of the body, sha256:<hex>
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        message:
+          type: string
+        version:
+          format: int64
+          type: integer
+      required:
+        - id
+        - version
+        - body_sha256
+        - message
+        - created_at
+      type: object
+    InvalidInput:
+      additionalProperties: false
+      properties:
+        location:
+          description: "Where it is: body., query., path. or header. and its name"
+          examples:
+            - body.slug
+          type: string
+        message:
+          description: What is wrong with it
+          type: string
+      required:
+        - message
+      type: object
+    ListInstructionsOutputBody:
+      additionalProperties: false
+      properties:
+        instructions:
+          items:
+            $ref: "#/components/schemas/InstructionResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - instructions
+      type: object
+    ListProfilesOutputBody:
+      additionalProperties: false
+      properties:
+        profiles:
+          items:
+            $ref: "#/components/schemas/ProfileResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - profiles
+      type: object
+    ListSkillVersionsOutputBody:
+      additionalProperties: false
+      properties:
+        versions:
+          items:
+            $ref: "#/components/schemas/SkillVersionResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - versions
+      type: object
+    ListSkillsOutputBody:
+      additionalProperties: false
+      properties:
+        skills:
+          items:
+            $ref: "#/components/schemas/SkillResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - skills
+      type: object
+    Manifest:
+      additionalProperties: false
+      properties:
+        instructions:
+          additionalProperties:
+            items:
+              type: string
+            type:
+              - array
+              - "null"
+          type: object
+        mcp:
+          items: {}
+          type:
+            - array
+            - "null"
+        profile:
+          type: string
+        revision:
+          format: int64
+          type: integer
+        secrets:
+          items: {}
+          type:
+            - array
+            - "null"
+        skills:
+          items:
+            $ref: "#/components/schemas/SkillEntry"
+          type:
+            - array
+            - "null"
+        targets:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - revision
+        - profile
+        - targets
+        - skills
+        - instructions
+        - mcp
+        - secrets
+      type: object
+    Me:
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+        email:
+          examples:
+            - ann@example.com
+          type: string
+        id:
+          format: uuid
+          type: string
+        role:
+          description: "owner: server admin. member: regular user"
+          enum:
+            - owner
+            - member
+          type: string
+        session:
+          $ref: "#/components/schemas/SessionInfo"
+          description: The session this request used
+        username:
+          examples:
+            - ann
+          type: string
+      required:
+        - id
+        - username
+        - display_name
+        - email
+        - role
+        - session
+      type: object
+    Meta:
+      additionalProperties: false
+      properties:
+        commit:
+          description: Git commit the server was built from
+          examples:
+            - 808c652
+          type: string
+        version:
+          description: Release version of the server, "dev" for local builds
+          examples:
+            - 0.1.0
+          type: string
+      required:
+        - version
+        - commit
+      type: object
+    MissingBlobsInputBody:
+      additionalProperties: false
+      properties:
+        sha256:
+          description: SHA-256 hashes as 64 hex characters
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - sha256
+      type: object
+    MissingBlobsOutputBody:
+      additionalProperties: false
+      properties:
+        missing:
+          description: Hashes the owner doesn't have
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - missing
+      type: object
+    Pin:
+      additionalProperties: false
+      properties:
+        version:
+          format: int64
+          type: integer
+      type: object
+    Problem:
+      additionalProperties: false
+      properties:
+        code:
+          description: Machine-readable error code; branch on this, not on messages
+          examples:
+            - not_found
+          type: string
+        detail:
+          description: What went wrong, safe to show to people
+          type: string
+        errors:
+          description: The parts of the input that are wrong, one each
+          items:
+            $ref: "#/components/schemas/InvalidInput"
+          type: array
+        request_id:
+          description: Quote this when reporting a problem
+          type: string
+        status:
+          description: HTTP status code
+          examples:
+            - 404
+          format: int64
+          type: integer
+        title:
+          description: Short summary of the status
+          examples:
+            - Not Found
+          type: string
+      required:
+        - status
+        - title
+        - code
+      type: object
+    ProfileItemInput:
+      additionalProperties: false
+      properties:
+        kind:
+          description: skill or instruction_fragment
+          type: string
+        mode:
+          description: include or exclude (exclude removes something inherited from the parent)
+          type: string
+        pin:
+          $ref: "#/components/schemas/Pin"
+          description: "Pin a version, e.g. {\"version\": 2}; omit for the current version"
+        ref_id:
+          description: ID of the referenced skill or fragment
+          format: uuid
+          type: string
+        settings:
+          additionalProperties: {}
+          description: Per-item options; {} for now
+          type: object
+      required:
+        - kind
+        - ref_id
+        - mode
+      type: object
+    ProfileItemResponse:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        kind:
+          description: skill or instruction_fragment
+          type: string
+        mode:
+          description: include or exclude
+          type: string
+        pin:
+          $ref: "#/components/schemas/Pin"
+          description: Pinned version, or null for the current version
+        ref_id:
+          format: uuid
+          type: string
+        ref_label:
+          description: Skill description or fragment title
+          type: string
+        ref_slug:
+          description: Slug of the referenced skill or fragment
+          type: string
+        settings:
+          additionalProperties: {}
+          type: object
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - kind
+        - ref_id
+        - ref_slug
+        - ref_label
+        - mode
+        - pin
+        - settings
+        - created_at
+        - updated_at
+      type: object
+    ProfileItemsOutputBody:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/ProfileItemResponse"
+          type:
+            - array
+            - "null"
+        revision:
+          description: Current profile revision
+          format: int64
+          type: integer
+      required:
+        - revision
+        - items
+      type: object
+    ProfileResponse:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        name:
+          type: string
+        parent:
+          description: Slug of the parent profile, or null
+          type:
+            - string
+            - "null"
+        revision:
+          description: Increases whenever anything resolved into this profile changes
+          format: int64
+          type: integer
+        slug:
+          type: string
+        targets:
+          description: Agent targets this profile writes
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - slug
+        - name
+        - parent
+        - targets
+        - revision
+        - created_at
+        - updated_at
+      type: object
+    RenderInstructionsOutputBody:
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+        profile:
+          type: string
+        revision:
+          format: int64
+          type: integer
+        sha256:
+          description: Content hash of the rendered file, sha256:<hex>
+          type: string
+        target:
+          type: string
+      required:
+        - profile
+        - target
+        - revision
+        - content
+        - sha256
+      type: object
+    ReplaceProfileItemsInputBody:
+      additionalProperties: false
+      properties:
+        base_revision:
+          description: The revision the edit is based on; 409 stale_revision if not current
+          format: int64
+          type: integer
+        items:
+          description: The complete new list of items
+          items:
+            $ref: "#/components/schemas/ProfileItemInput"
+          type:
+            - array
+            - "null"
+      required:
+        - base_revision
+        - items
+      type: object
+    ReplaceProfileItemsOutputBody:
+      additionalProperties: false
+      properties:
+        items:
+          items:
+            $ref: "#/components/schemas/ProfileItemResponse"
+          type:
+            - array
+            - "null"
+        revision:
+          description: New profile revision
+          format: int64
+          type: integer
+      required:
+        - revision
+        - items
+      type: object
+    RestoreSkillInputBody:
+      additionalProperties: false
+      properties:
+        message:
+          description: A short note for the new version
+          type: string
+      type: object
+    RestoreSkillOutputBody:
+      additionalProperties: false
+      properties:
+        version:
+          $ref: "#/components/schemas/SkillVersionResponse"
+      required:
+        - version
+      type: object
+    SessionInfo:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        current:
+          description: This is the session the request used
+          type: boolean
+        expires_at:
+          format: date-time
+          type: string
+        id:
+          format: uuid
+          type: string
+        ip:
+          type: string
+        last_seen_at:
+          description: Accurate to about an hour
+          format: date-time
+          type: string
+        totp_verified_at:
+          description: Last TOTP code accepted for this session (sign-in or step-up)
+          format: date-time
+          type: string
+        user_agent:
+          type: string
+      required:
+        - id
+        - current
+        - user_agent
+        - created_at
+        - last_seen_at
+        - expires_at
+      type: object
+    SessionList:
+      additionalProperties: false
+      properties:
+        sessions:
+          items:
+            $ref: "#/components/schemas/SessionInfo"
+          type: array
+      required:
+        - sessions
+      type: object
+    SetupCompleted:
+      additionalProperties: false
+      properties:
+        recovery_codes:
+          description: "Single-use codes for when the authenticator is lost. Shown only now: save them"
+          items:
+            type: string
+          type: array
+        stage:
+          enum:
+            - active
+          type: string
+      required:
+        - stage
+        - recovery_codes
+      type: object
+    SignInState:
+      additionalProperties: false
+      properties:
+        stage:
+          description: "none: no sign-in in progress. totp: enter a TOTP or recovery code. totp_setup: set up TOTP. active: signed in"
+          enum:
+            - none
+            - totp
+            - totp_setup
+            - active
+          type: string
+      required:
+        - stage
+      type: object
+    SkillEntry:
+      additionalProperties: false
+      properties:
+        id:
+          description: Skill ID; the directory name in every agent tool
+          type: string
+        origin:
+          description: "Where the skill comes from: own, source or local"
+          type: string
+        tree:
+          description: Content hash of the skill tree, sha256:<hex>
+          type: string
+        version:
+          description: Version of an own skill's tree
+          format: int64
+          type: integer
+      required:
+        - id
+        - origin
+        - version
+        - tree
+      type: object
+    SkillFileInput:
+      additionalProperties: false
+      properties:
+        content_base64:
+          description: File bytes, base64-encoded
+          type: string
+        mode:
+          description: 0644 or 0755; default 0644
+          type: string
+        path:
+          description: Relative path in the skill, e.g. SKILL.md
+          type: string
+      required:
+        - path
+        - content_base64
+      type: object
+    SkillResponse:
+      additionalProperties: false
+      properties:
+        archived_at:
+          description: When the skill was archived
+          format: date-time
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        current_version:
+          description: Version number of the current version
+          format: int64
+          type: integer
+        description:
+          description: Copied from SKILL.md frontmatter, for listing
+          type: string
+        id:
+          format: uuid
+          type: string
+        origin:
+          description: own, source or local
+          type: string
+        slug:
+          description: Skill ID; the directory name in every agent tool
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - slug
+        - origin
+        - description
+        - current_version
+        - created_at
+        - updated_at
+      type: object
+    SkillVersionResponse:
+      additionalProperties: false
+      properties:
+        author_id:
+          format: uuid
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        created_from:
+          description: console, cli-push, import or source-sync
+          type: string
+        frontmatter:
+          additionalProperties: {}
+          description: YAML frontmatter of SKILL.md as an object, for listing and warnings
+          type: object
+        id:
+          format: uuid
+          type: string
+        message:
+          type: string
+        tree_sha256:
+          description: Content hash of the tree, sha256:<hex>
+          type: string
+        version:
+          format: int64
+          type: integer
+      required:
+        - id
+        - version
+        - tree_sha256
+        - frontmatter
+        - message
+        - created_from
+        - created_at
+      type: object
+    StepUp:
+      additionalProperties: false
+      properties:
+        totp_verified_at:
+          format: date-time
+          type: string
+        valid_until:
+          description: Sensitive actions need no other code until then
+          format: date-time
+          type: string
+      required:
+        - totp_verified_at
+        - valid_until
+      type: object
+    TOTPEnrollment:
+      additionalProperties: false
+      properties:
+        otpauth_uri:
+          description: otpauth:// URI with issuer Quiver and the email address as the account
+          type: string
+        qr_code:
+          description: "The URI as a QR code: a data:image/png;base64 URI"
+          type: string
+        secret:
+          description: The base32 secret, for typing it in by hand
+          type: string
+      required:
+        - otpauth_uri
+        - secret
+        - qr_code
+      type: object
+    TokenInputBody:
+      additionalProperties: false
+      properties:
+        token:
+          description: "The token from the link (after #token=)"
+          maxLength: 200
+          type: string
+      required:
+        - token
+      type: object
+    UpdateInstructionInputBody:
+      additionalProperties: false
+      properties:
+        position:
+          description: New position
+          format: int64
+          maximum: 1000000
+          minimum: -1000000
+          type: integer
+        targets:
+          description: New targets; [] means all targets
+          items:
+            type: string
+          type: array
+        title:
+          description: New title
+          type: string
+      type: object
+    UpdateInstructionOutputBody:
+      additionalProperties: false
+      properties:
+        instruction:
+          $ref: "#/components/schemas/InstructionResponse"
+      required:
+        - instruction
+      type: object
+    UpdateProfileInputBody:
+      additionalProperties: false
+      properties:
+        name:
+          description: New display name
+          type: string
+        parent:
+          description: New parent slug; "" removes the parent
+          type: string
+        targets:
+          description: New targets (subset of opencode, claude-code, codex, agents)
+          items:
+            type: string
+          type: array
+      type: object
+    UpdateProfileOutputBody:
+      additionalProperties: false
+      properties:
+        profile:
+          $ref: "#/components/schemas/ProfileResponse"
+      required:
+        - profile
+      type: object
+    UpdateSkillInputBody:
+      additionalProperties: false
+      properties:
+        description:
+          description: Listing description (doesn't change SKILL.md)
+          type: string
+      required:
+        - description
+      type: object
+    UpdateSkillOutputBody:
+      additionalProperties: false
+      properties:
+        skill:
+          $ref: "#/components/schemas/SkillResponse"
+      required:
+        - skill
+      type: object
+    WarningResponse:
+      additionalProperties: false
+      properties:
+        code:
+          description: missing_description, description_too_long, frontmatter_invalid or name_mismatch
+          type: string
+        message:
+          type: string
+      required:
+        - code
+        - message
+      type: object
+  securitySchemes:
+    session:
+      description: The console's session cookie (named __Host-quiver_session over https), set by the sign-in steps.
+      in: cookie
+      name: quiver_session
+      type: apiKey
+info:
+  description: The API of a Quiver server. The web console, the quiver CLI and agents all use it.
+  title: Quiver API
+  version: 0.1.0
+openapi: 3.1.0
+paths:
+  /auth/magic-link:
+    post:
+      description: Emails a single-use sign-in link, valid for 15 minutes, if the address belongs to a user. The answer is the same either way, so it doesn't reveal who has an account.
+      operationId: request-magic-link
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EmailInputBody"
+        required: true
+      responses:
+        "202":
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Email a sign-in link
+      tags:
+        - Sign-in
+  /auth/magic-link/confirm:
+    post:
+      description: "Uses the link up and sets the session cookie for the next step: totp, or totp_setup if the user has no TOTP yet. Opening the link only shows a button, so mail scanners can't use it up. Fails with sign_in_failed for any link that is wrong, expired or used."
+      operationId: confirm-magic-link
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInState"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The session cookie, when it changes
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Use a sign-in, setup or login link
+      tags:
+        - Sign-in
+  /auth/recovery-code:
+    post:
+      description: "For a session at stage totp. Uses the code up and moves to stage totp_setup: set up a new TOTP to finish signing in. Wrong codes count towards the TOTP lock."
+      operationId: use-recovery-code
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInState"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The session cookie, when it changes
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Use a recovery code instead of TOTP
+      tags:
+        - Sign-in
+  /auth/sign-out:
+    post:
+      description: Ends this browser's session, at any stage, and clears the cookie.
+      operationId: sign-out
+      responses:
+        "204":
+          description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Sign out
+      tags:
+        - Sign-in
+  /auth/state:
+    get:
+      operationId: get-sign-in-state
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInState"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The session cookie, when it changes
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Where this browser is in signing in
+      tags:
+        - Sign-in
+  /auth/step-up:
+    post:
+      description: Sensitive actions answer 403 step_up_required unless a TOTP code was accepted for this session within the last 5 minutes. This accepts one.
+      operationId: step-up
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StepUp"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Confirm a sensitive action with a TOTP code
+      tags:
+        - Sign-in
+  /auth/totp:
+    post:
+      description: For a session at stage totp. Each code works once; 5 wrong codes lock TOTP for 15 minutes (totp_locked).
+      operationId: verify-totp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignInState"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                description: The session cookie, when it changes
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Finish signing in with a TOTP code
+      tags:
+        - Sign-in
+  /auth/totp/setup:
+    post:
+      description: For a session at stage totp_setup. Returns a new secret (again on every call) to add to an authenticator app.
+      operationId: begin-totp-setup
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TOTPEnrollment"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Start setting up TOTP
+      tags:
+        - Sign-in
+  /auth/totp/setup/confirm:
+    post:
+      description: Makes the new secret the user's TOTP, replaces the recovery codes with 10 new ones (returned only now) and signs in.
+      operationId: confirm-totp-setup
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetupCompleted"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Confirm TOTP setup with a first code
+      tags:
+        - Sign-in
+  /blobs/missing:
+    post:
+      description: Returns the hashes the caller's owner doesn't have yet, in input order. A hash that only another user has counts as missing.
+      operationId: missing-blobs
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MissingBlobsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MissingBlobsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Find blobs the server is missing
+      tags:
+        - Blobs
+  /blobs/{sha256}:
+    get:
+      description: Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it.
+      operationId: get-blob
+      parameters:
+        - description: SHA-256 of the blob as 64 lowercase hex characters
+          in: path
+          name: sha256
+          required: true
+          schema:
+            description: SHA-256 of the blob as 64 lowercase hex characters
+            type: string
+        - description: The blob's ETag from an earlier fetch; a match answers 304
+          in: header
+          name: If-None-Match
+          schema:
+            description: The blob's ETag from an earlier fetch; a match answers 304
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Fetch a blob
+      tags:
+        - Blobs
+    put:
+      description: Stores raw bytes under the caller's owner after checking they hash to the path's sha256. 413 with code quota_exceeded when the upload would take the owner past their storage quota.
+      operationId: put-blob
+      parameters:
+        - description: SHA-256 of the blob as 64 lowercase hex characters
+          in: path
+          name: sha256
+          required: true
+          schema:
+            description: SHA-256 of the blob as 64 lowercase hex characters
+            type: string
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Upload a blob
+      tags:
+        - Blobs
+  /instructions:
+    get:
+      description: In position order, then slug.
+      operationId: list-instructions
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListInstructionsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List instruction fragments
+      tags:
+        - Library
+    post:
+      description: Creates a fragment with its first version.
+      operationId: create-instruction
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateInstructionInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateInstructionOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Create an instruction fragment
+      tags:
+        - Library
+  /instructions/{slug}:
+    get:
+      description: The fragment, its current version and body.
+      operationId: get-instruction
+      parameters:
+        - description: Fragment ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Fragment ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetInstructionOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get an instruction fragment
+      tags:
+        - Library
+    patch:
+      description: "Changing targets or position bumps the revision of profiles that include the fragment. Send targets: [] to apply it to all targets."
+      operationId: update-instruction
+      parameters:
+        - description: Fragment ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Fragment ID
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateInstructionInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateInstructionOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Change an instruction fragment's title, targets or position
+      tags:
+        - Library
+  /instructions/{slug}/versions:
+    post:
+      description: base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment.
+      operationId: create-instruction-version
+      parameters:
+        - description: Fragment ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Fragment ID
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddInstructionVersionInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddInstructionVersionOutputBody"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Add a new instruction version
+      tags:
+        - Library
+  /me:
+    get:
+      operationId: get-me
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Who is signed in
+      tags:
+        - Account
+  /meta:
+    get:
+      description: The server's version and build. Needs no sign-in.
+      operationId: get-meta
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Meta"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Describe the server
+      tags:
+        - Meta
+  /profiles:
+    get:
+      description: Sorted by slug.
+      operationId: list-profiles
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListProfilesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List profiles
+      tags:
+        - Profiles
+    post:
+      description: Creates a profile at revision 1. A parent must not have a parent itself (one level of inheritance). Without targets, a child takes its parent's targets and a root profile takes all targets.
+      operationId: create-profile
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProfileInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateProfileOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Create a profile
+      tags:
+        - Profiles
+  /profiles/{slug}:
+    delete:
+      description: Deletes a profile and its items. A profile with child profiles can't be deleted (409 has_children).
+      operationId: delete-profile
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Delete a profile
+      tags:
+        - Profiles
+    get:
+      operationId: get-profile
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetProfileOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get a profile
+      tags:
+        - Profiles
+    patch:
+      description: Changes name, targets or parent. Send parent as "" to remove the parent. Any change bumps the revision.
+      operationId: update-profile
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateProfileOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Change a profile
+      tags:
+        - Profiles
+  /profiles/{slug}/instructions/{target}:
+    get:
+      description: "Renders the instructions file for one of the profile's targets: a generated header, then the selected fragment bodies in position order. A target the profile doesn't have is 422."
+      operationId: render-profile-instructions
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+        - description: "Target name: opencode, claude-code, codex or agents"
+          in: path
+          name: target
+          required: true
+          schema:
+            description: "Target name: opencode, claude-code, codex or agents"
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RenderInstructionsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Preview a profile's rendered instructions file
+      tags:
+        - Profiles
+  /profiles/{slug}/items:
+    get:
+      operationId: get-profile-items
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileItemsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get a profile's items and revision
+      tags:
+        - Profiles
+    put:
+      description: "Full replace with optimistic concurrency: base_revision must equal the current revision or the answer is 409 stale_revision. The profile's revision increases, and so does every child profile's."
+      operationId: replace-profile-items
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceProfileItemsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplaceProfileItemsOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Replace a profile's items
+      tags:
+        - Profiles
+  /profiles/{slug}/manifest:
+    get:
+      description: "What a machine on this profile would get: parent inheritance, excludes and pins resolved, current versions filled in."
+      operationId: get-profile-manifest
+      parameters:
+        - description: Profile slug
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Profile slug
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Manifest"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Preview a profile's manifest
+      tags:
+        - Profiles
+  /sessions:
+    get:
+      description: Your signed-in sessions, newest first. Only ever your own.
+      operationId: list-sessions
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionList"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List your sessions
+      tags:
+        - Account
+  /sessions/{id}:
+    delete:
+      description: Ends the session at once. Another user's session is not_found.
+      operationId: revoke-session
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "204":
+          description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                description: Clears the cookie when the current session was revoked
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Revoke one of your sessions
+      tags:
+        - Account
+  /skills:
+    get:
+      description: The owner's skills sorted by slug. Archived skills are left out unless include_archived=true.
+      operationId: list-skills
+      parameters:
+        - description: Include archived skills
+          explode: false
+          in: query
+          name: include_archived
+          schema:
+            description: Include archived skills
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSkillsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List skills
+      tags:
+        - Library
+    post:
+      description: Create a skill with its first version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64). SKILL.md is stored byte-for-byte. Warnings in the response flag a missing or long description; they don't block the push.
+      operationId: create-skill
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSkillBody"
+          multipart/form-data:
+            schema:
+              properties:
+                created_from:
+                  description: Defaults to cli-push for multipart uploads
+                  type: string
+                file:
+                  contentMediaType: application/octet-stream
+                  description: A tar.gz archive of the skill
+                  format: binary
+                  type: string
+                message:
+                  description: A short note about this version
+                  type: string
+                slug:
+                  description: Skill ID
+                  type: string
+              required:
+                - slug
+                - file
+              type: object
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateSkillOutputBody"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Create a skill
+      tags:
+        - Library
+  /skills/{slug}:
+    delete:
+      description: "Soft-deletes the skill: it leaves manifests and the default list, but its versions stay."
+      operationId: archive-skill
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveSkillOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Archive a skill
+      tags:
+        - Library
+    get:
+      operationId: get-skill
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetSkillOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get a skill
+      tags:
+        - Library
+    patch:
+      description: Changes only the listing description; content changes go through a new version.
+      operationId: update-skill
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSkillInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateSkillOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Change a skill's listing description
+      tags:
+        - Library
+  /skills/{slug}/versions:
+    get:
+      description: Newest first.
+      operationId: list-skill-versions
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSkillVersionsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List a skill's versions
+      tags:
+        - Library
+    post:
+      description: Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision.
+      operationId: create-skill-version
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddSkillVersionBody"
+          multipart/form-data:
+            schema:
+              properties:
+                created_from:
+                  description: Defaults to cli-push for multipart uploads
+                  type: string
+                file:
+                  contentMediaType: application/octet-stream
+                  description: A tar.gz archive of the skill
+                  format: binary
+                  type: string
+                message:
+                  description: A short note about this version
+                  type: string
+              required:
+                - file
+              type: object
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddSkillVersionOutputBody"
+          description: Created
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Push a new skill version
+      tags:
+        - Library
+  /skills/{slug}/versions/{version}/restore:
+    post:
+      description: Creates a new version pointing at the old version's tree and makes it current.
+      operationId: restore-skill-version
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+        - description: Version to restore from
+          in: path
+          name: version
+          required: true
+          schema:
+            description: Version to restore from
+            format: int64
+            type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreSkillInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreSkillOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Restore an old skill version
+      tags:
+        - Library
+servers:
+  - url: /api/v1
