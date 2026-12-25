@@ -631,15 +631,15 @@ func (h apiHandlers) registerBlobs(api huma.API) {
 		Description: "Returns the hashes the caller's owner doesn't have yet, in input order. A hash that only another user has counts as missing.",
 		Tags:        []string{"Blobs"},
 	}), h.missingBlobs)
-	huma.Register(api, libraryOp(huma.Operation{
+	huma.Register(api, withAccess(huma.Operation{
 		OperationID: "get-blob",
 		Method:      http.MethodGet,
 		Path:        "/blobs/{sha256}",
 		Summary:     "Fetch a blob",
-		Description: "Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it.",
+		Description: "Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it. A machine token gets only blobs reachable from its manifest; any other is the same 404.",
 		Tags:        []string{"Blobs"},
 		Errors:      []int{http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden},
-	}), h.getBlob)
+	}, AccessUserOrMachine), h.getBlob)
 	documentBlobGet(api, "/blobs/{sha256}")
 
 	huma.Register(api, libraryOp(huma.Operation{

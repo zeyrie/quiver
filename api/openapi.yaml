@@ -61,6 +61,20 @@ components:
       required:
         - version
       type: object
+    ApproveInputBody:
+      additionalProperties: false
+      properties:
+        label:
+          description: "Name for the machine; default: the requested label, or the hostname"
+          maxLength: 64
+          type: string
+        profile:
+          description: Slug of one of your profiles
+          maxLength: 64
+          type: string
+      required:
+        - profile
+      type: object
     ArchiveSkillOutputBody:
       additionalProperties: false
       properties:
@@ -68,6 +82,18 @@ components:
           $ref: "#/components/schemas/SkillResponse"
       required:
         - skill
+      type: object
+    ClaimInputBody:
+      additionalProperties: false
+      properties:
+        user_code:
+          description: The code the CLI shows; case, spaces and dashes don't matter
+          examples:
+            - KXQM-BTRD
+          maxLength: 32
+          type: string
+      required:
+        - user_code
       type: object
     CodeInputBody:
       additionalProperties: false
@@ -199,6 +225,46 @@ components:
         - skill
         - version
       type: object
+    DoctorReport:
+      additionalProperties: false
+      properties:
+        conflicts:
+          description: Local edits backed up and replaced
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          maxItems: 200
+          type:
+            - array
+            - "null"
+        drift:
+          description: Local edits kept
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          maxItems: 200
+          type:
+            - array
+            - "null"
+        errors:
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          maxItems: 200
+          type:
+            - array
+            - "null"
+        skipped:
+          description: Existing files not adopted (needs confirmation)
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          maxItems: 200
+          type:
+            - array
+            - "null"
+      required:
+        - drift
+        - conflicts
+        - skipped
+        - errors
+      type: object
     EmailInputBody:
       additionalProperties: false
       properties:
@@ -209,6 +275,141 @@ components:
           type: string
       required:
         - email
+      type: object
+    EnrollInputBody:
+      additionalProperties: false
+      properties:
+        hostname:
+          maxLength: 253
+          type: string
+        label:
+          description: Suggested name for the machine
+          maxLength: 64
+          type: string
+        platform:
+          examples:
+            - darwin/arm64
+          maxLength: 64
+          type: string
+        profile:
+          description: Suggested profile slug; the approver confirms or changes it
+          maxLength: 64
+          type: string
+        public_key:
+          description: Standard base64 of the machine's raw 32-byte X25519 public key
+          maxLength: 64
+          type: string
+      required:
+        - public_key
+        - platform
+        - hostname
+      type: object
+    EnrollStarted:
+      additionalProperties: false
+      properties:
+        device_code:
+          description: Secret the CLI polls with. Shown once
+          type: string
+        expires_in:
+          description: Seconds until the request expires
+          format: int64
+          type: integer
+        interval:
+          description: Seconds to wait between polls
+          format: int64
+          type: integer
+        user_code:
+          description: Code the person checks or types in the console
+          examples:
+            - KXQM-BTRD
+          type: string
+        verification_uri:
+          description: The console page that approves enrollments
+          type: string
+        verification_uri_complete:
+          description: The same page with the user code filled in
+          type: string
+      required:
+        - device_code
+        - user_code
+        - verification_uri
+        - verification_uri_complete
+        - expires_in
+        - interval
+      type: object
+    Enrollment:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        decided_at:
+          format: date-time
+          type:
+            - string
+            - "null"
+        expires_at:
+          format: date-time
+          type: string
+        fingerprint:
+          description: Fingerprint of the machine's public key
+          examples:
+            - KQ7M-D2XR-9TBF-4WNA
+          type: string
+        hostname:
+          type: string
+        id:
+          format: uuid
+          type: string
+        ip:
+          description: Address the request came from, if known
+          type:
+            - string
+            - "null"
+        machine_id:
+          description: Set once the CLI picked up its token
+          format: uuid
+          type:
+            - string
+            - "null"
+        platform:
+          examples:
+            - darwin-arm64
+          type: string
+        requested_label:
+          type: string
+        requested_profile:
+          description: Profile slug the CLI suggested; may be empty or not exist
+          type: string
+        status:
+          enum:
+            - pending
+            - approved
+            - denied
+            - expired
+            - completed
+          type: string
+      required:
+        - id
+        - status
+        - hostname
+        - platform
+        - requested_label
+        - requested_profile
+        - ip
+        - fingerprint
+        - created_at
+        - expires_at
+        - decided_at
+        - machine_id
+      type: object
+    EnrollmentRequestOutputBody:
+      additionalProperties: false
+      properties:
+        enrollment:
+          $ref: "#/components/schemas/Enrollment"
+      required:
+        - enrollment
       type: object
     GetInstructionOutputBody:
       additionalProperties: false
@@ -325,6 +526,16 @@ components:
       required:
         - message
       type: object
+    ListEnrollmentsOutputBody:
+      additionalProperties: false
+      properties:
+        enrollments:
+          items:
+            $ref: "#/components/schemas/Enrollment"
+          type: array
+      required:
+        - enrollments
+      type: object
     ListInstructionsOutputBody:
       additionalProperties: false
       properties:
@@ -336,6 +547,16 @@ components:
             - "null"
       required:
         - instructions
+      type: object
+    ListMachinesOutputBody:
+      additionalProperties: false
+      properties:
+        machines:
+          items:
+            $ref: "#/components/schemas/MachineInfo"
+          type: array
+      required:
+        - machines
       type: object
     ListProfilesOutputBody:
       additionalProperties: false
@@ -372,6 +593,133 @@ components:
             - "null"
       required:
         - skills
+      type: object
+    MachineInfo:
+      additionalProperties: false
+      properties:
+        approved_at:
+          format: date-time
+          type: string
+        cli_version:
+          description: From the latest report
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        doctor:
+          $ref: "#/components/schemas/DoctorReport"
+          description: Drift summary of the latest report
+        enrolled_ip:
+          type:
+            - string
+            - "null"
+        fingerprint:
+          type: string
+        hostname:
+          type: string
+        id:
+          format: uuid
+          type: string
+        label:
+          type: string
+        last_applied_revision:
+          format: int64
+          type:
+            - integer
+            - "null"
+        last_report_at:
+          format: date-time
+          type:
+            - string
+            - "null"
+        last_seen_at:
+          description: Accurate to a few minutes
+          format: date-time
+          type: string
+        local_skills:
+          description: Unmanaged skills found on the machine (latest report)
+          items:
+            type: string
+          type: array
+        platform:
+          type: string
+        profile:
+          description: Slug of the machine's profile; null only for a revoked machine whose profile was deleted
+          type:
+            - string
+            - "null"
+        revoke_note:
+          type: string
+        revoke_reason:
+          enum:
+            - user
+            - inactive
+          type:
+            - string
+            - "null"
+        revoked_at:
+          format: date-time
+          type:
+            - string
+            - "null"
+        status:
+          enum:
+            - active
+            - revoked
+          type: string
+        vault_generation:
+          format: int32
+          type:
+            - integer
+            - "null"
+        vault_requested_at:
+          format: date-time
+          type:
+            - string
+            - "null"
+      required:
+        - id
+        - label
+        - hostname
+        - platform
+        - profile
+        - status
+        - fingerprint
+        - cli_version
+        - enrolled_ip
+        - approved_at
+        - revoked_at
+        - revoke_reason
+        - revoke_note
+        - last_seen_at
+        - last_report_at
+        - last_applied_revision
+        - doctor
+        - local_skills
+        - vault_requested_at
+        - vault_generation
+        - created_at
+      type: object
+    MachineOutputBody:
+      additionalProperties: false
+      properties:
+        machine:
+          $ref: "#/components/schemas/MachineInfo"
+      required:
+        - machine
+      type: object
+    MachineToken:
+      additionalProperties: false
+      properties:
+        machine_id:
+          format: uuid
+          type: string
+        token:
+          description: The machine token (qv_dev_…). Store it in the keychain; it is never shown again
+          type: string
+      required:
+        - machine_id
+        - token
       type: object
     Manifest:
       additionalProperties: false
@@ -502,6 +850,15 @@ components:
         version:
           format: int64
           type: integer
+      type: object
+    PollInputBody:
+      additionalProperties: false
+      properties:
+        device_code:
+          maxLength: 100
+          type: string
+      required:
+        - device_code
       type: object
     Problem:
       additionalProperties: false
@@ -724,6 +1081,54 @@ components:
         - revision
         - items
       type: object
+    ReportInputBody:
+      additionalProperties: false
+      properties:
+        applied_revision:
+          format: int64
+          minimum: 0
+          type: integer
+        cli_version:
+          maxLength: 64
+          type: string
+        doctor:
+          $ref: "#/components/schemas/DoctorReport"
+        local_skills:
+          description: Unmanaged skills found on the machine
+          items:
+            type: string
+          maxItems: 500
+          type:
+            - array
+            - "null"
+      required:
+        - applied_revision
+        - cli_version
+      type: object
+    ReportItem:
+      additionalProperties: false
+      properties:
+        key_path:
+          maxLength: 512
+          type: string
+        kind:
+          maxLength: 64
+          type: string
+        message:
+          maxLength: 1024
+          type: string
+        path:
+          description: Shortened to ~/…
+          maxLength: 1024
+          type: string
+        target:
+          maxLength: 64
+          type: string
+      required:
+        - target
+        - kind
+        - path
+      type: object
     RestoreSkillInputBody:
       additionalProperties: false
       properties:
@@ -738,6 +1143,14 @@ components:
           $ref: "#/components/schemas/SkillVersionResponse"
       required:
         - version
+      type: object
+    RevokeInputBody:
+      additionalProperties: false
+      properties:
+        reason:
+          description: Why, for the audit log (e.g. lost, sold)
+          maxLength: 200
+          type: string
       type: object
     SessionInfo:
       additionalProperties: false
@@ -993,6 +1406,18 @@ components:
       required:
         - instruction
       type: object
+    UpdateMachineInputBody:
+      additionalProperties: false
+      properties:
+        label:
+          description: New name
+          maxLength: 64
+          type: string
+        profile:
+          description: Slug of another of your profiles
+          maxLength: 64
+          type: string
+      type: object
     UpdateProfileInputBody:
       additionalProperties: false
       properties:
@@ -1046,6 +1471,10 @@ components:
         - message
       type: object
   securitySchemes:
+    machine:
+      description: A machine token (qv_dev_…), issued once when the machine's enrollment is approved.
+      scheme: bearer
+      type: http
     session:
       description: The console's session cookie (named __Host-quiver_session over https), set by the sign-in steps.
       in: cookie
@@ -1324,7 +1753,7 @@ paths:
         - Blobs
   /blobs/{sha256}:
     get:
-      description: Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it.
+      description: Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it. A machine token gets only blobs reachable from its manifest; any other is the same 404.
       operationId: get-blob
       parameters:
         - description: SHA-256 of the blob as 64 lowercase hex characters
@@ -1381,6 +1810,7 @@ paths:
           description: Internal Server Error
       security:
         - session: []
+        - machine: []
       summary: Fetch a blob
       tags:
         - Blobs
@@ -1447,6 +1877,318 @@ paths:
       summary: Upload a blob
       tags:
         - Blobs
+  /enroll:
+    post:
+      description: Device authorization (RFC 8628 style). Returns a device code for polling and a user code the person approves in the console within 10 minutes. Rate-limited per client network.
+      operationId: enroll
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnrollInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollStarted"
+          description: OK
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      summary: Start enrolling a machine (CLI)
+      tags:
+        - Enrollment
+  /enroll/poll:
+    post:
+      description: "428 authorization_pending: keep polling. 429 slow_down: poll 5 s less often. 410 expired_token. 403 access_denied. 400 invalid_grant: unknown or already used device code. The first poll after approval returns the machine token, only once."
+      operationId: enroll-poll
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PollInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineToken"
+          description: OK
+        "400":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Bad Request
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "410":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Gone
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "428":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Precondition Required
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      summary: Poll an enrollment (CLI)
+      tags:
+        - Enrollment
+  /enrollments:
+    get:
+      operationId: list-enrollments
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListEnrollmentsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List your enrollment requests that wait for a decision
+      tags:
+        - Enrollment
+  /enrollments/claim:
+    post:
+      description: Binds the pending request with this user code to the caller, who alone may then see, approve or deny it. A wrong, expired or someone else's code is 404. Rate-limited per user and per client network.
+      operationId: claim-enrollment
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClaimInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentRequestOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "429":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Too Many Requests
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Find an enrollment request by its user code
+      tags:
+        - Enrollment
+  /enrollments/{id}:
+    get:
+      operationId: get-enrollment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentRequestOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Get one of your enrollment requests
+      tags:
+        - Enrollment
+  /enrollments/{id}/approve:
+    post:
+      description: Needs TOTP step-up (403 step_up_required). The machine is created on the chosen profile, one of yours, when the CLI next polls.
+      operationId: approve-enrollment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentRequestOutputBody"
+          description: OK
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Approve an enrollment request
+      tags:
+        - Enrollment
+  /enrollments/{id}/deny:
+    post:
+      operationId: deny-enrollment
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollmentRequestOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Deny an enrollment request
+      tags:
+        - Enrollment
   /instructions:
     get:
       description: In position order, then slug.
@@ -1621,6 +2363,262 @@ paths:
       summary: Add a new instruction version
       tags:
         - Library
+  /machines:
+    get:
+      description: Active machines first, then revoked ones; newest first.
+      operationId: list-machines
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListMachinesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List your machines
+      tags:
+        - Machines
+  /machines/me:
+    get:
+      operationId: get-machine-self
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - machine: []
+      summary: The calling machine (machine token)
+      tags:
+        - Machines
+  /machines/me/manifest:
+    get:
+      description: The resolved manifest of the machine's profile. The ETag is the profile revision; If-None-Match with it answers 304.
+      operationId: get-machine-manifest
+      parameters:
+        - description: The ETag of the manifest the machine has; a match answers 304
+          in: header
+          name: If-None-Match
+          schema:
+            description: The ETag of the manifest the machine has; a match answers 304
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Manifest"
+          description: OK
+          headers:
+            ETag:
+              schema:
+                description: The profile revision, quoted
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - machine: []
+      summary: The calling machine's manifest (machine token)
+      tags:
+        - Machines
+  /machines/me/report:
+    post:
+      description: Stores the applied revision, CLI version and drift summary on the machine. At most 200 items per list and 500 local skills.
+      operationId: report-machine-sync
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReportInputBody"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        "413":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Request Entity Too Large
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - machine: []
+      summary: Report a sync (machine token)
+      tags:
+        - Machines
+  /machines/{id}:
+    get:
+      operationId: get-machine
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Get one of your machines
+      tags:
+        - Machines
+    patch:
+      operationId: update-machine
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateMachineInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineOutputBody"
+          description: OK
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Rename a machine or move it to another profile
+      tags:
+        - Machines
+  /machines/{id}/revoke:
+    post:
+      description: Needs TOTP step-up (403 step_up_required). The machine's token stops working at once. Revoking a revoked machine changes nothing.
+      operationId: revoke-machine
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevokeInputBody"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MachineOutputBody"
+          description: OK
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+      summary: Revoke a machine
+      tags:
+        - Machines
   /me:
     get:
       operationId: get-me

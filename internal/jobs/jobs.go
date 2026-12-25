@@ -1,8 +1,8 @@
 // Package jobs works Quiver's background jobs with River.
 //
 // Jobs are added inside a store transaction (store.Tx.EnqueueJob), so they exist only if the change that needs
-// them commits. Client works them. No job kinds exist yet: they arrive with source sync, update checks, token
-// refresh, blob GC and backups (docs/02-architecture.md).
+// them commits, or scheduled periodically. Client works them. The first kind is the daily machine maintenance
+// (machines.go); source sync, update checks, blob GC and backups follow (docs/02-architecture.md).
 package jobs
 
 import (
@@ -31,8 +31,9 @@ const (
 
 // Workers is the set of job kinds the client works. Add registers one.
 type Workers struct {
-	river *river.Workers
-	count int
+	river    *river.Workers
+	count    int
+	periodic []*river.PeriodicJob
 }
 
 // NewWorkers returns an empty set.
@@ -77,6 +78,7 @@ func NewClient(opts Options) (*Client, error) {
 		Logger:                      opts.Logger,
 		Queues:                      map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: defaultMaxWorkers}},
 		Workers:                     opts.Workers.river,
+		PeriodicJobs:                opts.Workers.periodic,
 		JobTimeout:                  jobTimeout,
 		RescueStuckJobsAfter:        rescueAfter,
 		SoftStopTimeout:             opts.StopTimeout,

@@ -14,6 +14,7 @@ import (
 	"github.com/zeyrie/quiver/internal/auth"
 	"github.com/zeyrie/quiver/internal/authkeys"
 	"github.com/zeyrie/quiver/internal/config"
+	"github.com/zeyrie/quiver/internal/domain/machines"
 	"github.com/zeyrie/quiver/internal/events"
 	"github.com/zeyrie/quiver/internal/keyring"
 	"github.com/zeyrie/quiver/internal/store"
@@ -69,4 +70,10 @@ func NewAuth(ctx context.Context, cfg *config.Config, logger *slog.Logger, st *s
 		Store: st, Clock: c, IDs: ids.V7{}, Random: rand.Reader, Events: events.NewRecorder(c),
 		Keys: keys, PublicURL: cfg.PublicURL, Mailer: mailer, Logger: logger,
 	})
+}
+
+// NewMachines returns the enrollment and machine service.
+func NewMachines(st *store.Store) (*machines.Service, error) {
+	c := clock.System{}
+	return machines.New(machines.Options{Store: st, Events: events.NewRecorder(c), IDs: ids.V7{}, Clock: c, Random: rand.Reader})
 }

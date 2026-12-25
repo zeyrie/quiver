@@ -104,10 +104,10 @@ func (s *Service) PutBlob(ctx context.Context, a actor.Actor, h content.Hash, da
 }
 
 // GetBlob returns a blob's bytes for the actor's owner. A hash that doesn't exist, or exists only for another
-// user, is apperr.NotFound: there is no way to tell the two apart. Machines may fetch blobs too (see
-// requireBlobReader).
+// user, is apperr.NotFound: there is no way to tell the two apart. Machines may fetch only blobs reachable from
+// their manifest (see authorizeBlob); anything else is the same apperr.NotFound.
 func (s *Service) GetBlob(ctx context.Context, a actor.Actor, h content.Hash) ([]byte, error) {
-	if err := requireBlobReader(a); err != nil {
+	if err := s.authorizeBlob(ctx, a, h); err != nil {
 		return nil, err
 	}
 	blob, err := s.store.Q.GetBlob(ctx, db.GetBlobParams{OwnerID: a.OwnerID, Sha256: h.Bytes()})
@@ -123,7 +123,7 @@ func (s *Service) GetBlob(ctx context.Context, a actor.Actor, h content.Hash) ([
 // HasBlob returns nil when the actor's owner has the blob, and apperr.NotFound otherwise (also when only another
 // user has it). It reads no data, for conditional requests.
 func (s *Service) HasBlob(ctx context.Context, a actor.Actor, h content.Hash) error {
-	if err := requireBlobReader(a); err != nil {
+	if err := s.authorizeBlob(ctx, a, h); err != nil {
 		return err
 	}
 	if _, err := s.store.Q.GetBlobMeta(ctx, db.GetBlobMetaParams{OwnerID: a.OwnerID, Sha256: h.Bytes()}); err != nil {

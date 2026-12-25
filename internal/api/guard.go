@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -14,6 +15,7 @@ import (
 	"github.com/zeyrie/quiver/internal/actor"
 	"github.com/zeyrie/quiver/internal/apperr"
 	"github.com/zeyrie/quiver/internal/auth"
+	"github.com/zeyrie/quiver/internal/domain/machines"
 )
 
 // CodeCrossOrigin is the error code of a request that another website made a browser send.
@@ -31,20 +33,32 @@ const (
 	AccessPublic Access = "public"
 	// AccessSignInStep needs the session cookie of a sign-in in progress; the auth service checks the stage.
 	AccessSignInStep Access = "sign_in_step"
-	// AccessUser needs an active session (fully signed in).
+	// AccessUser needs an active session (fully signed in). A machine token is refused with 403.
 	AccessUser Access = "user"
+	// AccessMachine needs a machine token (Authorization: Bearer qv_dev_…). A session is refused.
+	AccessMachine Access = "machine"
+	// AccessUserOrMachine takes either; the domain decides what each may see (blob fetches).
+	AccessUserOrMachine Access = "user_or_machine"
 )
 
-// securityScheme is the session cookie in the OpenAPI document.
-const securityScheme = "session"
+// Security schemes in the OpenAPI document: the session cookie and the machine token.
+const (
+	securityScheme        = "session"
+	machineSecurityScheme = "machine"
+)
 
 func withAccess(op huma.Operation, a Access) huma.Operation {
 	if op.Metadata == nil {
 		op.Metadata = map[string]any{}
 	}
 	op.Metadata[accessKey] = a
-	if a == AccessUser {
+	switch a {
+	case AccessUser:
 		op.Security = []map[string][]string{{securityScheme: {}}}
+	case AccessMachine:
+		op.Security = []map[string][]string{{machineSecurityScheme: {}}}
+	case AccessUserOrMachine:
+		op.Security = []map[string][]string{{securityScheme: {}}, {machineSecurityScheme: {}}}
 	}
 	return op
 }
@@ -71,11 +85,12 @@ func requestFrom(ctx context.Context) request {
 
 // guard authenticates every API request and refuses cross-origin changes, before the input is read.
 type guard struct {
-	auth    *auth.Service
-	cookie  sessionCookie
-	origins *http.CrossOriginProtection
-	ips     clientip.Resolver
-	logger  *slog.Logger
+	auth     *auth.Service
+	machines *machines.Service
+	cookie   sessionCookie
+	origins  *http.CrossOriginProtection
+	ips      clientip.Resolver
+	logger   *slog.Logger
 }
 
 func (g guard) middleware(ctx huma.Context, next func(huma.Context)) {
@@ -93,8 +108,28 @@ func (g guard) middleware(ctx huma.Context, next func(huma.Context)) {
 	req := request{client: auth.Client{UserAgent: r.UserAgent(), IP: g.ips.ClientIP(r)}, token: token}
 	hctx := huma.WithValue(ctx, requestKey{}, req)
 
-	if accessOf(ctx.Operation()) != AccessUser {
+	access := accessOf(ctx.Operation())
+	if access == AccessPublic || access == AccessSignInStep {
 		next(hctx)
+		return
+	}
+	// A bearer token is used instead of any cookie. Browsers can't attach one to a cross-site request without CORS,
+	// which the API doesn't allow, so it needs no CSRF check beyond the one above.
+	if bearer, ok := bearerToken(r); ok {
+		who, err := g.authenticateBearer(r.Context(), bearer)
+		if err != nil {
+			g.refuse(ctx, err)
+			return
+		}
+		if access == AccessUser {
+			g.refuse(ctx, apperr.Forbidden("", "machine tokens can only use the machine endpoints"))
+			return
+		}
+		next(huma.WithValue(hctx, actorKey{}, who))
+		return
+	}
+	if access == AccessMachine {
+		g.refuse(ctx, apperr.Unauthorized("this endpoint needs a machine token (Authorization: Bearer qv_dev_…)"))
 		return
 	}
 	if g.auth == nil {
@@ -119,6 +154,29 @@ func (g guard) middleware(ctx huma.Context, next func(huma.Context)) {
 	}
 	hctx = huma.WithValue(hctx, currentKey{}, cur)
 	next(huma.WithValue(hctx, actorKey{}, auth.ActorFor(cur.Session)))
+}
+
+// bearerToken returns the credential of an Authorization header, and whether there is a header at all. A header
+// that isn't "Bearer <token>" yields an empty token, which no credential matches.
+func bearerToken(r *http.Request) (string, bool) {
+	h := r.Header.Get("Authorization")
+	if h == "" {
+		return "", false
+	}
+	scheme, token, ok := strings.Cut(h, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", true
+	}
+	return strings.TrimSpace(token), true
+}
+
+// authenticateBearer turns a bearer token into its actor. Only machine tokens exist so far; personal access
+// tokens (qv_pat_) arrive later.
+func (g guard) authenticateBearer(ctx context.Context, token string) (actor.Actor, error) {
+	if g.machines == nil || !strings.HasPrefix(token, machines.TokenPrefix) {
+		return actor.Actor{}, apperr.Unauthorized("this kind of token isn't accepted here")
+	}
+	return g.machines.AuthenticateMachine(ctx, token)
 }
 
 // refuse answers before the handler runs.

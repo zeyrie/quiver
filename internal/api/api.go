@@ -17,6 +17,7 @@ import (
 
 	"github.com/zeyrie/quiver/internal/auth"
 	"github.com/zeyrie/quiver/internal/domain/library"
+	"github.com/zeyrie/quiver/internal/domain/machines"
 )
 
 // Version is the API version reported in the OpenAPI document.
@@ -46,6 +47,9 @@ type Deps struct {
 	SignInFloor time.Duration
 	// Library is the library domain service (skills, blobs, instructions, profiles).
 	Library *library.Service
+	// Machines is enrollment and machine management. Nil only when generating the OpenAPI document; machine
+	// tokens are then refused.
+	Machines *machines.Service
 }
 
 // BuildInfo describes the running binary.
@@ -67,6 +71,10 @@ func New(r chi.Router, deps Deps) huma.API {
 		securityScheme: {
 			Type: "apiKey", In: "cookie", Name: SessionCookieName,
 			Description: "The console's session cookie (named __Host-" + SessionCookieName + " over https), set by the sign-in steps.",
+		},
+		machineSecurityScheme: {
+			Type: "http", Scheme: "bearer",
+			Description: "A machine token (qv_dev_…), issued once when the machine's enrollment is approved.",
 		},
 	}
 	// Skill pushes can be multipart/form-data (a tar.gz upload) as well as JSON. Huma treats any registered
@@ -93,7 +101,7 @@ func New(r chi.Router, deps Deps) huma.API {
 	api := humachi.New(r, cfg)
 	api.UseMiddleware(withLogger(deps.Logger))
 	api.UseMiddleware(guard{
-		auth: deps.Auth, cookie: cookie, origins: newOrigins(publicOrigin), ips: deps.ClientIPs, logger: deps.Logger,
+		auth: deps.Auth, machines: deps.Machines, cookie: cookie, origins: newOrigins(publicOrigin), ips: deps.ClientIPs, logger: deps.Logger,
 	}.middleware)
 	metaHandlers{build: deps.Build}.register(api)
 	authHandlers{auth: deps.Auth, limits: deps.Limits, cookie: cookie, minTime: deps.SignInFloor, logger: deps.Logger}.register(api)
@@ -103,6 +111,14 @@ func New(r chi.Router, deps Deps) huma.API {
 	h.registerSkills(api)
 	h.registerInstructions(api)
 	h.registerProfiles(api)
+	publicURL := deps.PublicURL
+	if publicURL == nil {
+		publicURL = &url.URL{Scheme: "https", Host: "quiver.example"}
+	}
+	machineHandlers{
+		svc: deps.Machines, library: deps.Library, auth: deps.Auth, limits: deps.Limits, publicURL: publicURL,
+		logger: deps.Logger,
+	}.register(api)
 	return api
 }
 
