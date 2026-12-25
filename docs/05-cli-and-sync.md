@@ -312,21 +312,28 @@ there: machine state, backups, credentials and secrets never do.
   trials. It must be absolute and, like every quiver directory, can't be the home directory or contain it.
   That check compares real directories, not path text: a symlink to the home, a different letter case on a
   case-insensitive file system, or `/var` vs `/private/var` is still the home.
-- **`QUIVER_HOME` carries a marker file, `.quiver-home`** (600; one line with a format version and an
-  explanation). Before anything else is created in it, quiver writes the marker when it creates `QUIVER_HOME`
-  or finds it empty (with `O_EXCL`, so concurrent runs agree: one writes it, the others find it). From then on
-  quiver uses (and makes 700) only a `QUIVER_HOME` that is empty or holds the marker as a regular file. Any
-  other directory, even one with files named like quiver's (`config.toml`, `secrets/`, `state.json`), and a
-  marker that's a symlink, is refused with an error asking for a new or empty directory, and nothing in it is
-  created, changed or removed. The XDG directories always end in `/quiver` and need no marker.
+- **`QUIVER_HOME` carries a marker file, `.quiver-home`** (600): one complete line, `quiver-home N: …` with
+  a format version `N > 0`, ending in a newline. Before anything else is created in it, quiver writes the
+  marker when it creates `QUIVER_HOME` or finds it empty. The write is atomic: the full content goes to
+  `.quiver-home.tmp-<random>` (600, fsynced), which is hard-linked to `.quiver-home`; the link fails if a marker
+  exists, so concurrent runs agree (one links it, the others find it complete), and the temp file is always
+  removed. `.quiver-home.tmp-*` entries don't make a directory non-empty, and stale ones (regular files) are
+  removed once a claim succeeds.
+- From then on quiver uses (and makes 700) only a `QUIVER_HOME` that is empty or holds a complete marker as a
+  regular file. Everything else is refused with an error asking for a new or empty directory, and nothing in
+  it is created, changed or removed: a directory with files named like quiver's (`config.toml`, `secrets/`,
+  `state.json`), a marker that's a symlink, and an empty, partial or foreign marker ("the .quiver-home marker
+  is incomplete or not quiver's; if quiver made this directory, delete the marker or the directory"). There's
+  no recovery of partial markers: quiver never leaves one. The XDG directories always end in `/quiver` and
+  need no marker.
 - A file (or a dangling symlink) where one of quiver's directories should be is an error, never replaced. A
   symlink to a directory is fine (e.g. `~/.config/quiver` linked into a dotfiles repository).
 - `quiver status` prints the four directories and whether `QUIVER_HOME` is in effect (`--json`: `locations`
   and `quiver_home`).
-- When OpenCode's config directory ([06](06-agent-targets.md#summary)) resolves outside `$HOME`, `status` adds
-  a note and `sync` prints a one-line warning on stderr (not in `--json`; `status --json` has
-  `opencode_config_dir` and `opencode_config_outside_home`). A fake `HOME` with the real `XDG_CONFIG_HOME`
-  looks like this, and would make quiver write the real OpenCode config.
+- When OpenCode's config directory ([06](06-agent-targets.md#summary)) resolves outside `$HOME`, `status` adds a
+  note and `sync` prints a one-line warning on stderr (not in `--json`; `status --json` has
+  `opencode_config_dir` and `opencode_config_outside_home`); `unenroll` warns the same way as `sync`. A fake
+  `HOME` with the real `XDG_CONFIG_HOME` looks like this, and would make quiver write the real OpenCode config.
 - Permissions: quiver creates the config and state directories 700, and `secrets/`, `backups/`, `keyring/` and
   `logs/` 700 (the state directory, `secrets/`, `backups/` and `logs/` are tightened when they exist with looser
   permissions); private files are 600. With `QUIVER_HOME`, that one directory is 700. XDG base directories

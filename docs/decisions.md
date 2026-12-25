@@ -285,14 +285,17 @@ Support`, so not Go's `os.UserConfigDir`) ([05](05-cli-and-sync.md#files-on-the-
   anything safe to delete.
 - XDG values that are empty or relative are ignored (XDG spec), with a warning on stderr. **`QUIVER_HOME`
   overrides all four**: one directory with the same relative layout, for tests and trials. Quiver writes a
-  `.quiver-home` marker (600, `O_EXCL`) into a `QUIVER_HOME` it creates or finds empty, before anything else,
-  and from then on uses only an empty `QUIVER_HOME` or one holding that marker as a regular file. Names that
-  look like quiver's (`config.toml`, `secrets/`, `state.json`) prove nothing, so they're never accepted (review
-  finding: quiver would have deleted or overwritten the user's files). The XDG directories end in `/quiver`
+  `.quiver-home` marker (600) into a `QUIVER_HOME` it creates or finds empty, before anything else, and from
+  then on uses only an empty `QUIVER_HOME` or one holding a complete marker (`quiver-home N: …\n`, `N > 0`) as
+  a regular file. The marker is written atomically (temp file, fsync, hard link, which fails if one exists),
+  so it's never seen partial and concurrent runs agree; an empty or partial marker is refused, never recovered.
+  Names that look like quiver's (`config.toml`, `secrets/`, `state.json`) prove nothing, so they're never
+  accepted (review findings: quiver would have deleted or overwritten the user's files, also behind an empty
+  or one-byte marker). The XDG directories end in `/quiver`
   and need no marker.
 - None of the directories may be the home or contain it, compared as real directories (symlinks, letter case,
   `/var` vs `/private/var`).
-- When OpenCode's config resolves outside `$HOME`, `status` notes it and `sync` warns on stderr: a fake `HOME`
+- When OpenCode's config resolves outside `$HOME`, `status` notes it and `sync` and `unenroll` warn on stderr: a fake `HOME`
   with the real `XDG_CONFIG_HOME` would otherwise write the real OpenCode config.
 - Agent tools that follow XDG keep following it: the OpenCode adapter uses `$XDG_CONFIG_HOME/opencode` when
   `XDG_CONFIG_HOME` is absolute ([06](06-agent-targets.md)), read from the same environment as quiver's layout.
