@@ -37,6 +37,12 @@ is the contract for each adapter. Facts were checked against each tool's docs an
 
 The `~/.agents` target is implied whenever OpenCode or Codex runs, because both read skills from there.
 
+**OpenCode's config directory follows XDG, as OpenCode does:** `$XDG_CONFIG_HOME/opencode` when
+`XDG_CONFIG_HOME` is set to an absolute path, otherwise `~/.config/opencode`. Every `~/.config/opencode` in this
+document means that directory: the adapter's paths, its installed check and its write root all use it. The CLI
+reads `XDG_CONFIG_HOME` once, with the rest of its layout (`internal/client/paths`); the adapter never reads the
+environment itself. `QUIVER_HOME` doesn't change it: it moves only quiver's own files.
+
 ## Which targets run
 
 A machine writes only to targets that are in the profile's `targets` **and** installed on the machine. A tool
@@ -44,7 +50,7 @@ is detected as installed when (checked in this order, any one is enough):
 
 | Target | Installed when |
 |---|---|
-| `opencode` | `~/.config/opencode/` is a directory, `opencode.json` or `opencode.jsonc` exists, or `opencode` is on `PATH` |
+| `opencode` | `~/.config/opencode/` (or `$XDG_CONFIG_HOME/opencode/`) is a directory, `opencode.json` or `opencode.jsonc` exists, or `opencode` is on `PATH` |
 | `claude-code` | `~/.claude/` is a directory, `~/.claude.json` exists, or `claude` is on `PATH` |
 | `codex` | `~/.codex/` is a directory, or `codex` is on `PATH` |
 | `agents` | `~/.agents/` is a directory, or OpenCode or Codex is installed |

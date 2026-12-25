@@ -276,14 +276,20 @@ between machines.
 Support`, so not Go's `os.UserConfigDir`) ([05](05-cli-and-sync.md#files-on-the-machine)):
 - **config** `$XDG_CONFIG_HOME/quiver` (default `~/.config/quiver`): `config.toml` only.
 - **data** `$XDG_DATA_HOME/quiver` (default `~/.local/share/quiver`): `skills/<id>/` (the store agent tools
-  symlink to), `rendered/`, `secrets/` (700).
+  symlink to), `rendered/`, `secrets/` (700), `work/` (`skill edit` working copies: they can hold unpublished
+  edits, so they aren't cache; owner decision after review).
 - **state** `$XDG_STATE_HOME/quiver` (default `~/.local/state/quiver`, 700): `state.json`, `manifest.json`,
   `sync.lock`, `backups/<timestamp>/`, `keyring/` (the keychain's file fallback: machine-specific, so never in
   config or data), `logs/`.
-- **cache** `$XDG_CACHE_HOME/quiver` (default `~/.cache/quiver`): the blob store, `work/`, source working copies;
+- **cache** `$XDG_CACHE_HOME/quiver` (default `~/.cache/quiver`): the blob store and source working copies;
   anything safe to delete.
-- XDG values that are empty or relative are ignored (XDG spec). **`QUIVER_HOME` overrides all four**: one
-  directory with the same relative layout, for tests and trials.
+- XDG values that are empty or relative are ignored (XDG spec), with a warning on stderr. **`QUIVER_HOME`
+  overrides all four**: one directory with the same relative layout, for tests and trials. Quiver uses an
+  existing `QUIVER_HOME` only when it's empty, holds only quiver's entries or holds its `state.json`.
+- None of the directories may be the home or contain it, compared as real directories (symlinks, letter case,
+  `/var` vs `/private/var`).
+- Agent tools that follow XDG keep following it: the OpenCode adapter uses `$XDG_CONFIG_HOME/opencode` when
+  `XDG_CONFIG_HOME` is absolute ([06](06-agent-targets.md)), read from the same environment as quiver's layout.
 - `internal/client/paths` is the only place these paths are built; `quiver status` prints them.
 - No migration from `~/.quiver`: no release ever used it.
 - The test sandbox (`clienttest`) sets or unsets `QUIVER_HOME` and every `XDG_*_HOME`, and its guard refuses

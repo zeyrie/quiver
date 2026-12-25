@@ -57,9 +57,10 @@ server only stores (ADR-015).
 - Local services use Apple containers (`container` CLI), not Docker. Postgres for dev and tests runs in a
   container. Integration tests connect through `QUIVER_TEST_DATABASE_URL` (a fresh database per test).
 - JS tooling via the pinned pnpm (`packageManager` in `web/package.json`, run with `npx`).
-- **Never run the CLI against this Mac's real agent config while developing.** Use a fake `HOME` (the adapters
-  resolve every path from `HOME`) and a temp `QUIVER_HOME`, so tests and manual runs write into a temp
-  directory. A fake `HOME` alone isn't enough: quiver's own files follow `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
-  `XDG_STATE_HOME` and `XDG_CACHE_HOME` when they're set (ADR-016), and `QUIVER_HOME` overrides all four.
-  Tests use `clienttest`, which sets or unsets all of them and fails a test that touches the real home or
-  the real quiver directories.
+- **Never run the CLI against this Mac's real agent config while developing.** Use a fake `HOME`, a temp
+  `QUIVER_HOME`, and unset (or point into the temp dir) `XDG_CONFIG_HOME`, so tests and manual runs write into
+  a temp directory. A fake `HOME` alone isn't enough: quiver's own files follow `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` when they're set (ADR-016), `QUIVER_HOME` overrides
+  those four for quiver's files, and the OpenCode adapter writes to `$XDG_CONFIG_HOME/opencode` whatever
+  `QUIVER_HOME` says. Tests use `clienttest`, which sets or unsets all of them and fails a test that touches
+  the real home, the real quiver directories or the real `$XDG_CONFIG_HOME/opencode`.

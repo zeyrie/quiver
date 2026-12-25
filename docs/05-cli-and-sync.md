@@ -250,7 +250,7 @@ Skills that another tool or app installs are never copied into the store. Quiver
 and `doctor` checks that the target exists.
 
 **Editing a skill locally.** The store copy is read-only, so agents and editors fail loudly instead of drifting
-quietly. To edit, run `quiver skill edit <id>`: it opens a working copy in `~/.cache/quiver/work/<id>/`, and
+quietly. To edit, run `quiver skill edit <id>`: it opens a working copy in `~/.local/share/quiver/work/<id>/`, and
 `quiver skill push` publishes it as a new version (then every machine gets it). Optionally, a profile setting
 `editable: true` makes the store copies writable and treats edits as local drift (see the table above), for
 people who let agents improve skills in place.
@@ -300,15 +300,23 @@ there: machine state, backups, credentials and secrets never do.
 | Kind | Default | Override | Contents |
 |---|---|---|---|
 | config | `~/.config/quiver` | `XDG_CONFIG_HOME` | `config.toml` |
-| data | `~/.local/share/quiver` | `XDG_DATA_HOME` | `skills/<id>/` (the store agent tools link to), `rendered/`, `secrets/` |
+| data | `~/.local/share/quiver` | `XDG_DATA_HOME` | `skills/<id>/` (the store agent tools link to), `rendered/`, `secrets/`, `work/` |
 | state | `~/.local/state/quiver` | `XDG_STATE_HOME` | `state.json`, `manifest.json`, `sync.lock`, `backups/<timestamp>/`, `keyring/`, `logs/` |
-| cache | `~/.cache/quiver` | `XDG_CACHE_HOME` | `store/` (blob cache), `work/`, `sources/`: anything safe to delete |
+| cache | `~/.cache/quiver` | `XDG_CACHE_HOME` | `store/` (blob cache), `sources/`: anything safe to delete |
 
 - An XDG variable set to an absolute path moves that kind to `$XDG_…_HOME/quiver`. Empty or relative values
-  are ignored, as the XDG spec says.
+  (including a `~` the shell didn't expand) are ignored, as the XDG spec says; the CLI prints a one-line
+  warning on stderr for each ignored value, once per run (never in `--json` output).
 - **`QUIVER_HOME` overrides all four:** everything then lives in that one directory, with the same names
   (`$QUIVER_HOME/config.toml`, `$QUIVER_HOME/skills/`, `$QUIVER_HOME/state.json`, …). It's for tests and
   trials. It must be absolute and, like every quiver directory, can't be the home directory or contain it.
+  That check compares real directories, not path text: a symlink to the home, a different letter case on a
+  case-insensitive file system, or `/var` vs `/private/var` is still the home.
+- Quiver takes over an existing `QUIVER_HOME` (and makes it 700) only if it's empty, holds only quiver's own
+  entries, or already holds quiver's `state.json`. Any other directory (say `~/Documents`) is refused with an
+  error asking for a new or empty directory; nothing is created or changed in it.
+- A file (or a dangling symlink) where one of quiver's directories should be is an error, never replaced. A
+  symlink to a directory is fine (e.g. `~/.config/quiver` linked into a dotfiles repository).
 - `quiver status` prints the four directories and whether `QUIVER_HOME` is in effect (`--json`: `locations`
   and `quiver_home`).
 - Permissions: quiver creates the config and state directories 700, and `secrets/`, `backups/`, `keyring/` and
@@ -327,7 +335,8 @@ there: machine state, backups, credentials and secrets never do.
 ~/.local/share/quiver/
 ├── skills/<id>/         skill store (read-only by default); agent tools symlink here
 ├── rendered/            rendered instructions (opencode.md)
-└── secrets/<name>       secret files with 600 permissions, only for OpenCode {file:} refs (directory is 700)
+├── secrets/<name>       secret files with 600 permissions, only for OpenCode {file:} refs (directory is 700)
+└── work/<id>/           working copies for `skill edit` (may hold unpublished edits, so not cache)
 
 ~/.local/state/quiver/   (700)
 ├── state.json           everything quiver wrote: path, kind, hash, target, config key paths
@@ -339,7 +348,6 @@ there: machine state, backups, credentials and secrets never do.
 
 ~/.cache/quiver/
 ├── store/<ab>/<sha256>  blob cache: skill files, trees, instruction documents (content-addressed)
-├── work/<id>/           working copies for `skill edit`
 └── sources/<slug>/      working copies for source checks
 
 Keychain (service "quiver"): machine-key (X25519 private key), machine-token, vault-key, secret/<name>
