@@ -543,6 +543,38 @@ func (q *Queries) ShareSkillByID(ctx context.Context, arg ShareSkillByIDParams) 
 	return i, err
 }
 
+const unarchiveSkill = `-- name: UnarchiveSkill :one
+UPDATE skills
+SET archived_at = NULL, updated_at = $1
+WHERE owner_id = $2 AND slug = $3
+RETURNING id, owner_id, slug, origin, source_id, source_path, description, current_version_id, archived_at, created_at, updated_at
+`
+
+type UnarchiveSkillParams struct {
+	Now     time.Time `json:"now"`
+	OwnerID uuid.UUID `json:"owner_id"`
+	Slug    string    `json:"slug"`
+}
+
+func (q *Queries) UnarchiveSkill(ctx context.Context, arg UnarchiveSkillParams) (Skill, error) {
+	row := q.db.QueryRow(ctx, unarchiveSkill, arg.Now, arg.OwnerID, arg.Slug)
+	var i Skill
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Slug,
+		&i.Origin,
+		&i.SourceID,
+		&i.SourcePath,
+		&i.Description,
+		&i.CurrentVersionID,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateSkillDescription = `-- name: UpdateSkillDescription :one
 UPDATE skills
 SET description = $1, updated_at = $2

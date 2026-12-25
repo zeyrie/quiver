@@ -303,6 +303,9 @@ func TestInstructionArchiveAccess(t *testing.T) {
 			t.Errorf("%s is in the import allow-list", id)
 		}
 	}
+	if ImportTokenOperations["unarchive-skill"] {
+		t.Error("unarchive-skill is in the import allow-list")
+	}
 	e := machineAPI(t, roomyMachineLimits)
 	b, secret := e.signedIn("ann", "ann@example.com", true)
 	e.profile(b, "personal")
@@ -318,6 +321,10 @@ func TestInstructionArchiveAccess(t *testing.T) {
 	} {
 		expectProblem(t, e.cli(c.method, c.path, "", tok), 403, "forbidden")
 		expectProblem(t, e.cli(c.method, c.path, "", mt.Token), 403, "forbidden")
+	}
+	// Unarchiving a skill is not in the allow-list either.
+	for _, bearer := range []string{tok, mt.Token} {
+		expectProblem(t, e.cli("POST", "/skills/demo/unarchive", "", bearer), 403, "forbidden")
 	}
 }
 

@@ -38,6 +38,7 @@ const (
 	EventSkillCreated          = "skill.created"
 	EventSkillUpdated          = "skill.updated"
 	EventSkillArchived         = "skill.archived"
+	EventSkillUnarchived       = "skill.unarchived"
 	EventSkillVersion          = "skill.version_created"
 	EventSkillRestored         = "skill.restored"
 	EventInstructionCreated    = "instruction.created"

@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -116,10 +117,25 @@ func (a *testAPI) raw(method, target, who string, body []byte) *httptest.Respons
 
 func (a *testAPI) multipartSkill(target, who, message string, tarGz []byte) *httptest.ResponseRecorder {
 	a.t.Helper()
+	var fields map[string]string
+	if message != "" {
+		fields = map[string]string{"message": message}
+	}
+	return a.multipartSkillFields(target, who, fields, tarGz)
+}
+
+// multipartSkillFields sends a tar.gz in the "file" field plus the given text fields, in name order.
+func (a *testAPI) multipartSkillFields(target, who string, fields map[string]string, tarGz []byte) *httptest.ResponseRecorder {
+	a.t.Helper()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	if message != "" {
-		if err := mw.WriteField("message", message); err != nil {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := mw.WriteField(name, fields[name]); err != nil {
 			a.t.Fatal(err)
 		}
 	}
@@ -307,10 +323,11 @@ func TestSkillsAPI(t *testing.T) {
 		t.Errorf("patch = %d %+v", rec.Code, got)
 	}
 
-	// Push a version as JSON.
+	// Push a version as JSON with base_version: current works, stale is 409, zero skips the check.
 	rec = a.json(http.MethodPost, "/api/v1/skills/demo/versions", "alice", map[string]any{
-		"message": "v2",
-		"files":   filesBody(skillFile("SKILL.md", mdFor("demo", "Second"), "0644")),
+		"message":      "v2",
+		"files":        filesBody(skillFile("SKILL.md", mdFor("demo", "Second"), "0644")),
+		"base_version": 1,
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("version json = %d %s", rec.Code, rec.Body)
@@ -324,8 +341,27 @@ func TestSkillsAPI(t *testing.T) {
 	if v2.Version.Version != 2 || v2.Version.CreatedFrom != "console" {
 		t.Errorf("v2 = %+v", v2)
 	}
+	rec = a.json(http.MethodPost, "/api/v1/skills/demo/versions", "alice", map[string]any{
+		"message":      "stale",
+		"files":        filesBody(skillFile("SKILL.md", mdFor("demo", "Stale"), "0644")),
+		"base_version": 1,
+	})
+	wantProblem(t, rec, http.StatusConflict, "stale_version")
+	rec = a.json(http.MethodPost, "/api/v1/skills/demo/versions", "alice", map[string]any{
+		"message":      "negative",
+		"files":        filesBody(skillFile("SKILL.md", mdFor("demo", "Negative"), "0644")),
+		"base_version": -1,
+	})
+	wantProblem(t, rec, http.StatusUnprocessableEntity, "invalid")
+	rec = a.json(http.MethodPost, "/api/v1/skills/demo/versions", "alice", map[string]any{
+		"message": "v3",
+		"files":   filesBody(skillFile("SKILL.md", mdFor("demo", "Third"), "0644")),
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("version json without base = %d %s", rec.Code, rec.Body)
+	}
 
-	// Push a version as multipart tar.gz (what the CLI does).
+	// Push a version as multipart tar.gz (what the CLI does), with a text base_version field.
 	archive := tarGzFor(t, []content.File{
 		{Path: "SKILL.md", Data: []byte(mdFor("demo", "From a tarball"))},
 		{Path: "scripts/run.sh", Data: []byte("#!/bin/sh\n"), Mode: content.ModeExecutable},
@@ -334,15 +370,24 @@ func TestSkillsAPI(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("version multipart = %d %s", rec.Code, rec.Body)
 	}
-	v3 := decode[struct {
+	v4 := decode[struct {
 		Version struct {
 			Version     int    `json:"version"`
 			CreatedFrom string `json:"created_from"`
 			Message     string `json:"message"`
 		} `json:"version"`
 	}](t, rec)
-	if v3.Version.Version != 3 || v3.Version.CreatedFrom != "cli-push" || v3.Version.Message != "from tar" {
-		t.Errorf("v3 = %+v", v3)
+	if v4.Version.Version != 4 || v4.Version.CreatedFrom != "cli-push" || v4.Version.Message != "from tar" {
+		t.Errorf("v4 = %+v", v4)
+	}
+	// A stale base_version in the form is 409; a non-numeric one is 422 invalid.
+	rec = a.multipartSkillFields("/api/v1/skills/demo/versions", "alice", map[string]string{"base_version": "1"}, archive)
+	wantProblem(t, rec, http.StatusConflict, "stale_version")
+	rec = a.multipartSkillFields("/api/v1/skills/demo/versions", "alice", map[string]string{"base_version": "two"}, archive)
+	wantProblem(t, rec, http.StatusUnprocessableEntity, "invalid")
+	rec = a.multipartSkillFields("/api/v1/skills/demo/versions", "alice", map[string]string{"base_version": "4"}, archive)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("version multipart with base = %d %s", rec.Code, rec.Body)
 	}
 
 	// List versions (newest first) and restore version 1.
@@ -353,7 +398,7 @@ func TestSkillsAPI(t *testing.T) {
 			TreeSHA256 string `json:"tree_sha256"`
 		} `json:"versions"`
 	}](t, rec)
-	if len(versions.Versions) != 3 || versions.Versions[0].Version != 3 || versions.Versions[2].Version != 1 {
+	if len(versions.Versions) != 5 || versions.Versions[0].Version != 5 || versions.Versions[4].Version != 1 {
 		t.Fatalf("versions = %+v", versions.Versions)
 	}
 	rec = a.json(http.MethodPost, "/api/v1/skills/demo/versions/1/restore", "alice", map[string]any{"message": "rollback"})
@@ -367,7 +412,7 @@ func TestSkillsAPI(t *testing.T) {
 			Message    string `json:"message"`
 		} `json:"version"`
 	}](t, rec)
-	if restored.Version.Version != 4 || restored.Version.Message != "rollback" || restored.Version.TreeSHA256 != versions.Versions[2].TreeSHA256 {
+	if restored.Version.Version != 6 || restored.Version.Message != "rollback" || restored.Version.TreeSHA256 != versions.Versions[4].TreeSHA256 {
 		t.Errorf("restored = %+v", restored.Version)
 	}
 	rec = a.json(http.MethodPost, "/api/v1/skills/demo/versions/99/restore", "alice", map[string]any{})
@@ -402,6 +447,31 @@ func TestSkillsAPI(t *testing.T) {
 		"files": filesBody(skillFile("SKILL.md", mdFor("demo", "x"), "")),
 	})
 	wantProblem(t, rec, http.StatusConflict, "skill_archived")
+
+	// Unarchive restores the listing and the skill; unarchiving twice is a 200 no-op.
+	rec = a.json(http.MethodPost, "/api/v1/skills/demo/unarchive", "alice", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unarchive = %d %s", rec.Code, rec.Body)
+	}
+	unarchived := decode[struct {
+		Skill struct {
+			Slug       string     `json:"slug"`
+			ArchivedAt *time.Time `json:"archived_at"`
+		} `json:"skill"`
+	}](t, rec)
+	if unarchived.Skill.Slug != "demo" || unarchived.Skill.ArchivedAt != nil {
+		t.Errorf("unarchive = %+v", unarchived)
+	}
+	rec = a.json(http.MethodGet, "/api/v1/skills", "alice", nil)
+	if list := decode[struct {
+		Skills []any `json:"skills"`
+	}](t, rec); len(list.Skills) != 1 {
+		t.Errorf("list after unarchive = %+v", list)
+	}
+	if rec := a.json(http.MethodPost, "/api/v1/skills/demo/unarchive", "alice", nil); rec.Code != http.StatusOK {
+		t.Errorf("second unarchive = %d %s", rec.Code, rec.Body)
+	}
+	wantProblem(t, a.json(http.MethodPost, "/api/v1/skills/demo/unarchive", "bob", nil), http.StatusNotFound, "not_found")
 
 	// Duplicate slug conflict (bob can use the same slug independently).
 	rec = a.json(http.MethodPost, "/api/v1/skills", "alice", map[string]any{"slug": "other", "files": filesBody(skillFile("SKILL.md", mdFor("other", "Other"), ""))})

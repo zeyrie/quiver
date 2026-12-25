@@ -29,6 +29,11 @@ components:
     AddSkillVersionBody:
       additionalProperties: false
       properties:
+        base_version:
+          description: If set, must be the current version or the answer is 409 stale_version
+          format: int64
+          minimum: 0
+          type: integer
         created_from:
           description: console, cli-push, import or source-sync; default console (cli-push for multipart)
           type: string
@@ -1629,6 +1634,14 @@ components:
           type: string
       required:
         - token
+      type: object
+    UnarchiveSkillOutputBody:
+      additionalProperties: false
+      properties:
+        skill:
+          $ref: "#/components/schemas/SkillResponse"
+      required:
+        - skill
       type: object
     UpdateInstructionInputBody:
       additionalProperties: false
@@ -3910,6 +3923,55 @@ paths:
       summary: Change a skill's listing description
       tags:
         - Library
+  /skills/{slug}/unarchive:
+    post:
+      description: "Clears archived_at: the skill comes back into manifests and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op."
+      operationId: unarchive-skill
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnarchiveSkillOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+        - token: []
+      summary: Restore an archived skill
+      tags:
+        - Library
   /skills/{slug}/versions:
     get:
       description: Newest first.
@@ -3942,7 +4004,7 @@ paths:
       tags:
         - Library
     post:
-      description: Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision.
+      description: Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision. base_version, when given and positive, must be the current version, otherwise the answer is 409 stale_version.
       operationId: create-skill-version
       parameters:
         - description: Skill ID
@@ -3960,6 +4022,10 @@ paths:
           multipart/form-data:
             schema:
               properties:
+                base_version:
+                  description: If set, must be the current version or the answer is 409 stale_version
+                  minimum: 0
+                  type: integer
                 created_from:
                   description: Defaults to cli-push for multipart uploads
                   type: string

@@ -158,6 +158,7 @@ var libraryWrites = []struct{ method, path, ct string }{
 	{"PUT", "/profiles/p/items", "application/json"},
 	{"PATCH", "/instructions/rules", "application/json"},
 	{"DELETE", "/skills/demo", ""},
+	{"POST", "/skills/demo/unarchive", "application/json"},
 	{"DELETE", "/instructions/rules", ""},
 	{"POST", "/instructions/rules/unarchive", "application/json"},
 }
@@ -326,6 +327,20 @@ func TestLibraryActorKinds(t *testing.T) {
 	if rec := push("writer"); rec.Code != 201 {
 		t.Errorf("writer push = %d %s", rec.Code, rec.Body)
 	}
+	// A library:read token may list skills and their versions, but archiving and unarchiving need a writer.
+	if rec := do("reader", "GET", "/skills/demo/versions", nil, ""); rec.Code != 200 {
+		t.Errorf("reader list skill versions = %d %s", rec.Code, rec.Body)
+	}
+	expectProblem(t, do("reader", "DELETE", "/skills/demo", nil, ""), 403, "forbidden")
+	expectProblem(t, do("reader", "POST", "/skills/demo/unarchive", nil, ""), 403, "forbidden")
+	if rec := do("writer", "DELETE", "/skills/demo", nil, ""); rec.Code != 200 {
+		t.Errorf("writer archive = %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("writer", "POST", "/skills/demo/unarchive", nil, ""); rec.Code != 200 {
+		t.Errorf("writer unarchive = %d %s", rec.Code, rec.Body)
+	}
+	expectProblem(t, do("machine", "POST", "/skills/demo/unarchive", nil, ""), 403, "forbidden")
+	expectProblem(t, do("token", "POST", "/skills/demo/unarchive", nil, ""), 403, "forbidden")
 	// A library:read token may list fragment versions, but archiving and unarchiving need a writer.
 	if rec := do("reader", "GET", "/instructions/rules/versions", nil, ""); rec.Code != 200 {
 		t.Errorf("reader list versions = %d %s", rec.Code, rec.Body)

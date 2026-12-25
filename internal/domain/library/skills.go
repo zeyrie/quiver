@@ -51,12 +51,14 @@ type CreateSkillInput struct {
 	CreatedFrom string
 }
 
-// AddSkillVersionInput adds a version to an existing skill.
+// AddSkillVersionInput adds a version to an existing skill. BaseVersion, when positive, must be the current
+// version (optimistic concurrency). Zero skips the check (imports and the CLI don't send it).
 type AddSkillVersionInput struct {
 	Message     string
 	Files       []content.File
 	TarGz       []byte
 	CreatedFrom string
+	BaseVersion int
 }
 
 // RestoreSkillInput creates a new version from an older one.
@@ -165,10 +167,14 @@ func (s *Service) CreateSkill(ctx context.Context, a actor.Actor, in CreateSkill
 }
 
 // AddSkillVersion adds a version to an existing skill, making it the current one, and bumps the revision of
-// every profile that includes the skill.
+// every profile that includes the skill. When in.BaseVersion is positive and isn't the current version, it
+// returns apperr.Conflict with code "stale_version" (HTTP 409).
 func (s *Service) AddSkillVersion(ctx context.Context, a actor.Actor, slug string, in AddSkillVersionInput) (SkillVersion, []content.Warning, error) {
 	if err := requireAdder(a); err != nil {
 		return SkillVersion{}, nil, err
+	}
+	if in.BaseVersion < 0 {
+		return SkillVersion{}, nil, apperr.Invalid("base_version", "base_version must be 0 or more")
 	}
 	from, err := validateCreatedFrom(in.CreatedFrom)
 	if err != nil {
@@ -196,6 +202,18 @@ func (s *Service) AddSkillVersion(ctx context.Context, a actor.Actor, slug strin
 		}
 		if skill.ArchivedAt != nil {
 			return db.SkillVersion{}, apperr.Conflict("skill_archived", fmt.Sprintf("skill %q is archived", slug))
+		}
+		current := 0
+		if skill.CurrentVersionID != nil {
+			cur, err := q.GetSkillVersionByID(ctx, db.GetSkillVersionByIDParams{OwnerID: a.OwnerID, ID: *skill.CurrentVersionID})
+			if err != nil {
+				return db.SkillVersion{}, apperr.Internal(err)
+			}
+			current = int(cur.Version)
+		}
+		if in.BaseVersion > 0 && in.BaseVersion != current {
+			return db.SkillVersion{}, apperr.Conflict("stale_version",
+				fmt.Sprintf("base_version %d is stale; the current version of %q is %d", in.BaseVersion, slug, current))
 		}
 		if isImportToken(a) {
 			if err := importMayVersion(ctx, q, a, skill.ID, slug); err != nil {
@@ -484,6 +502,45 @@ func (s *Service) ArchiveSkill(ctx context.Context, a actor.Actor, slug string) 
 				return Skill{}, apperr.Internal(err)
 			}
 			if err := s.emit(ctx, tx, a, EventSkillArchived, "skill", locked.ID, map[string]any{"slug": slug}); err != nil {
+				return Skill{}, err
+			}
+			if err := touchProfilesForRef(ctx, tx, a.OwnerID, manifest.KindSkill, locked.ID, now); err != nil {
+				return Skill{}, err
+			}
+		}
+		fresh, err := q.GetSkillBySlug(ctx, db.GetSkillBySlugParams{OwnerID: a.OwnerID, Slug: slug})
+		if err != nil {
+			return Skill{}, apperr.Internal(err)
+		}
+		return skillFromRow(fresh), nil
+	})
+	if err != nil {
+		return Skill{}, err
+	}
+	return skill, nil
+}
+
+// UnarchiveSkill restores an archived skill. Unarchiving one that isn't archived is a no-op. Profiles that
+// include the skill get a new revision because the skill comes back into manifests.
+func (s *Service) UnarchiveSkill(ctx context.Context, a actor.Actor, slug string) (Skill, error) {
+	if err := requireWriter(a); err != nil {
+		return Skill{}, err
+	}
+	now := s.clock.Now()
+	skill, err := inTxValue(ctx, s, func(tx store.Tx) (Skill, error) {
+		q := tx.Queries()
+		locked, ok, err := s.lockSkill(ctx, q, a, slug)
+		if err != nil {
+			return Skill{}, err
+		}
+		if !ok {
+			return Skill{}, apperr.NotFound("no such skill")
+		}
+		if locked.ArchivedAt != nil {
+			if _, err := q.UnarchiveSkill(ctx, db.UnarchiveSkillParams{Now: now, OwnerID: a.OwnerID, Slug: slug}); err != nil {
+				return Skill{}, apperr.Internal(err)
+			}
+			if err := s.emit(ctx, tx, a, EventSkillUnarchived, "skill", locked.ID, map[string]any{"slug": slug}); err != nil {
 				return Skill{}, err
 			}
 			if err := touchProfilesForRef(ctx, tx, a.OwnerID, manifest.KindSkill, locked.ID, now); err != nil {

@@ -923,6 +923,26 @@ export interface paths {
         patch: operations["update-skill"];
         trace?: never;
     };
+    "/skills/{slug}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore an archived skill
+         * @description Clears archived_at: the skill comes back into manifests and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op.
+         */
+        post: operations["unarchive-skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skills/{slug}/versions": {
         parameters: {
             query?: never;
@@ -938,7 +958,7 @@ export interface paths {
         put?: never;
         /**
          * Push a new skill version
-         * @description Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision.
+         * @description Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision. base_version, when given and positive, must be the current version, otherwise the answer is 409 stale_version.
          */
         post: operations["create-skill-version"];
         delete?: never;
@@ -986,6 +1006,11 @@ export interface components {
             version: components["schemas"]["InstructionVersionResponse"];
         };
         AddSkillVersionBody: {
+            /**
+             * Format: int64
+             * @description If set, must be the current version or the answer is 409 stale_version
+             */
+            base_version?: number;
             /** @description console, cli-push, import or source-sync; default console (cli-push for multipart) */
             created_from?: string;
             /** @description Skill files; give files or tar_gz_base64, not both */
@@ -1723,6 +1748,9 @@ export interface components {
         TokenInputBody: {
             /** @description The token from the link (after #token=) */
             token: string;
+        };
+        UnarchiveSkillOutputBody: {
+            skill: components["schemas"]["SkillResponse"];
         };
         UpdateInstructionInputBody: {
             /**
@@ -4370,6 +4398,65 @@ export interface operations {
             };
         };
     };
+    "unarchive-skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill ID */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnarchiveSkillOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-skill-versions": {
         parameters: {
             query?: never;
@@ -4416,6 +4503,8 @@ export interface operations {
             content: {
                 "application/json": components["schemas"]["AddSkillVersionBody"];
                 "multipart/form-data": {
+                    /** @description If set, must be the current version or the answer is 409 stale_version */
+                    base_version?: number;
                     /** @description Defaults to cli-push for multipart uploads */
                     created_from?: string;
                     /**

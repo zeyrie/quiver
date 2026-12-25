@@ -221,6 +221,7 @@ POST   /api/v1/skills                                      → 201
 GET    /api/v1/skills/{slug}
 PATCH  /api/v1/skills/{slug}                               {description}
 DELETE /api/v1/skills/{slug}                               archives
+POST   /api/v1/skills/{slug}/unarchive                     restores
 GET    /api/v1/skills/{slug}/versions                      newest first
 POST   /api/v1/skills/{slug}/versions                      → 201
 POST   /api/v1/skills/{slug}/versions/{v}/restore          {message?} → 201
@@ -237,12 +238,18 @@ POST   /api/v1/skills/{slug}/versions/{v}/restore          {message?} → 201
   which defaults to `cli-push` for multipart and `console` for JSON). `files` is
   `[{path, content_base64, mode?}]` with `mode` `"0644"` or `"0755"` (default `"0644"`). Give either `files`
   or a tar.gz, not both. The answer is `{skill, version, warnings?}`.
-- `POST /skills/{slug}/versions` takes the same content body without `slug` and answers
-  `{version, warnings?}`. `POST .../restore` creates a new version pointing at version `v`'s tree and answers
+- `POST /skills/{slug}/versions` takes the same content body without `slug`, optionally with `base_version`, and
+  answers `{version, warnings?}`. `POST .../restore` creates a new version pointing at version `v`'s tree and answers
   `{version}`.
 - `PATCH /skills/{slug}` takes `{description}` and answers `{skill}`. `DELETE` archives and answers `{skill}`
   with `archived_at` set; archiving twice is a no-op. An archived skill's versions stay readable, but pushing
-  or restoring is 409 `skill_archived`.
+  or restoring is 409 `skill_archived`. `POST .../unarchive` clears `archived_at` and brings the skill back
+  into manifests and the default list, bumping the revision of profiles that include it; unarchiving one that
+  isn't archived is a no-op.
+- `POST /skills/{slug}/versions` is optimistic when `base_version` is sent: it must be the current version,
+  otherwise the answer is **409 problem+json with code `stale_version`**. `base_version` is optional (0 or
+  left out skips the check, which is what the CLI and imports do); the console always sends it. In a
+  multipart upload it is a text field, and anything but a non-negative whole number is 422 `invalid`.
 - `SKILL.md` at the root is required; SKILL.md and all files are stored byte-for-byte. Content is validated:
   **5 MB per file, 50 MB per skill, 1000 files**; relative UTF-8 paths only (no absolute paths, `..`,
   backslashes, control or format characters, links or devices; duplicates, paths equal after Unicode NFC

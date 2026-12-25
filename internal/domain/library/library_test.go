@@ -635,6 +635,90 @@ func TestSkillOwnerIsolation(t *testing.T) {
 	}
 }
 
+func TestSkillBaseVersionAndUnarchive(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	skill, _ := e.createSkill(e.a, "demo")
+	v2, _, err := e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{
+		Message: "second", Files: filesFor("demo", "Second"), BaseVersion: 1,
+	})
+	if err != nil || v2.Version != 2 {
+		t.Fatalf("current base version = %+v, %v", v2, err)
+	}
+	// A stale base is 409 stale_version and writes no version (and no event).
+	eventsBefore := len(e.events(e.ownerA))
+	_, _, err = e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{
+		Message: "lost", Files: filesFor("demo", "Lost"), BaseVersion: 1,
+	})
+	wantCode(t, err, "stale_version")
+	if versions, _ := e.svc.ListSkillVersions(ctx, e.a, "demo"); len(versions) != 2 {
+		t.Errorf("stale push wrote a version: %d versions", len(versions))
+	}
+	if len(e.events(e.ownerA)) != eventsBefore {
+		t.Errorf("stale push wrote events: %v", e.eventKinds(e.ownerA))
+	}
+	// Base 0 skips the check.
+	if v3, _, err := e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{Files: filesFor("demo", "Third")}); err != nil || v3.Version != 3 {
+		t.Fatalf("unchecked push = %+v, %v", v3, err)
+	}
+	// A negative base is invalid before anything is read or written.
+	_, _, err = e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{Files: filesFor("demo", "x"), BaseVersion: -1})
+	wantKind(t, err, apperr.KindInvalid)
+
+	// A profile includes the skill: the manifest lists it.
+	base := e.createProfile(e.a, "base", "Base", "", []string{"opencode"})
+	e.setItems(base, []library.ItemInput{{Kind: manifest.KindSkill, RefID: skill.ID, Mode: manifest.ModeInclude}})
+	m, err := e.svc.ResolveManifest(ctx, e.a, "base")
+	if err != nil || len(m.Skills) != 1 || m.Skills[0].ID != "demo" || m.Skills[0].Version != 3 {
+		t.Fatalf("manifest before archive = %+v, %v", m, err)
+	}
+	revBefore := e.profileRev("base")
+
+	// Archive drops it from the manifest and bumps the revision; unarchive brings it back with a new revision.
+	if _, err := e.svc.ArchiveSkill(ctx, e.a, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := e.svc.ResolveManifest(ctx, e.a, "base"); len(m.Skills) != 0 {
+		t.Errorf("manifest after archive = %+v", m.Skills)
+	}
+	if got := e.profileRev("base"); got != revBefore+1 {
+		t.Errorf("archive revision = %d, want %d", got, revBefore+1)
+	}
+	eventsBefore = len(e.events(e.ownerA))
+	restored, err := e.svc.UnarchiveSkill(ctx, e.a, "demo")
+	if err != nil || restored.ArchivedAt != nil {
+		t.Fatalf("unarchive = %+v, %v", restored, err)
+	}
+	evs := e.events(e.ownerA)[eventsBefore:]
+	if len(evs) != 1 || evs[0].Kind != library.EventSkillUnarchived || evs[0].Data["slug"] != "demo" {
+		t.Errorf("unarchive events = %+v", evs)
+	}
+	if list, _ := e.svc.ListSkills(ctx, e.a, false); len(list) != 1 || list[0].Slug != "demo" {
+		t.Errorf("list after unarchive = %+v", list)
+	}
+	if m, _ := e.svc.ResolveManifest(ctx, e.a, "base"); len(m.Skills) != 1 || m.Skills[0].ID != "demo" {
+		t.Errorf("manifest after unarchive = %+v", m.Skills)
+	}
+	if got := e.profileRev("base"); got != revBefore+2 {
+		t.Errorf("unarchive revision = %d, want %d", got, revBefore+2)
+	}
+	// Unarchiving a skill that isn't archived is a no-op that writes nothing.
+	eventsBefore = len(e.events(e.ownerA))
+	if again, err := e.svc.UnarchiveSkill(ctx, e.a, "demo"); err != nil || again.ArchivedAt != nil {
+		t.Errorf("second unarchive = %+v, %v", again, err)
+	}
+	if len(e.events(e.ownerA)) != eventsBefore {
+		t.Error("second unarchive wrote an event")
+	}
+	if got := e.profileRev("base"); got != revBefore+2 {
+		t.Errorf("second unarchive bumped the revision to %d", got)
+	}
+	// Unarchive needs a writer and the owner's slug.
+	if _, err := e.svc.UnarchiveSkill(ctx, e.b, "demo"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("bob unarchive = %v", err)
+	}
+}
+
 func TestInstructionLifecycle(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
