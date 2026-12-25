@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 
 import { signInStateQuery } from '@/api/auth'
@@ -8,9 +8,12 @@ import {
   claimEnrollment,
   denyEnrollment,
   type Enrollment,
+  forgetDeviceCode,
   normalizeUserCode,
+  pendingDeviceCode,
   type Profile,
   profilesQuery,
+  rememberDeviceCode,
 } from '@/api/machines'
 import { useStepUp } from '@/components/step-up'
 import { AuthCard, Button, ErrorMessage, Field, SecondaryButton } from '@/components/ui'
@@ -24,7 +27,25 @@ export const Route = createFileRoute('/auth/device')({
 })
 
 function Device() {
+  const search = Route.useSearch()
+  // The code from the link (or one remembered across signing in), read once and kept in state; the address bar
+  // drops it right away, as the sign-in link page does with its token. A reload then asks for the code again.
+  const [code, setCode] = useState<string | null>(() => {
+    if (search.code) {
+      window.history.replaceState(null, '', window.location.pathname)
+      return normalizeUserCode(search.code)
+    }
+    return pendingDeviceCode()
+  })
   const state = useQuery(signInStateQuery)
+  const stage = state.data?.stage
+  useEffect(() => {
+    if (!stage) return
+    // Not signed in yet: keep the code until they are back; signed in: it's in our state now.
+    if (stage !== 'active' && code) rememberDeviceCode(code)
+    if (stage === 'active') forgetDeviceCode()
+  }, [stage, code])
+
   if (state.isPending) {
     return (
       <AuthCard title="Approve a machine">
@@ -32,24 +53,22 @@ function Device() {
       </AuthCard>
     )
   }
-  if (state.data?.stage !== 'active') {
+  if (stage !== 'active') {
     return (
       <AuthCard title="Approve a machine">
-        <p>Sign in first, then open this link again.</p>
+        <p>Sign in first. You’ll come back here to approve the machine.</p>
         <Link to="/auth/sign-in" className="inline-block underline">
           Sign in
         </Link>
       </AuthCard>
     )
   }
-  return <Entry />
+  if (code) return <Approval userCode={code} onOtherCode={() => setCode(null)} />
+  return <Entry onCode={setCode} />
 }
 
 /** Without a code in the link: type the one the terminal shows. Our field shows it as KXQM-BTRD. */
-function Entry() {
-  const { code } = Route.useSearch()
-  const navigate = useNavigate()
-  if (code) return <Approval userCode={code} />
+function Entry({ onCode }: { onCode: (code: string) => void }) {
   return (
     <AuthCard title="Approve a machine">
       <p>Type the code the terminal shows.</p>
@@ -59,7 +78,7 @@ function Entry() {
           e.preventDefault()
           const value = new FormData(e.currentTarget).get('code')
           const normalized = normalizeUserCode(typeof value === 'string' ? value : '')
-          if (normalized) void navigate({ to: '/auth/device', search: { code: normalized } })
+          if (normalized) onCode(normalized)
         }}
       >
         <Field
@@ -79,7 +98,7 @@ function Entry() {
 }
 
 /** Claims the code once and shows the request to approve or deny. */
-function Approval({ userCode }: { userCode: string }) {
+function Approval({ userCode, onOtherCode }: { userCode: string; onOtherCode: () => void }) {
   const claim = useMutation({ mutationFn: claimEnrollment })
   const started = useRef<string | null>(null)
   const claimOnce = claim.mutate
@@ -89,7 +108,7 @@ function Approval({ userCode }: { userCode: string }) {
     claimOnce(userCode)
   }, [userCode, claimOnce])
 
-  if (claim.isPending) {
+  if (claim.isPending || claim.isIdle) {
     return (
       <AuthCard title="Approve a machine">
         <p className="text-neutral-500">Looking up the request…</p>
@@ -100,18 +119,18 @@ function Approval({ userCode }: { userCode: string }) {
     return (
       <AuthCard title="Approve a machine">
         <ErrorMessage error={claim.error} />
-        <Link to="/auth/device" className="inline-block underline">
+        <button type="button" className="inline-block underline" onClick={onOtherCode}>
           Try another code
-        </Link>
+        </button>
       </AuthCard>
     )
   }
-  return <Request enrollment={claim.data} />
+  return <Request enrollment={claim.data} userCode={userCode} />
 }
 
 const isCancel = (err: unknown) => err instanceof Error && err.message === 'Cancelled.'
 
-function Request({ enrollment }: { enrollment: Enrollment }) {
+function Request({ enrollment, userCode }: { enrollment: Enrollment; userCode: string }) {
   const profiles = useQuery(profilesQuery)
   const list = profiles.data ?? []
   const requestedIsYours = list.some((p) => p.slug === enrollment.requested_profile)
@@ -163,8 +182,14 @@ function Request({ enrollment }: { enrollment: Enrollment }) {
 
   return (
     <AuthCard title="Approve a machine">
+      <p className="text-center font-mono text-3xl font-semibold tracking-widest" aria-label="Code">
+        {normalizeUserCode(userCode)}
+      </p>
+      <p role="note" className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+        Only approve if you ran <code>quiver enroll</code> yourself just now, and the code matches your terminal.
+      </p>
       <p className="text-neutral-600 dark:text-neutral-400">
-        Check that the hostname and IP are the machine you expect, and that the code matches what the terminal shows.
+        Check that the hostname and IP are the machine you expect.
       </p>
       <dl className="grid grid-cols-[7rem_1fr] gap-y-1.5">
         <dt className="text-neutral-500">Hostname</dt>

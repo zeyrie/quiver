@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 
 import { beginTOTPSetup, confirmTOTPSetup } from '@/api/auth'
+import { afterSignInPath } from '@/api/machines'
 import { CodeForm } from '@/components/code-form'
 import { AuthCard, Button, ErrorMessage, needsNewSignIn } from '@/components/ui'
 
@@ -39,7 +40,7 @@ function TOTPSetup() {
         <Button
           onClick={async () => {
             await queryClient.invalidateQueries()
-            await navigate({ to: '/' })
+            await navigate({ to: afterSignInPath() })
           }}
         >
           I’ve saved them, continue
