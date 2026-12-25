@@ -189,7 +189,9 @@ Engine details (`internal/client/apply`):
   the apply is skipped and reported.
 - **Backups:** everything that's modified, replaced or removed (updates included) is copied first, under its
   path relative to home (symlinks stay symlinks), with an `index.json`, and flushed to disk before the
-  original is touched. Backup directories are named by UTC time with a zero-padded suffix when two land in the
+  original is touched. Every copied file is 600 and every directory 700, whatever the original's permissions
+  (backups hold users' own config, with secrets in it); the index records each original's permissions
+  (`perms`, octal, by path inside the entry), and a restore puts them back. Backup directories are named by UTC time with a zero-padded suffix when two land in the
   same second (`20261225T120000Z`, `20261225T120000Z-002`), so they sort in time order. Quiver's own
   rebuildable areas, the skill store (`~/.local/share/quiver/skills/`) and the blob cache
   (`~/.cache/quiver/store/`), aren't backed up and need no adopt confirmation; nothing else in quiver's
@@ -480,9 +482,13 @@ its own directory (so nothing can change it between the check and the removal). 
 copied into the backup directory and the restore record (the copy checked against what was imported), so a crash at
 any point loses nothing. On a mismatch after the rename it's renamed back; if something new appeared at the path
 meanwhile, the renamed copy goes into the backup directory under its own name instead, and the error says so. A
-retirement whose path is missing looks for a renamed copy an interrupted switch-over left
-(`.<name>.quiver-retire-*`): one that still holds what was imported is finished; any other is renamed back, or
-reported.
+retirement looks for renamed copies an interrupted switch-over left (`.<name>.quiver-retire-*`) first, whatever is
+at the path now (the next sync's apply runs before the retire, so Codex's `AGENTS.md` may already hold only quiver's
+block). A copy that still holds what was imported is kept again (backups and restore record, once) and finished:
+retired as usual when the path is free, or just removed when the path already holds only quiver's part, which is
+then reported as retired, without the duplicates warning. Any other copy is renamed back when the path is free, or
+stashed in the backups; none is left behind unreported. A Codex `AGENTS.md` that already holds only quiver's block
+is retired.
 
 - it still holds what was imported (same bytes, same tree, same link target; for Codex's `AGENTS.md`, ignoring
   quiver's block);
@@ -507,8 +513,12 @@ record keeps the file as imported, without quiver's block. `quiver status` says 
 `quiver unenroll` offers to put them back after removing quiver's files (a question in a terminal; `--restore`
 or `--no-restore` without one, where it's required). An original goes back only where the path is free (nothing
 there, or an empty file) or holds exactly a file or link quiver wrote (state.json); anything else is left alone
-and reported, and its copy stays in the record. Each copy's digest is recorded when it's kept and checked (with
-the imported hash) before it goes back: a copy that changed is refused, with its location.
+and reported, and its copy stays in the record; a path that already holds exactly the original's content counts as
+restored ("it was already there"). Copies are stored like backups, 600 in 700 directories, with each original's
+permissions recorded in `originals.json` and given back on restore. Each copy's digest (its content with the
+recorded permissions) is taken when it's kept, after checking the original against the imported hash and the copy
+against the original, and checked again before it goes back: a copy or a permission record that changed is
+refused, with its location.
 
 ### Output and exit codes
 

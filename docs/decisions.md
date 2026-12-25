@@ -344,7 +344,9 @@ instructions twice; the adapters never touch those files.
   placeholder). Each path is checked (unchanged since the import, and for instructions, **quiver's rendering for
   that tool is exactly the file** below the header), copied into the backups and the restore record, then renamed
   aside, checked again and removed; otherwise it's put back. A crash after the rename is finished (or undone) by the
-  next sync, which looks for the renamed copy. Only with the
+  next sync, which looks for renamed copies whatever is at the path (its apply may already have written Codex's
+  block-only `AGENTS.md`). Backups and restore-record copies are private (600, directories 700), with the
+  originals' permissions recorded and restored. Only with the
   adopt confirmation, which import gives only for its own paths. Kept ones are reported once with a duplicates
   warning and leave the pending takeover. Every original retired or adopted is kept in a lasting **restore
   record** (`originals.json` in the state directory) that `quiver unenroll --restore` puts back. The adapters
