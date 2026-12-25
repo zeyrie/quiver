@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -20,6 +19,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/tailscale/hujson"
 
+	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 	"github.com/zeyrie/quiver/internal/client/tomlguard"
 )
@@ -53,6 +53,7 @@ const (
 // Config problem messages (fixed text: never parser output).
 const (
 	ProblemUnreadable = "can't read it"
+	ProblemNotRegular = "isn't a regular file; not scanned"
 	ProblemNotJSON    = "isn't valid JSON"
 	ProblemNotTOML    = "isn't valid TOML"
 	ProblemTooLarge   = "is larger than 16 MiB; not scanned"
@@ -145,23 +146,20 @@ func ScanSecrets(files []ConfigFile) ([]SecretFinding, []ConfigProblem) {
 	return found, problems
 }
 
-// readConfig reads one config file, at most 16 MiB + 1. present is false for a missing file; problem is a
-// fixed ConfigProblem message when it can't be scanned. The data is returned only for scanning and isn't kept.
+// readConfig reads one config file, at most 16 MiB, through fsx.ReadRegular (a FIFO or device where a config
+// file should be is refused without reading). present is false for a missing file; problem is a fixed
+// ConfigProblem message when it can't be scanned. The data is returned only for scanning and isn't kept.
 func readConfig(path string) (data []byte, problem string, present bool) {
-	f, err := os.Open(path) // #nosec G304 -- an agent tool's config file; scanned, never kept
-	if errors.Is(err, fs.ErrNotExist) {
+	data, err := fsx.ReadRegular(path, maxConfigSize)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, "", false
-	}
-	if err != nil {
-		return nil, ProblemUnreadable, true
-	}
-	defer func() { _ = f.Close() }()
-	data, err = io.ReadAll(io.LimitReader(f, maxConfigSize+1))
-	if err != nil {
-		return nil, ProblemUnreadable, true
-	}
-	if len(data) > maxConfigSize {
+	case errors.Is(err, fsx.ErrNotRegular):
+		return nil, ProblemNotRegular, true
+	case errors.Is(err, fsx.ErrTooLarge):
 		return nil, ProblemTooLarge, true
+	case err != nil:
+		return nil, ProblemUnreadable, true
 	}
 	return data, "", true
 }

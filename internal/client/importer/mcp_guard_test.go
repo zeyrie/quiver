@@ -1,9 +1,12 @@
 package importer
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/manifest"
@@ -40,5 +43,37 @@ func TestMCPCountDeepFiles(t *testing.T) {
 	}
 	if f := countTOML(manifest.TargetCodex, inlineTOML); f.Problem != "is too deeply nested" || f.Servers != 0 {
 		t.Errorf("inline-table TOML = %+v, want the too-deeply-nested problem", f)
+	}
+}
+
+// TestMCPCountFIFO: a FIFO where a config file should be doesn't hang the MCP count.
+func TestMCPCountFIFO(t *testing.T) {
+	sb := clienttest.New(t)
+	p := targetkit.For(sb.Paths)
+	fifo := p.ClaudeJSON()
+	if err := os.MkdirAll(filepath.Dir(fifo), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan MCPCount, 1)
+	go func() { done <- ScanMCP(p) }()
+	select {
+	case count := <-done:
+		found := false
+		for _, f := range count.Files {
+			if f.Path == fifo {
+				found = true
+				if f.Problem != "isn't a regular file" || f.Servers != 0 {
+					t.Errorf("claude = %+v, want the not-a-regular-file problem", f)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("files = %+v, want ~/.claude.json listed", count.Files)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ScanMCP hung on a FIFO")
 	}
 }

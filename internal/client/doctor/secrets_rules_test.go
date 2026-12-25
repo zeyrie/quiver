@@ -3,9 +3,12 @@ package doctor
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
@@ -349,5 +352,32 @@ func TestScanSecretsDeepFiles(t *testing.T) {
 	_, problems = ScanSecrets([]ConfigFile{{Path: inline, Format: FormatTOML}})
 	if len(problems) != 1 || problems[0].Message != ProblemTooDeep {
 		t.Errorf("inline-table TOML problem = %+v, want %q", problems, ProblemTooDeep)
+	}
+}
+
+// TestScanSecretsFIFO: a FIFO where a config file should be doesn't hang the scan; it's reported as not a
+// regular file and nothing is read.
+func TestScanSecretsFIFO(t *testing.T) {
+	sb := clienttest.New(t)
+	tp := targetkit.For(sb.Paths)
+	fifo := tp.ClaudeJSON()
+	if err := os.MkdirAll(filepath.Dir(fifo), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan []ConfigProblem, 1)
+	go func() {
+		_, problems := ScanSecrets(ConfigFiles(tp))
+		done <- problems
+	}()
+	select {
+	case problems := <-done:
+		if len(problems) != 1 || problems[0].File != fifo || problems[0].Message != ProblemNotRegular {
+			t.Errorf("problems = %+v, want the not-a-regular-file problem for ~/.claude.json", problems)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ScanSecrets hung on a FIFO")
 	}
 }
