@@ -44,6 +44,24 @@ func TestMCPCountDeepFiles(t *testing.T) {
 	if f := countTOML(manifest.TargetCodex, inlineTOML); f.Problem != "is too deeply nested" || f.Servers != 0 {
 		t.Errorf("inline-table TOML = %+v, want the too-deeply-nested problem", f)
 	}
+	// Deeply dotted keys (S1): bare, inline-table and header forms, refused quickly.
+	const segs = 2_000_000
+	for name, doc := range map[string]string{
+		"bare":   strings.Repeat("a.", segs) + "a = 1\n",
+		"inline": "x = {" + strings.Repeat("a.", segs) + "a = 1}\n",
+		"header": "[" + strings.Repeat("a.", segs) + "a]\n",
+	} {
+		dotted := filepath.Join(p.CodexDir(), "dotted-"+name+".toml")
+		sb.WriteFile(t, dotted, doc)
+		start := time.Now()
+		f := countTOML(manifest.TargetCodex, dotted)
+		if f.Problem != "is too deeply nested" || f.Servers != 0 {
+			t.Errorf("%s dotted key = %+v, want the too-deeply-nested problem", name, f)
+		}
+		if d := time.Since(start); d >= time.Second {
+			t.Errorf("%s dotted key: count took %v, want under 1 s", name, d)
+		}
+	}
 }
 
 // TestMCPCountFIFO: a FIFO where a config file should be doesn't hang the MCP count.

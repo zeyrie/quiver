@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRoundTrip(t *testing.T) {
@@ -77,16 +78,28 @@ func TestLoadErrorIsPositionOnly(t *testing.T) {
 	}
 }
 
-// TestLoadTooDeep: a config.toml with a million nested brackets is refused before the decoder recurses.
+// TestLoadTooDeep: a config.toml with a million nested brackets, or deeply dotted keys (bare, inline-table and
+// header forms), is refused before the decoder recurses or hangs on them.
 func TestLoadTooDeep(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	for _, doc := range []string{strings.Repeat("[", 1_000_000), "a = " + strings.Repeat("{b = ", 100_000) + "1"} {
+	const segs = 2_000_000
+	for name, doc := range map[string]string{
+		"brackets":      strings.Repeat("[", 1_000_000),
+		"inline tables": "a = " + strings.Repeat("{b = ", 100_000) + "1",
+		"bare dotted":   strings.Repeat("a.", segs) + "a = 1\n",
+		"inline dotted": "x = {" + strings.Repeat("a.", segs) + "a = 1}\n",
+		"header dotted": "[" + strings.Repeat("a.", segs) + "a]\n",
+	} {
 		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		start := time.Now()
 		_, err := Load(path)
 		if err == nil || !strings.Contains(err.Error(), "isn't valid TOML (too deeply nested)") {
-			t.Errorf("Load(deep) = %v, want the too-deeply-nested error", err)
+			t.Errorf("%s: Load = %v, want the too-deeply-nested error", name, err)
+		}
+		if d := time.Since(start); d >= time.Second {
+			t.Errorf("%s: Load took %v, want under 1 s", name, d)
 		}
 	}
 }

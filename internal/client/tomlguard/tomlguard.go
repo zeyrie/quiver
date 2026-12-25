@@ -1,18 +1,25 @@
-// Package tomlguard keeps the TOML parser from recursing on deeply nested input. TOML config files here are
-// user-editable (config.toml in dotfiles, ~/.codex/config.toml), so a file with a million brackets must be
-// refused cheaply before BurntSushi's decoder recurses per level and crashes the process.
+// Package tomlguard keeps the TOML parser from recursing or hanging on hostile input. TOML config files here
+// are user-editable (config.toml in dotfiles, ~/.codex/config.toml), so a file with a million nested brackets
+// or a key with a million dotted segments must be refused cheaply before BurntSushi's decoder recurses per
+// level (crashing the process) or walks the dotted key quadratically (hanging it).
 package tomlguard
 
-// MaxDepth is the most open brackets (brackets and braces, nesting included) a document may have. A real
-// config file is far shallower.
-const MaxDepth = 1000
+// Limits: more open brackets, or more dots in one key, than these are refused.
+const (
+	// MaxDepth is the most open brackets (brackets and braces, nesting included) a document may have.
+	MaxDepth = 1000
+	// MaxKeySegments is the most dots one key may have (a dotted key `a.b.…` has a dot per segment boundary,
+	// in a bare key, an inline-table key or a table header).
+	MaxKeySegments = 100
+)
 
-// TooDeep reports whether data opens more than MaxDepth `[` or `{` before their closers. It scans TOML strings
-// and comments as such: brackets inside a basic ("…"), literal ('…'), multi-line ("""…""", ”'…”') string or
-// a `#` comment neither count nor close anything. An unterminated string ends the scan there (the parser then
-// rejects the file).
+// TooDeep reports whether data has more than MaxDepth open `[` or `{` before their closers, or a key with more
+// than MaxKeySegments dots. It scans TOML strings and comments as such: brackets and dots inside a basic
+// ("…"), literal ('…'), multi-line ("""…""", ”'…”') string or a `#` comment neither count, close nor split
+// anything. The dotted-key count resets at `=`, `,`, a newline, `[`, `{`, `]` and `}` (outside strings). An
+// unterminated string ends the scan there (the parser then rejects the file).
 func TooDeep(data []byte) bool {
-	depth := 0
+	depth, dots := 0, 0
 	for i := 0; i < len(data); {
 		switch c := data[i]; c {
 		case '#':
@@ -36,10 +43,18 @@ func TooDeep(data []byte) bool {
 			if depth > MaxDepth {
 				return true
 			}
+			dots = 0
 			i++
-		case ']', '}':
-			if depth > 0 {
+		case ']', '}', '=', ',', '\n':
+			if depth > 0 && (c == ']' || c == '}') {
 				depth--
+			}
+			dots = 0
+			i++
+		case '.':
+			dots++
+			if dots > MaxKeySegments {
+				return true
 			}
 			i++
 		default:

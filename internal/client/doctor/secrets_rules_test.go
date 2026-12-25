@@ -451,6 +451,24 @@ func TestScanSecretsDeepFiles(t *testing.T) {
 	if len(problems) != 1 || problems[0].Message != ProblemTooDeep {
 		t.Errorf("string-interleave TOML problem = %+v, want %q", problems, ProblemTooDeep)
 	}
+	// Deeply dotted keys (S1): bare key, inline-table key and table header, each refused quickly.
+	const segs = 2_000_000
+	for name, doc := range map[string]string{
+		"bare":   strings.Repeat("a.", segs) + "a = 1\n",
+		"inline": "x = {" + strings.Repeat("a.", segs) + "a = 1}\n",
+		"header": "[" + strings.Repeat("a.", segs) + "a]\n",
+	} {
+		dotted := filepath.Join(tp.CodexDir(), "dotted-"+name+".toml")
+		sb.WriteFile(t, dotted, doc)
+		start := time.Now()
+		_, problems = ScanSecrets([]ConfigFile{{Path: dotted, Format: FormatTOML}})
+		if len(problems) != 1 || problems[0].Message != ProblemTooDeep {
+			t.Errorf("%s dotted key: problem = %+v, want %q", name, problems, ProblemTooDeep)
+		}
+		if d := time.Since(start); d >= time.Second {
+			t.Errorf("%s dotted key: scan took %v, want under 1 s", name, d)
+		}
+	}
 }
 
 // TestScanSecretsFIFO: a FIFO where a config file should be doesn't hang the scan; it's reported as not a

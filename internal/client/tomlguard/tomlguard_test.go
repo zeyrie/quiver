@@ -3,6 +3,9 @@ package tomlguard
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestTooDeep(t *testing.T) {
@@ -51,4 +54,72 @@ func TestTooDeep(t *testing.T) {
 	if TooDeep([]byte("a = '''" + strings.Repeat("[", 5000))) {
 		t.Error("an unterminated multi-line literal string was counted")
 	}
+}
+
+// TestDeeplyDottedKeys (S1): keys with millions of dotted segments (bare key, inline-table key, table header)
+// are refused quickly; a legitimate key, quoted segments with dots inside, and a long float array aren't.
+func TestDeeplyDottedKeys(t *testing.T) {
+	const n = 2_000_000
+	deep := []struct{ name, doc string }{
+		{"bare dotted key", strings.Repeat("a.", n) + "a = 1\n"},
+		{"inline-table dotted key", "x = {" + strings.Repeat("a.", n) + "a = 1}\n"},
+		{"table header", "[" + strings.Repeat("a.", n) + "a]\n"},
+		{"quoted segments around outside dots", `"` + strings.Repeat("a.", n) + `"` + strings.Repeat(".b", MaxKeySegments+1) + " = 1\n"},
+	}
+	for _, tc := range deep {
+		start := time.Now()
+		if !TooDeep([]byte(tc.doc)) {
+			t.Errorf("%s: TooDeep = false, want true", tc.name)
+		}
+		if d := time.Since(start); d >= time.Second {
+			t.Errorf("%s: TooDeep took %v, want under 1 s", tc.name, d)
+		}
+	}
+	// A legitimate 20-segment key in all three forms still parses.
+	key := strings.Repeat("a.", 19) + "a"
+	for _, doc := range []string{
+		key + " = 1\n",
+		"x = {" + key + " = 1}\n",
+		"[" + key + "]\n",
+	} {
+		if TooDeep([]byte(doc)) {
+			t.Errorf("TooDeep(%q) = true, want false", doc[:40])
+		}
+		var m map[string]any
+		if _, err := toml.Decode(doc, &m); err != nil {
+			t.Errorf("a legitimate 20-segment key (%q) doesn't parse: %v", doc[:40], err)
+		}
+	}
+	// A quoted segment's dots inside don't count; only the dots outside do.
+	inside := `"` + strings.Repeat("a.", 500) + `".b.c = 1` + "\n"
+	if TooDeep([]byte(inside)) {
+		t.Error("dots inside a quoted key segment were counted")
+	}
+	legit := []string{
+		idiomatic(),
+		"x = [" + strings.TrimSuffix(strings.Repeat("1.5, ", 100_000), ", ") + "]\n",
+		"x = [\n" + strings.Repeat("1.25, # one point two five\n", 50_000) + "]\n",
+	}
+	for _, doc := range legit {
+		if TooDeep([]byte(doc)) {
+			t.Errorf("TooDeep(legitimate, %d bytes) = true, want false", len(doc))
+		}
+	}
+}
+
+// idiomatic is a realistic config.toml: dots in URLs, versions and comments, table headers, arrays.
+func idiomatic() string {
+	return `# quiver config: see https://quiver.example/docs/v1.2.3
+server_url = "https://quiver.example"
+machine_id = "m-1"
+[targets]
+enable = ["codex"] # e.g. 1.2.3
+disable = ["opencode"]
+[mcp_servers.hub]
+url = "https://hub.example/mcp"
+args = ["--version", "1.2.3", "-y"]
+[profiles.work.extra]
+note = 'single.quoted.dots'
+float = 3.14159
+`
 }
