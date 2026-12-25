@@ -253,19 +253,19 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 		if n <= len(suffix) {
 			return suffix[len(suffix)-n:]
 		}
-		return nonPlaceholder(func() string { return randText(n-len(suffix)) + suffix })
+		return neutralDraw(func() string { return randText(n-len(suffix)) + suffix })
 	}
 	pemLine := randPart(64)
-	qToken := nonPlaceholder(func() string { return randBase32(52-len(suffix)) + suffix })
+	qToken := neutralDraw(func() string { return randBase32(52-len(suffix)) + suffix })
 	// Every value is built from one randPart, so the random part the leak check looks for is the one in the file.
 	sk1, sk2, gh, ghp, xox, glp := randPart(40), randPart(35), randPart(36), randPart(40), randPart(30), randPart(30)
 	ak := strings.ToUpper(randPart(16))
 	bearer, basic, urlPass, query, jwtA, jwtB, jwtC := randPart(32), randPart(24), randPart(20), randPart(24), randPart(16), randPart(16), randPart(24)
 	// Lower-case first letter, like arg1 and arg2: the value never reads as an environment variable name.
-	hi := nonPlaceholder(func() string { return "h" + randPart(31) })
+	hi := neutralDraw(func() string { return "h" + randPart(39) })
 	// Lower-case first letter so neither is all-caps (an environment variable name to the argument rule).
-	arg1 := nonPlaceholder(func() string { return "a" + randText(15) + suffix })
-	arg2 := nonPlaceholder(func() string { return "b" + randText(15) + suffix })
+	arg1 := neutralDraw(func() string { return "a" + randText(15) + suffix })
+	arg2 := neutralDraw(func() string { return "b" + randText(15) + suffix })
 	secrets := []secretValue{
 		{"qv_dev_" + qToken, qToken},
 		{"sk-proj-" + sk1, sk1},
@@ -590,7 +590,7 @@ func TestExclusionsByLastWord(t *testing.T) {
 		{"high entropy under token_valid", "token_valid", randText(32)},
 		{"high entropy under api_key_valid", "api_key_valid", randText(32)},
 		{"high entropy under apiKeyValid", "apiKeyValid", randText(32)},
-		// 32 hex characters with 10 distinct, evenly used: entropy about 3.32, under the general 3.5 but over hexEntropy.
+		// 32 hex characters with 10 distinct, evenly used: entropy about 3.32, under the general 3.5 but over hexEntropy (2.5).
 		{"low-entropy random-looking hex under api_key", "api_key", "7c2e9a41f07c2e9a41f07c2e9a41f07c"},
 	} {
 		if kind, ok := classify(tc.key, tc.value); !ok || kind != KindHighEntropy {
@@ -823,20 +823,31 @@ func TestArgumentRuleMixedArraysAndKey(t *testing.T) {
 // generated value carries it, so a suffix that happens to hold a placeholder word ("YOUR", "XXXX", …) would make
 // every value a placeholder and the fixture meaningless: such a suffix is drawn again.
 func leakSuffix() string {
+	return neutralDraw(func() string { return strings.ToUpper(randBase32(24)) })
+}
+
+// neutralDraw draws gen until its value is neutral filler to the scanner: not a placeholder, and no tail of it
+// matches a known shape. By chance a random part can contain a placeholder word ("xxxx" in any case, about 2.5
+// in 100,000 values here), which the scanner rightly skips, or start a shape of its own (a 20-character
+// upper-case part starting with a cloud key prefix), which the scanner rightly reports as that kind. Either
+// would make a fixture expect the wrong finding, so such a draw is drawn again.
+func neutralDraw(gen func() string) string {
 	for {
-		if s := strings.ToUpper(randBase32(24)); !isPlaceholder(s) {
+		if s := gen(); neutral(s) {
 			return s
 		}
 	}
 }
 
-// nonPlaceholder draws gen until its value isn't a placeholder to the scanner. A random part can contain a
-// placeholder word by chance ("xxxx" in any case, about 2.5 in 100,000 generated values here), and the scanner
-// then rightly skips it; such a draw would make a fixture miss a finding, so it's drawn again.
-func nonPlaceholder(gen func() string) string {
-	for {
-		if s := gen(); !isPlaceholder(s) {
-			return s
+// neutral reports whether s is neither a placeholder to the scanner nor has a tail that matches a known shape.
+func neutral(s string) bool {
+	if isPlaceholder(s) {
+		return false
+	}
+	for i := range s {
+		if kind, _ := matchShape(s[i:]); kind != "" {
+			return false
 		}
 	}
+	return true
 }

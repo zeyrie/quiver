@@ -643,7 +643,7 @@ var (
 )
 
 // hexEntropy is the entropy a lower-case hex value under a secret-looking key needs (see highEntropyEntitled).
-const hexEntropy = 3.0
+const hexEntropy = 2.5
 
 // highEntropyEntitled reports whether value could be a high-entropy secret in a secret-looking field under
 // key. Every value needs: length ≥ 20, no whitespace, no "://", not a path ("/", "~/", "./"), not an env var
@@ -653,10 +653,11 @@ const hexEntropy = 3.0
 // hash/id word (hashKey): under commit_sha, request_id or token_id it's a hash or id (not a finding), while
 // under api_key or token it is. A UUID then counts as a finding directly (its punctuation can keep the
 // character entropy below 3.5); lower-case hex counts as having its two character classes (lower, digit) and
-// needs Shannon entropy ≥ 3.0 bits per character (hexEntropy): hex tops out at 4 bits, and a random 32-character
-// hex key measures about 3.66 ± 0.1, so 3.5 would miss a fair share of real keys; placeholders such as
-// 0000… or deadbeef… still fail the distinct-character rule. Any other value needs at least 2 of lower/upper/digit
-// and Shannon entropy ≥ 3.5 bits per character.
+// needs Shannon entropy ≥ 2.5 bits per character (hexEntropy): hex tops out at 4 bits; a random 32-character
+// hex key measures about 3.66 on average, under 3.5 often and under 3.0 about 7 times in 100,000 (lowest 2.78 in
+// 300,000 samples), so a higher bar misses real keys. Placeholders such as 0000… or deadbeef… still fail the
+// distinct-character rule. A value of digits only is a number, not hex, and takes the general rule.
+// Any other value needs at least 2 of lower/upper/digit and Shannon entropy ≥ 3.5 bits per character.
 func highEntropyEntitled(key, value string) bool {
 	if len(value) < 20 {
 		return false
@@ -686,7 +687,8 @@ func highEntropyEntitled(key, value string) bool {
 	if uuidValue.MatchString(value) {
 		return !hashKey(key)
 	}
-	if hexValue.MatchString(value) {
+	// Hex with at least one letter: all digits is a number (1234…), left to the general rule below.
+	if hexValue.MatchString(value) && strings.ContainsAny(value, "abcdef") {
 		return !hashKey(key) && entropy(value) >= hexEntropy
 	}
 	var hasLower, hasUpper, hasDigit bool

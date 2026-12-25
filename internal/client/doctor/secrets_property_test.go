@@ -20,13 +20,13 @@ func TestClassifyProperty(t *testing.T) {
 			if n <= len(suffix) {
 				return suffix[len(suffix)-n:]
 			}
-			return nonPlaceholder(func() string { return randText(n-len(suffix)) + suffix })
+			return neutralDraw(func() string { return randText(n-len(suffix)) + suffix })
 		}
 		jwt := "eyJ" + randPart(16) + ".eyJ" + randPart(16) + "." + randPart(24)
 		cases := []struct {
 			name, key, prefix, random, after, want string
 		}{
-			{"quiver token", "TOKEN", "qv_dev_", nonPlaceholder(func() string { return randBase32(28) + suffix }), "", KindQuiverToken},
+			{"quiver token", "TOKEN", "qv_dev_", neutralDraw(func() string { return randBase32(28) + suffix }), "", KindQuiverToken},
 			{"project api key", "NOTES_TOKEN", "sk-proj-", randPart(40), "", KindAPIKey},
 			{"provider api key", "k", "AIza", randPart(35), "", KindAPIKey},
 			{"access token", "Y", "ghp_", randPart(36), "", KindAccessToken},
@@ -38,7 +38,7 @@ func TestClassifyProperty(t *testing.T) {
 			{"bearer header", "Authorization", "Bearer ", randPart(32), "", KindBearerHeader},
 			{"basic auth", "H", "Basic ", randPart(24), "", KindBasicAuth},
 			{"url credential", "dsn", "https://user:", randPart(20), "@host.example/x", KindURLCredential},
-			{"high entropy", "Authorization", "h", nonPlaceholder(func() string { return "h" + randPart(31) })[1:], "", KindHighEntropy},
+			{"high entropy", "Authorization", "h", neutralDraw(func() string { return "h" + randPart(39) })[1:], "", KindHighEntropy},
 			{"url query", "u", "https://example.com/cb?token=", randPart(24), "", KindURLQuery},
 			{"signed web token", "jwt", "", jwt, "", KindJWT},
 			{"hex api key", "api_key", "", randHex(32), "", KindHighEntropy},
@@ -52,8 +52,8 @@ func TestClassifyProperty(t *testing.T) {
 			}
 		}
 		// The argument rule: the value after --api-key, and the value of --token=VALUE.
-		arg1 := nonPlaceholder(func() string { return "a" + randText(15) + suffix })
-		arg2 := nonPlaceholder(func() string { return "b" + randText(15) + suffix })
+		arg1 := neutralDraw(func() string { return "a" + randText(15) + suffix })
+		arg2 := neutralDraw(func() string { return "b" + randText(15) + suffix })
 		var out []finding
 		walk([]string{"command"}, []any{"npx", "-y", "srv", "--api-key", arg1, "--token=" + arg2}, &out)
 		if len(out) != 2 || out[0].kind != KindArgument || out[0].keyPath != "command.#4" ||
@@ -106,4 +106,6 @@ func kindsOf(fs []finding) []string {
 }
 
 // uuidOf formats 32 hex characters as a UUID.
-func uuidOf(h string) string { return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32] }
+func uuidOf(h string) string {
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}

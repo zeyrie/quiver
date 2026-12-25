@@ -327,7 +327,7 @@ Phase 1 checks, in this order:
    authorization or credential, or whose words include `key`. A key whose last word names a hash, id or
    revision (`hash`, `digest`, `commit`, `checksum`, `sha*`, `id`, `uuid`, `etag`, `rev`, `revision`), or a
    public key, is not a secret-looking field; a UUID or lower-case-hex value is a finding only under a
-   secret-looking key (a UUID directly, hex with entropy ≥ 3.0: random hex measures about 3.66). A
+   secret-looking key (a UUID directly, hex with entropy ≥ 2.5: random hex measures about 3.66). A
    command-line argument array is checked too, whatever its element types: the value after `--token`,
    `--api-key`, `--password`, `--key`, … or `--token=VALUE` is a secret when it is at least 8 characters and isn't a reference, an environment variable
    name or a placeholder (a non-string there yields nothing). Each finding is a problem naming the file and key
@@ -346,7 +346,9 @@ Phase 1 checks, in this order:
    path), split across several fields, in files not listed above, values that are base32-only random text
    under the entropy rule (fewer than two character classes) or shorter than 20 characters in a secret-looking
    field, credential-named arguments outside an array, and a real token that happens to contain a placeholder
-   word (`xxxx`, `your`, … in any case: about 1 in 40,000 random tokens), which is taken for a placeholder.
+   word (`xxxx`, `your`, … in any case: about 1 in 40,000 random tokens), which is taken for a placeholder,
+   and a short (about 32-character) random value that happens to measure under 3.5 bits per character (a few
+   in a million for mostly upper-case base32 text).
 9. **`lock`** — a sync holds `sync.lock` now: warning ("a sync is running now; results may change"). Without a
    sync running it's ok. The lock is an `flock`, which goes away with its process, so there is never a stale lock
    to remove; doctor without `--fix` doesn't create `sync.lock`. Checking it takes the lock for an instant

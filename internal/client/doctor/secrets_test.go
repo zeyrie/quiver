@@ -6,8 +6,21 @@ import (
 	"strings"
 )
 
-// randText returns n random base62 characters, for tests and manual runs' generated fake secrets.
+// randText returns n random base62 characters, for tests' generated fake secrets. From 12 characters it's neutral
+// filler (see neutral: no placeholder word, no tail that starts a known shape), and from 20 characters its
+// entropy is at least 3.6 bits per character, a margin over the scanner's 3.5: so a table case's expected
+// finding can't change by chance (a random "xxxx", a cloud key prefix, a low-entropy draw).
 func randText(n int) string {
+	for {
+		s := randTextRaw(n)
+		if n < 12 || (neutral(s) && (n < 20 || entropy(s) >= 3.6)) {
+			return s
+		}
+	}
+}
+
+// randTextRaw returns n random base62 characters, with no filtering.
+func randTextRaw(n int) string {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	var b strings.Builder
 	maxN := big.NewInt(int64(len(alphabet)))
