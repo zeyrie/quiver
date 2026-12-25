@@ -202,7 +202,9 @@ func IsOffline(err error) bool {
 
 func (c *Client) url(p string) string {
 	u := *c.base
+	p, query, _ := strings.Cut(p, "?")
 	u.Path = strings.TrimRight(u.Path, "/") + p
+	u.RawQuery = query
 	return u.String()
 }
 

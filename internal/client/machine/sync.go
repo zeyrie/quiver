@@ -96,17 +96,22 @@ type PlanOptions struct {
 // Plan computes what applying f's manifest would change. It never writes.
 func (d *Deps) Plan(ctx context.Context, f *Fetched, opts PlanOptions) (*apply.Engine, *apply.Plan, error) {
 	e := d.engine()
-	e.Only = opts.Only
-	env := apply.Env{Paths: d.Paths, Manifest: f.Manifest, Blobs: d.blobs()}
-	decisions, err := d.Decisions(f.Manifest)
-	if err != nil {
-		return nil, nil, err
-	}
-	p, err := e.Plan(ctx, env, d.targets(), targets.Names(decisions))
+	p, err := d.planWith(ctx, e, f, opts)
 	if err != nil {
 		return nil, nil, err
 	}
 	return e, p, nil
+}
+
+// planWith plans with engine e.
+func (d *Deps) planWith(ctx context.Context, e *apply.Engine, f *Fetched, opts PlanOptions) (*apply.Plan, error) {
+	e.Only = opts.Only
+	env := apply.Env{Paths: d.Paths, Manifest: f.Manifest, Blobs: d.blobs()}
+	decisions, err := d.Decisions(f.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	return e.Plan(ctx, env, d.targets(), targets.Names(decisions))
 }
 
 // Decisions resolves which targets run on this machine for m: the profile's targets, the tools detected here

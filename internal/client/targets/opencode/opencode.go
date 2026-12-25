@@ -92,8 +92,9 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 // agentsPlaceholder returns the ~/.config/opencode/AGENTS.md placeholder item when ~/.claude/CLAUDE.md
 // exists (OpenCode falls back to the Claude instructions file when there is no global AGENTS.md), and only
 // when AGENTS.md is missing or already quiver's: recorded in state.json, or exactly the placeholder's
-// content. A user's own AGENTS.md is never part of the plan, so it never shows up as an adopt and neither
-// --adopt nor import can replace it. The content is fixed, so edits to the placeholder stay as kept drift.
+// content. A user's own AGENTS.md is never part of the plan, so it never shows up as an adopt and --adopt never
+// replaces it (only `quiver import` retires it, once its content is in fragments: docs/05, "Import"). The content
+// is fixed, so edits to the placeholder stay as kept drift.
 func agentsPlaceholder(env apply.Env, p targetkit.Paths) *apply.Item {
 	if _, err := os.Stat(filepath.Join(p.Home, ".claude", "CLAUDE.md")); err != nil {
 		return nil

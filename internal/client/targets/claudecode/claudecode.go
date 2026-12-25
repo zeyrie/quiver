@@ -1,6 +1,7 @@
 // Package claudecode is the Claude Code target (docs/06-agent-targets.md). It places skill symlinks in
 // ~/.claude/skills/<id> → ~/.local/share/quiver/skills/<id> and writes the user-level rule file quiver owns,
-// ~/.claude/rules/quiver.md. It never touches ~/.claude/CLAUDE.md or the user's other rule files.
+// ~/.claude/rules/quiver.md. It never touches ~/.claude/CLAUDE.md or the user's other rule files (`quiver import`
+// retires CLAUDE.md once its content is in fragments: docs/05, "Import").
 //
 // MCP servers (~/.claude.json) arrive with phase 4 (QVR-1); the adapter leaves them alone.
 package claudecode

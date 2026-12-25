@@ -113,6 +113,10 @@ type Engine struct {
 	blobs   BlobSource
 	// madeDirs are directories created implicitly (as parents) during this apply.
 	madeDirs map[string]bool
+	// retired is the backup directory Retire used; the next Apply keeps backing up into it.
+	retired *backupSet
+	// enabled are the targets the last Plan planned for (Retire only retires what a planned target replaces).
+	enabled map[string]bool
 
 	// afterItem runs after each applied item (tests use it to simulate an interrupted sync).
 	afterItem func(Change) error
@@ -176,6 +180,12 @@ func (e *Engine) Plan(ctx context.Context, env Env, all []Target, enabled []stri
 		isEnabled[n] = true
 	}
 	inScope := func(target string) bool { return len(e.Only) == 0 || slices.Contains(e.Only, target) }
+	e.enabled = map[string]bool{}
+	for n := range isEnabled {
+		if inScope(n) {
+			e.enabled[n] = true
+		}
+	}
 
 	plan := &Plan{state: st}
 	if env.Manifest != nil {
