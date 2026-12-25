@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zeyrie/quiver/internal/client/doctor"
 	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 )
@@ -607,73 +608,65 @@ func TestDoctorLock(t *testing.T) {
 	}
 }
 
-// TestDoctorSecretsLeak: a fake secret of every kind in all five config files, through doctor, doctor --json,
-// doctor --fix and doctor --json --fix: no secret (nor an 8-byte window of its random part) appears in the
-// output, quiver's state, the cached manifest, the reports or the error strings; the findings are present.
-func TestDoctorSecretsLeak(t *testing.T) {
+// leakSecret is a generated fake secret and its random part (the part the leak checks look for).
+type leakSecret struct {
+	value  string
+	random string
+}
+
+// doctorSecretsText runs the whole leak scenario on a fresh all-targets CLI: a generated fake secret of every
+// kind in the five config files, then doctor, doctor --json, doctor --fix, doctor --json --fix and a malformed
+// settings.json holding a secret. It returns every byte written or sent (CLI output, the files under the state
+// directory, the cached manifest and the reports), the findings of doctor --json --fix's secrets check and the
+// final document's, and the secrets.
+func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFindings []doctorFinding, secs []leakSecret) {
+	t.Helper()
 	c := doctorAllTargets(t)
-	randBase32 := func(n int) string {
-		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-		var b strings.Builder
-		maxN := big.NewInt(int64(len(alphabet)))
-		for range n {
-			v, err := rand.Int(rand.Reader, maxN)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b.WriteByte(alphabet[v.Int64()])
+	// Distinctive random tail of every value's random part: an upper-case base32 suffix, so a 4-character
+	// window of it can be looked for in the outputs.
+	suffix := strings.ToUpper(doctorRandBase32(24))
+	randPart := func(n int) string {
+		if n <= len(suffix) {
+			return suffix[len(suffix)-n:]
 		}
-		return b.String()
+		return doctorRand(n-len(suffix)) + suffix
 	}
-	randBase64 := func(n int) string {
-		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-		var b strings.Builder
-		maxN := big.NewInt(int64(len(alphabet)))
-		for range n {
-			v, err := rand.Int(rand.Reader, maxN)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b.WriteByte(alphabet[v.Int64()])
-		}
-		return b.String()
-	}
-	type sec struct{ value, random string }
-	// random is the secret's random material: the 8-byte-window check looks for it in every output and file.
-	qToken := randBase32(52)
-	pKey := doctorRand(40)
-	gKey := doctorRand(35)
-	aTok := doctorRand(36)
-	fTok := doctorRand(40)
-	cTok := doctorRand(30)
-	gTok := doctorRand(30)
-	cloud := strings.ToUpper(doctorRand(16))
-	pemLine1, pemLine2 := randBase64(64), randBase64(64)
-	bearer := doctorRand(32)
-	basic := randBase64(24)
-	urlPass := doctorRand(20)
-	hi := doctorRand(32)
-	secs := []sec{
+	qToken := strings.ToUpper(doctorRandBase32(52 - len(suffix)))
+	qToken += suffix
+	sk, pKey, ghp, fTok, glp := randPart(40), randPart(35), randPart(36), randPart(40), randPart(30)
+	cloud := strings.ToUpper(randPart(16))
+	pemLine := randPart(64)
+	bearer := randPart(32)
+	basic := randPart(24)
+	urlPass := randPart(20)
+	hi := randPart(32)
+	query := randPart(24)
+	jwt := "eyJ" + randPart(16) + ".eyJ" + randPart(16) + "." + randPart(24)
+	xox := randPart(30)
+	secs = []leakSecret{
 		{"qv_dev_" + qToken, qToken},
-		{"sk-proj-" + pKey, pKey},
-		{"AIza" + gKey, gKey},
-		{"ghp_" + aTok, aTok},
+		{"sk-proj-" + sk, sk},
+		{"AIza" + pKey, pKey},
+		{"ghp_" + ghp, ghp},
 		{"github_pat_" + fTok, fTok},
-		{"xoxb-" + cTok, cTok},
-		{"glpat-" + gTok, gTok},
+		{"glpat-" + glp, glp},
 		{"AKIA" + cloud, cloud},
-		{"-----BEGIN RSA PRIVATE KEY-----\n" + pemLine1 + "\n" + pemLine2 + "\n-----END RSA PRIVATE KEY-----\n", pemLine1 + pemLine2},
+		{"-----BEGIN RSA PRIVATE KEY-----\n" + pemLine + "\n-----END RSA PRIVATE KEY-----\n", pemLine},
 		{"Bearer " + bearer, bearer},
 		{"Basic " + basic, basic},
 		{"https://user:" + urlPass + "@host.example/x", urlPass},
 		{hi, hi},
+		{"https://example.com/cb?token=" + query, query},
+		{jwt, jwt},
+		{"xoxb-" + xox, xox},
 	}
 	v := func(i int) string { return secs[i].value }
-	ocJSON := `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"` + v(1) + `"}},"b":{"headers":{"Authorization":"` + v(9) + `"}}}}`
-	ocJSONC := `{"mcp":{"c":{"environment":{"TOKEN":"` + v(0) + `"}}},"k":"` + v(2) + `"}`
-	claudeJSON := `{"mcpServers":{"x":{"env":{"Y":"` + v(3) + `"},"Authorization":"` + v(12) + `"}}}`
-	settings := `{"env":{"Z":"` + v(4) + `","H":"` + v(10) + `"}}`
-	codexTOML := "[a]\nu = \"" + v(5) + "\"\nv = \"" + v(6) + "\"\nw = \"" + v(7) + "\"\nk = '''" + v(8) + "'''\ndsn = \"" + v(11) + "\"\n"
+	ocJSON := `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"` + v(1) + `"}},"b":{"headers":{"Authorization":"` + v(8) + `"}}}}`
+	ocJSONC := `{"mcp":{"c":{"environment":{"TOKEN":"` + v(0) + `"}}},"k":"` + v(2) + `","u":"` + v(12) + `"}`
+	claudeJSON := `{"mcpServers":{"x":{"env":{"Y":"` + v(3) + `"},"Authorization":"` + v(11) + `"}}}`
+	settings := `{"env":{"H":"` + v(9) + `"},"jwt":"` + v(13) + `"}`
+	codexTOML := "[a]\nu = \"" + v(4) + "\"\nv = \"" + v(5) + "\"\nw = \"" + v(14) + "\"\nk = " + "'''" + v(7) + "'''" +
+		"\ndsn = \"" + v(10) + "\"\ncloud = \"" + v(6) + "\"\n"
 	paths := map[string]string{
 		c.home(".config/opencode/opencode.json"):  ocJSON,
 		c.home(".config/opencode/opencode.jsonc"): ocJSONC,
@@ -684,13 +677,14 @@ func TestDoctorSecretsLeak(t *testing.T) {
 	for p, content := range paths {
 		c.sb.WriteFile(t, p, content)
 	}
+	var mainDoc doctorDoc
 	for _, args := range [][]string{{"doctor"}, {"doctor", "--json"}, {"doctor", "--fix"}, {"doctor", "--json", "--fix"}} {
 		out, errOut, code := c.run(args...)
 		if code != 1 {
 			t.Fatalf("%v: exit %d, want 1\n%s%s", args, code, out, errOut)
 		}
-		if !strings.Contains(out+errOut, "NOTES_TOKEN") || !strings.Contains(out+errOut, "a.u") {
-			t.Errorf("%v: the secret key paths are missing from the output:\n%s", args, out)
+		if args[len(args)-1] == "--json" {
+			mainDoc = parseDoctor(t, out)
 		}
 	}
 	// A malformed config holding a secret: the error must not quote it.
@@ -700,11 +694,9 @@ func TestDoctorSecretsLeak(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("malformed config doctor: exit %d\n%s%s", code, out, errOut)
 	}
-	doc := parseDoctor(t, out)
-	un := doc.check("secrets").findings("unreadable_config")
-	if len(un) != 1 || un[0].Message != "isn't valid JSON" {
-		t.Errorf("unreadable_config = %+v", un)
-	}
+	finalDoc := parseDoctor(t, out)
+	mainFindings = mainDoc.check("secrets").findings("plain_text_secret")
+	finalFindings = finalDoc.check("secrets").findings("plain_text_secret")
 
 	// Collect everything that could hold a value.
 	var blobs []string
@@ -724,18 +716,106 @@ func TestDoctorSecretsLeak(t *testing.T) {
 	if rep, err := json.Marshal(c.srv.Reports()); err == nil {
 		blobs = append(blobs, string(rep))
 	}
-	for _, s := range secs {
-		for _, blob := range blobs {
-			if strings.Contains(blob, s.value) {
-				t.Fatalf("a secret value leaked into the output or state")
+	return strings.Join(blobs, "\n\x00\n"), mainFindings, finalFindings, secs
+}
+
+// doctorRandBase32 returns n random upper-case base32 characters (A-Z, 2-7).
+func doctorRandBase32(n int) string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+	var b strings.Builder
+	maxN := big.NewInt(int64(len(alphabet)))
+	for range n {
+		v, err := rand.Int(rand.Reader, maxN)
+		if err != nil {
+			panic(err)
+		}
+		b.WriteByte(alphabet[v.Int64()])
+	}
+	return b.String()
+}
+
+// secretKinds are all the kind sentences the scanner reports for a plain_text_secret finding.
+var secretKinds = map[string]bool{
+	doctor.KindQuiverToken: true, doctor.KindAPIKey: true, doctor.KindAccessToken: true, doctor.KindCloudKey: true,
+	doctor.KindPrivateKey: true, doctor.KindBearerHeader: true, doctor.KindBasicAuth: true, doctor.KindURLCredential: true,
+	doctor.KindJWT: true, doctor.KindURLQuery: true, doctor.KindArgument: true, doctor.KindHighEntropy: true,
+}
+
+// TestDoctorSecretsLeak: a generated fake secret of every kind in all five config files, through doctor, doctor
+// --json, doctor --fix and doctor --json --fix: every finding is exact (location and kind only, never a value);
+// no secret's value, last 4 characters or 4-byte window of its random part (that a baseline run with different
+// values doesn't hold) appears in the output, quiver's state, the cached manifest or the reports.
+func TestDoctorSecretsLeak(t *testing.T) {
+	baseline, _, _, _ := doctorSecretsLeakRun(t)
+	text, _, finalFindings, secs := doctorSecretsLeakRun(t)
+
+	// Every plain_text_secret finding: the kind sentence, a known key path and the fix text; and the whole list
+	// equals the expected one (sorted by file, then key path).
+	type wantFinding struct{ path, key, message string }
+	want := []wantFinding{
+		{"~/.claude.json", "mcpServers.x.Authorization", doctor.KindHighEntropy},
+		{"~/.claude.json", "mcpServers.x.env.Y", doctor.KindAccessToken},
+		{"~/.claude/settings.json", "env.H", doctor.KindBasicAuth},
+		{"~/.claude/settings.json", "jwt", doctor.KindJWT},
+		{"~/.codex/config.toml", "a.cloud", doctor.KindCloudKey},
+		{"~/.codex/config.toml", "a.dsn", doctor.KindURLCredential},
+		{"~/.codex/config.toml", "a.k", doctor.KindPrivateKey},
+		{"~/.codex/config.toml", "a.u", doctor.KindAccessToken},
+		{"~/.codex/config.toml", "a.v", doctor.KindAccessToken},
+		{"~/.codex/config.toml", "a.w", doctor.KindAccessToken},
+		{"~/.config/opencode/opencode.json", "mcp.a.environment.NOTES_TOKEN", doctor.KindAPIKey},
+		{"~/.config/opencode/opencode.json", "mcp.b.headers.Authorization", doctor.KindBearerHeader},
+		{"~/.config/opencode/opencode.jsonc", "k", doctor.KindAPIKey},
+		{"~/.config/opencode/opencode.jsonc", "mcp.c.environment.TOKEN", doctor.KindQuiverToken},
+		{"~/.config/opencode/opencode.jsonc", "u", doctor.KindURLQuery},
+	}
+	// In the final document settings.json is malformed, so its two findings are gone (an unreadable_config
+	// warning instead).
+	expected := make([]wantFinding, 0, len(want))
+	for _, w := range want {
+		if w.path != "~/.claude/settings.json" {
+			expected = append(expected, w)
+		}
+	}
+	if len(finalFindings) != len(expected) {
+		t.Fatalf("final plain_text_secret findings = %d, want %d:\n%+v", len(finalFindings), len(expected), finalFindings)
+	}
+	expectedSet := map[string]bool{}
+	for i, w := range expected {
+		f := finalFindings[i]
+		if f.Status != "problem" || f.Kind != "plain_text_secret" || f.Path != w.path || f.KeyPath != w.key ||
+			f.Message != w.message || f.Fix != doctor.SecretFix || f.Target != "" || f.ItemKind != "" || f.Fixable {
+			t.Errorf("finding %d = %+v, want %s %s %q with SecretFix", i, f, w.path, w.key, w.message)
+		}
+		if !secretKinds[f.Message] {
+			t.Errorf("finding %d message %q is not a kind sentence", i, f.Message)
+		}
+		expectedSet[w.path+"\x00"+w.key] = true
+	}
+	finalDocKeys := map[string]bool{}
+	for _, f := range finalFindings {
+		if !expectedSet[f.Path+"\x00"+f.KeyPath] {
+			t.Errorf("unexpected plain_text_secret finding at %s %s", f.Path, f.KeyPath)
+		}
+		finalDocKeys[f.Path+"\x00"+f.KeyPath] = true
+	}
+
+	// Leak checks against the baseline text (same steps with different values).
+	for _, sv := range secs {
+		if strings.Contains(text, sv.value) {
+			t.Fatalf("a secret value leaked into the output, a report or the state directory")
+		}
+		for i := 0; i+4 <= len(sv.random); i++ {
+			w := sv.random[i : i+4]
+			if strings.Contains(baseline, w) {
+				continue
 			}
-			if len(s.random) >= 8 {
-				for i := 0; i+8 <= len(s.random); i++ {
-					if strings.Contains(blob, s.random[i:i+8]) {
-						t.Fatalf("an 8-byte window of a secret's random part leaked into the output or state")
-					}
-				}
+			if strings.Contains(text, w) {
+				t.Fatalf("a 4-byte window of a secret's random part leaked into the output, a report or the state directory")
 			}
+		}
+		if last := sv.value[len(sv.value)-4:]; !strings.Contains(baseline, last) && strings.Contains(text, last) {
+			t.Fatalf("the last 4 characters of a secret leaked into the output, a report or the state directory")
 		}
 	}
 }

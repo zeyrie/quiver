@@ -230,40 +230,131 @@ other = "`+codexSecretF+`"
 	}
 }
 
-// TestSecretsNeverLeak: no secret (nor any 8-byte window of its random part) appears in the scan results, the
-// check built from them, or their JSON.
+// secretFixture is the set of generated fake secrets of every kind, written into the config files of a
+// sandbox, with the expected findings.
+type secretFixture struct {
+	secrets []secretValue
+	found   []SecretFinding
+	problem []ConfigProblem
+}
+
+// secretValue is a generated fake secret and its random part (the part the leak checks look for).
+type secretValue struct {
+	value  string
+	random string
+}
+
+// writeSecretFixture writes a generated fake secret of every kind into the five config files of tp. suffix is
+// the distinctive random tail of every value's random part (e.g. 24 upper-case base32 characters), so a 4-byte
+// window of it can be looked for in the outputs.
+func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths, suffix string) secretFixture {
+	t.Helper()
+	// randPart is the random part with the distinctive suffix at the end.
+	randPart := func(n int) string {
+		if n <= len(suffix) {
+			return suffix[len(suffix)-n:]
+		}
+		return randText(n-len(suffix)) + suffix
+	}
+	pemLine := randPart(64)
+	qToken := randBase32(52-len(suffix)) + suffix
+	// Every value is built from one randPart, so the random part the leak check looks for is the one in the file.
+	sk1, sk2, gh, ghp, xox, glp := randPart(40), randPart(35), randPart(36), randPart(40), randPart(30), randPart(30)
+	ak := strings.ToUpper(randPart(16))
+	bearer, basic, urlPass, hi, query, jwtA, jwtB, jwtC := randPart(32), randPart(24), randPart(20), randPart(32), randPart(24), randPart(16), randPart(16), randPart(24)
+	secrets := []secretValue{
+		{"qv_dev_" + qToken, qToken},
+		{"sk-proj-" + sk1, sk1},
+		{"AIza" + sk2, sk2},
+		{"ghp_" + gh, gh},
+		{"github_pat_" + ghp, ghp},
+		{"xoxb-" + xox, xox},
+		{"glpat-" + glp, glp},
+		{"AKIA" + ak, ak},
+		{"-----BEGIN RSA PRIVATE KEY-----\n" + pemLine + "\n" + pemLine + "\n-----END RSA PRIVATE KEY-----\n", pemLine},
+		{"Bearer " + bearer, bearer},
+		{"Basic " + basic, basic},
+		{"https://user:" + urlPass + "@host.example/x", urlPass},
+		{hi, hi},
+		{"https://example.com/cb?token=" + query, query},
+		{"eyJ" + jwtA + ".eyJ" + jwtB + "." + jwtC, jwtC},
+	}
+	v := func(i int) string { return secrets[i].value }
+	ocJSON := filepath.Join(tp.OpenCodeConfigDir(), "opencode.json")
+	ocJSONC := filepath.Join(tp.OpenCodeConfigDir(), "opencode.jsonc")
+	claudeJSON := tp.ClaudeJSON()
+	settings := filepath.Join(tp.ClaudeDir(), "settings.json")
+	codex := filepath.Join(tp.CodexDir(), "config.toml")
+	sb.WriteFile(t, ocJSON, `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"`+v(1)+`"}},"b":{"headers":{"Authorization":"`+v(9)+`"}}}}`)
+	sb.WriteFile(t, ocJSONC, `{"mcp":{"c":{"environment":{"TOKEN":"`+v(0)+`"}}},"k":"`+v(2)+`","u":"`+v(13)+`"}`)
+	sb.WriteFile(t, claudeJSON, `{"mcpServers":{"x":{"env":{"Y":"`+v(3)+`"},"Authorization":"`+v(12)+`"}}}`)
+	sb.WriteFile(t, settings, `{"env":{"Z":"`+v(4)+`","H":"`+v(10)+`"},"jwt":"`+v(14)+`"}`)
+	sb.WriteFile(t, codex, "[a]\nu = \""+v(5)+"\"\nv = \""+v(6)+"\"\nk = "+"'''"+v(8)+"'''"+"\ndsn = \""+v(11)+"\"\ncloud = \""+v(7)+"\"\n")
+	want := []SecretFinding{
+		{claudeJSON, "mcpServers.x.Authorization", KindHighEntropy},
+		{claudeJSON, "mcpServers.x.env.Y", KindAccessToken},
+		{settings, "env.H", KindBasicAuth},
+		{settings, "env.Z", KindAccessToken},
+		{settings, "jwt", KindJWT},
+		{codex, "a.cloud", KindCloudKey},
+		{codex, "a.dsn", KindURLCredential},
+		{codex, "a.k", KindPrivateKey},
+		{codex, "a.u", KindAccessToken},
+		{codex, "a.v", KindAccessToken},
+		{ocJSON, "mcp.a.environment.NOTES_TOKEN", KindAPIKey},
+		{ocJSON, "mcp.b.headers.Authorization", KindBearerHeader},
+		{ocJSONC, "k", KindAPIKey},
+		{ocJSONC, "mcp.c.environment.TOKEN", KindQuiverToken},
+		{ocJSONC, "u", KindURLQuery},
+	}
+	return secretFixture{secrets: secrets, found: want}
+}
+
+// TestSecretsNeverLeak: the scan returns exactly the expected findings (location and kind only), and no secret
+// (its value, any 4-byte window of its random part that a baseline with different values doesn't hold, or its
+// last 4 characters) appears in the scan results, the check built from them, or their JSON.
 func TestSecretsNeverLeak(t *testing.T) {
 	sb := clienttest.New(t)
 	tp := targetkit.For(sb.Paths)
-	secrets := []string{
-		"sk-proj-" + randText(40),
-		"AIza" + randText(35),
-		"ghp_" + randText(36),
-		"github_pat_" + randText(40),
-		"xoxb-" + randText(30),
-		"glpat-" + randText(30),
-		"AKIA" + strings.ToUpper(randHex(16)),
-		"-----BEGIN RSA PRIVATE KEY-----",
-		"Bearer " + randText(32),
-		"Basic " + randBase64(24),
-		"https://user:" + randText(20) + "@host.example/x",
-		randText(32),
-		"qv_dev_" + randBase32(52),
-	}
-	// High-entropy values go under secret-looking keys; a header goes under a generic one.
-	sb.WriteFile(t, filepath.Join(tp.OpenCodeConfigDir(), "opencode.json"),
-		`{"mcp":{"notes":{"environment":{"NOTES_TOKEN":"`+secrets[0]+`","API_KEY":"`+secrets[11]+`"}}}}`)
-	sb.WriteFile(t, filepath.Join(tp.OpenCodeConfigDir(), "opencode.jsonc"),
-		`{"mcp":{"s":{"headers":{"Authorization":"`+secrets[8]+`","X":"`+secrets[9]+`"}},"q":"`+secrets[10]+`"}}`)
-	sb.WriteFile(t, tp.ClaudeJSON(), `{"mcpServers":{"x":{"env":{"Y":"`+secrets[2]+`"},"Authorization":"`+secrets[12]+`"}}}`)
-	sb.WriteFile(t, filepath.Join(tp.ClaudeDir(), "settings.json"), `{"env":{"Z":"`+secrets[1]+`"}}`)
-	sb.WriteFile(t, filepath.Join(tp.CodexDir(), "config.toml"),
-		"[a]\nt = \""+secrets[3]+"\"\n[h]\nx = \""+secrets[4]+"\"\ny = \""+secrets[5]+"\"\nz = \""+secrets[6]+"\"\nk = \""+secrets[7]+"\"\n")
+	fx := writeSecretFixture(t, sb, tp, strings.ToUpper(randBase32(24)))
 	found, problems := ScanSecrets(ConfigFiles(tp))
-	if len(problems) != 0 || len(found) != len(secrets) {
-		t.Fatalf("found %d, problems %+v; want %d findings", len(found), problems, len(secrets))
+	if len(problems) != 0 {
+		t.Fatalf("problems = %+v, want none", problems)
+	}
+	if len(found) != len(fx.found) {
+		t.Fatalf("found %d, want %d:\n%+v\n%+v", len(found), len(fx.found), found, fx.found)
+	}
+	for i := range fx.found {
+		if found[i] != fx.found[i] {
+			t.Errorf("finding %d = %+v, want %+v", i, found[i], fx.found[i])
+		}
 	}
 	c := SecretsCheck(sb.Paths.Home, found, problems)
+	if c.Status != StatusProblem || c.Summary != "15 plain-text secrets found in 5 files" {
+		t.Errorf("check = %s %q", c.Status, c.Summary)
+	}
+	kinds := map[string]bool{}
+	for _, k := range []string{KindQuiverToken, KindAPIKey, KindAccessToken, KindCloudKey, KindPrivateKey, KindBearerHeader, KindBasicAuth, KindURLCredential, KindJWT, KindURLQuery, KindArgument, KindHighEntropy} {
+		kinds[k] = true
+	}
+	for _, f := range c.Findings {
+		if f.Status != StatusProblem || f.Kind != KindPlainTextSecret || f.Fix != SecretFix || !kinds[f.Message] || f.Path == "" || f.KeyPath == "" {
+			t.Errorf("finding = %+v, want a plain_text_secret with a kind message and SecretFix", f)
+		}
+	}
+
+	// Baseline: the same fixture with different random values, so a window that also occurs there (a common
+	// 4-character run of base62) isn't evidence of a leak.
+	sb2 := clienttest.New(t)
+	fx2 := writeSecretFixture(t, sb2, targetkit.For(sb2.Paths), strings.ToUpper(randBase32(24)))
+	found2, _ := ScanSecrets(ConfigFiles(targetkit.For(sb2.Paths)))
+	c2 := SecretsCheck(sb2.Paths.Home, found2, nil)
+	b2, err := json.Marshal(c2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := fmt.Sprintf("%+v", found2) + fmt.Sprintf("%+v", c2) + string(b2)
+
 	var blobs []string
 	blobs = append(blobs, fmt.Sprintf("%+v", found), fmt.Sprintf("%+v", c))
 	b, err := json.Marshal(c)
@@ -271,32 +362,26 @@ func TestSecretsNeverLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	blobs = append(blobs, string(b))
-	for _, secret := range secrets {
-		random := secretRandomPart(secret)
+	for _, sv := range fx.secrets {
 		for _, blob := range blobs {
-			if strings.Contains(blob, secret) {
+			if strings.Contains(blob, sv.value) {
 				t.Fatalf("the secret value appeared in the output: %s", blob)
 			}
-			for i := 0; i+8 <= len(random); i++ {
-				if strings.Contains(blob, random[i:i+8]) {
-					t.Fatalf("an 8-byte window of the secret's random part appeared in the output: %s", blob)
+			for i := 0; i+4 <= len(sv.random); i++ {
+				w := sv.random[i : i+4]
+				if strings.Contains(baseline, w) {
+					continue
 				}
+				if strings.Contains(blob, w) {
+					t.Fatalf("a 4-byte window of a secret's random part appeared in the output: %s", blob)
+				}
+			}
+			if last := sv.random[len(sv.random)-4:]; !strings.Contains(baseline, last) && strings.Contains(blob, last) {
+				t.Fatalf("the last 4 characters of a secret appeared in the output: %s", blob)
 			}
 		}
 	}
-}
-
-// secretRandomPart is the random text of a generated fake secret (after its prefix or scheme).
-func secretRandomPart(secret string) string {
-	if secret == "-----BEGIN RSA PRIVATE KEY-----" {
-		return secret
-	}
-	for _, p := range []string{"sk-proj-", "sk-", "xoxb-", "xoxp-", "ghp_", "github_pat_", "glpat-", "AIza", "Bearer ", "Basic "} {
-		if strings.HasPrefix(secret, p) {
-			return secret[len(p):]
-		}
-	}
-	return secret
+	_ = fx2
 }
 
 // TestSecretsCheck: the check builder's status, messages and summary; info never raises a status.
@@ -379,5 +464,153 @@ func TestScanSecretsFIFO(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("ScanSecrets hung on a FIFO")
+	}
+}
+
+// TestClassifyFalsePositives (R4): placeholders in token shapes, references in headers, keys that name hashes
+// or ids or public keys, UUIDs and lowercase hex, and "key" only as a word of the key.
+func TestClassifyFalsePositives(t *testing.T) {
+	neg := []struct{ name, key, value string }{
+		{"your placeholder in sk-", "apiKey", "sk-your-key-here-xxxxxxxxxxxx"},
+		{"replace me placeholder in sk-", "apiKey", "sk-REPLACE_ME_xxxxxxxxxxxxxxxxxxxxxx"},
+		{"replace_me placeholder", "key", "sk-replace_me_0123456789abcdefghij"},
+		{"placeholder in ghp_", "token", "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
+		{"reference in bearer", "Authorization", "Bearer $MY_TOKEN"},
+		{"reference in basic", "Authorization", "Basic " + "abcdefgh" + "$TOKEN" + "abcdefgh"},
+		{"hash key", "commit_hash", randText(32)},
+		{"id key", "request_id", randText(32)},
+		{"uuid key", "trace_uuid", randText(32)},
+		{"publicKey", "publicKey", randText(32)},
+		{"public_key", "public_key", randText(32)},
+		{"pubkey", "pubkey", randText(32)},
+		{"monkey", "monkey", randText(32)},
+		{"hotkey", "hotkey", randText(32)},
+		{"keyboard", "keyboard", randText(32)},
+		{"keymap", "keymap", randText(32)},
+		{"uuid value", "token", "550e8400-e29b-41d4-a716-446655440000"},
+		{"lowercase hex value", "token", randHex(40)},
+		{"short argument value", "args", "--token"},
+	}
+	for _, tc := range neg {
+		if kind, ok := classify(tc.key, tc.value); ok {
+			t.Errorf("%s: classify(%q, <%d chars>) = %q, want no finding", tc.name, tc.key, len(tc.value), kind)
+		}
+	}
+	// "key" as a word or segment still counts (and other secret words as substrings).
+	for _, key := range []string{"key", "apiKey", "api_key", "x-api-key", "signingKey", "APIKey", "KEY"} {
+		if kind, ok := classify(key, randText(32)); !ok || kind != KindHighEntropy {
+			t.Errorf("classify(%q, random) = %q, %v; want %q", key, kind, ok, KindHighEntropy)
+		}
+	}
+	// A value that is a UUID or lowercase hex is not a secret even under a secret-looking key.
+	// (Covered above with "token"; here a random 32-char value under the same key still is.)
+	if _, ok := classify("token", randText(32)); !ok {
+		t.Error("a random value under token was not reported")
+	}
+}
+
+// TestClassifyFalseNegatives (R5): credential-named command-line arguments, signed web tokens, and secrets in
+// URL query parameters.
+func TestClassifyFalseNegatives(t *testing.T) {
+	// URL query parameters.
+	for _, tc := range []struct{ name, value string }{
+		{"token query", "https://example.com/callback?token=" + randText(24)},
+		{"api key query", "https://example.com/x?api_key=" + randText(24) + "&other=1"},
+		{"key query", "https://example.com/x?x=1&key=" + randText(24)},
+		{"password query", "https://example.com/x?user=a&password=" + randText(24)},
+		{"sig query", "https://example.com/x?sig=" + randText(24)},
+	} {
+		if kind, ok := classify("url", tc.value); !ok || kind != KindURLQuery {
+			t.Errorf("%s: classify(url, ...) = %q, %v; want %q", tc.name, kind, ok, KindURLQuery)
+		}
+	}
+	for _, tc := range []struct{ name, value string }{
+		{"short query value", "https://example.com/x?token=abc"},
+		{"env ref query", "https://example.com/x?token=$TOKEN"},
+		{"braced env ref query", "https://example.com/x?token=${TOKEN}"},
+		{"placeholder query", "https://example.com/x?token=YOUR_TOKEN_HERE"},
+		{"file ref query", "https://example.com/x?token={file:~/token}"},
+		{"no query", "https://example.com/x"},
+	} {
+		if kind, ok := classify("url", tc.value); ok {
+			t.Errorf("%s: classify(url, %q) = %q, want no finding", tc.name, tc.value, kind)
+		}
+	}
+	// Signed web tokens, under any key.
+	jwt := "eyJ" + randText(16) + ".eyJ" + randText(16) + "." + randText(24)
+	if _, ok := classify("value", "Bearer "+jwt); !ok {
+		t.Error("JWT in a bearer header not reported")
+	}
+	if kind, ok := classify("value", jwt); !ok || kind != KindJWT {
+		t.Errorf("classify(value, JWT) = %q, %v; want %q", kind, ok, KindJWT)
+	}
+
+	// Argument values in a JSON array of strings.
+	argSecret := randText(24)
+	doc := `{"command": ["run", "--token", "` + argSecret + `"], "other": ["x", "--api-key=` + randText(24) + `"]}`
+	fs, problem := scanJSON([]byte(doc))
+	if problem != "" {
+		t.Fatalf("scanJSON problem = %q", problem)
+	}
+	got := map[string]bool{}
+	for _, f := range fs {
+		got[f.keyPath+"|"+f.kind] = true
+	}
+	if !got["command.#2|"+KindArgument] || !got["other.#1|"+KindArgument] {
+		t.Errorf("JSON argument findings = %+v (found %v), want command.#2 and other.#1 as %q", fs, got, KindArgument)
+	}
+	// Negatives in arguments.
+	negDoc := `{"command": ["--token", "$MY_TOKEN", "--password", "short", "--secret", "YOUR_SECRET_HERE", "--api-key", "{file:~/key}", "--token=abc"]}`
+	fs, _ = scanJSON([]byte(negDoc))
+	for _, f := range fs {
+		if f.kind == KindArgument {
+			t.Errorf("argument %s reported for a non-secret value: %+v", f.keyPath, f)
+		}
+	}
+	// TOML arrays of strings: the same rules.
+	tomlDoc := "[mcp_servers.x]\ncommand = \"x\"\nargs = [\"--access-token\", \"" + argSecret + "\"]\n"
+	fs, problem = scanTOML([]byte(tomlDoc))
+	if problem != "" {
+		t.Fatalf("scanTOML problem = %q", problem)
+	}
+	foundArg := false
+	for _, f := range fs {
+		if f.keyPath == "mcp_servers.x.args.#1" && f.kind == KindArgument {
+			foundArg = true
+		}
+	}
+	if !foundArg {
+		t.Errorf("TOML argument findings = %+v, want mcp_servers.x.args.#1 as %q", fs, KindArgument)
+	}
+}
+
+// TestSecretKeyPathRedacted (N6): a key path segment that is itself a secret (a token, a signed web token, a URL
+// with credentials, a secret query parameter) is replaced by <redacted>.
+func TestSecretKeyPathRedacted(t *testing.T) {
+	secretKeySeg := "sk-proj-" + randText(40)
+	jwt := "eyJ" + randText(16) + ".eyJ" + randText(16) + "." + randText(24)
+	urlKey := "https://user:" + randText(20) + "@host.example/x"
+	queryKey := "https://host.example/x?token=" + randText(24)
+	value := randText(32)
+	doc := `{"mcp": {"` + secretKeySeg + `": {"token": "` + value + `"}, "` + jwt + `": {"token": "` + value + `"}, "` +
+		urlKey + `": {"token": "` + value + `"}, "` + queryKey + `": {"token": "` + value + `"}}}`
+	fs, problem := scanJSON([]byte(doc))
+	if problem != "" {
+		t.Fatalf("scanJSON problem = %q", problem)
+	}
+	want := []string{"mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token"}
+	if len(fs) != len(want) {
+		t.Fatalf("findings = %+v, want %d", fs, len(want))
+	}
+	for i, f := range fs {
+		if f.keyPath != want[i] {
+			t.Errorf("finding %d key path = %q, want %q", i, f.keyPath, want[i])
+		}
+	}
+	joined := strings.Join([]string{fs[0].keyPath, fs[1].keyPath, fs[2].keyPath, fs[3].keyPath}, " ")
+	for _, bad := range []string{secretKeySeg, jwt, urlKey, queryKey, randText(0)} {
+		if bad != "" && strings.Contains(joined, bad) {
+			t.Errorf("key path holds the secret segment %q", bad)
+		}
 	}
 }

@@ -76,6 +76,9 @@ const ( // #nosec G101 -- these are messages about secrets, not credentials
 	KindBearerHeader  = "bearer token in a header value"
 	KindBasicAuth     = "basic-auth credentials in a header value"
 	KindURLCredential = "password in a URL"
+	KindJWT           = "looks like a signed web token"
+	KindURLQuery      = "secret in a URL query parameter"
+	KindArgument      = "secret passed as a command-line argument"
 	KindHighEntropy   = "high-entropy value in a secret-looking field"
 )
 
@@ -221,6 +224,21 @@ func walk(path []string, v any, out *[]finding) {
 			walk(append(path, k), val[k], out)
 		}
 	case []any:
+		strs := make([]string, 0, len(val))
+		allStr := len(val) > 0
+		for i, e := range val {
+			if s, ok := e.(string); ok {
+				strs = append(strs, s)
+			} else {
+				allStr = false
+			}
+			walk(append(path, "#"+strconv.Itoa(i)), e, out)
+		}
+		if allStr {
+			walkStringArray(path, strs, out)
+		}
+	case []string:
+		walkStringArray(path, val, out)
 		for i, e := range val {
 			walk(append(path, "#"+strconv.Itoa(i)), e, out)
 		}
@@ -246,12 +264,30 @@ func joinKeyPath(path []string) string {
 		if i > 0 {
 			b.WriteByte('.')
 		}
-		if needsQuote(seg) {
+		switch {
+		case secretSegment(seg):
+			// A key that is itself a secret (a token used as a key, a URL with a password, a secret query
+			// parameter): its text never reaches a finding, the report or the output.
+			seg = "<redacted>"
+		case needsQuote(seg):
 			seg = strconv.Quote(seg)
 		}
 		b.WriteString(seg)
 	}
 	return truncateBytes(b.String(), maxKeyPathBytes)
+}
+
+// secretSegment reports whether a key path segment is itself a secret: it matches a secret shape (including a
+// URL with credentials and a signed web token) or has a secret URL query parameter.
+func secretSegment(seg string) bool {
+	if strings.HasPrefix(seg, "#") {
+		return false // an array index
+	}
+	if kind, tok := matchShape(seg); kind != "" && tok != "" && !isPlaceholder(tok) {
+		return true
+	}
+	_, ok := matchURLQuery(seg)
+	return ok
 }
 
 func needsQuote(seg string) bool {
@@ -319,7 +355,28 @@ var envRef = func(value string) bool {
 }
 
 // placeholderWords make a value a placeholder rather than a secret.
-var placeholderWords = []string{"your", "example", "changeme", "placeholder", "xxxx", "<", ">"}
+var placeholderWords = []string{"your", "example", "changeme", "placeholder", "xxxx", "replace", "<", ">"}
+
+// isReference reports whether value is a reference to a secret elsewhere rather than a secret: quiver's own
+// {file:…} and {env:…}, ${…} expansion, or a bare $NAME.
+func isReference(value string) bool {
+	return strings.Contains(value, "{file:") || strings.Contains(value, "{env:") || strings.Contains(value, "${") || envRef(value)
+}
+
+// isPlaceholder reports whether s looks like a placeholder rather than a secret: fewer than 6 distinct
+// characters, one of placeholderWords, or angle brackets.
+func isPlaceholder(s string) bool {
+	if distinct(s) < 6 || strings.ContainsAny(s, "<>") {
+		return true
+	}
+	lower := strings.ToLower(s)
+	for _, w := range placeholderWords {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	return false
+}
 
 // envName is an environment variable NAME (not a value): ^[A-Z][A-Z0-9_]*$.
 func envName(value string) bool {
@@ -344,28 +401,72 @@ func envName(value string) bool {
 var secretFieldWords = []string{"token", "secret", "password", "passwd", "passphrase", "apikey", "accesskey", "privatekey", "authorization", "credential", "bearer"}
 
 // secretKey reports whether key (the last object key the value is under) looks like it holds a credential:
-// lower-case, with "_", "-" and "." removed, it contains a secret word or is/ends with "key".
+// lower-case, with "_", "-" and "." removed, it contains a secret word, or one of its words (split at
+// separators and camelCase boundaries) is "key" (key, apiKey, api_key, x-api-key, signingKey: not monkey,
+// hotkey, keyboard or keymap). Keys that name a hash, id, uuid or a public key never hold a private secret.
 func secretKey(key string) bool {
-	k := strings.ToLower(key)
-	k = strings.NewReplacer("_", "", "-", "", ".", "").Replace(k)
+	k := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
+	if strings.HasSuffix(k, "hash") || strings.HasSuffix(k, "id") || strings.HasSuffix(k, "uuid") ||
+		k == "pubkey" || (strings.HasPrefix(k, "public") && strings.HasSuffix(k, "key")) {
+		return false
+	}
 	for _, w := range secretFieldWords {
 		if strings.Contains(k, w) {
 			return true
 		}
 	}
-	return k == "key" || strings.HasSuffix(k, "key")
+	for _, w := range keyWords(key) {
+		if strings.EqualFold(w, "key") {
+			return true
+		}
+	}
+	return false
+}
+
+// keyWords splits a raw key into words at "_", "-", ".", whitespace and camelCase boundaries (apiKey → api,
+// Key; APIKey → API, Key; x-api-key → x, api, key).
+func keyWords(key string) []string {
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, string(cur))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(key)
+	for i, r := range rs {
+		if r == '_' || r == '-' || r == '.' || unicode.IsSpace(r) {
+			flush()
+			continue
+		}
+		if unicode.IsUpper(r) && len(cur) > 0 {
+			prev := rs[i-1]
+			nextLower := i+1 < len(rs) && unicode.IsLower(rs[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
 }
 
 // classify decides whether a trimmed value under key is a plain-text secret, and which kind.
 func classify(key, value string) (kind string, ok bool) {
 	// 1. References are never secrets.
-	if strings.Contains(value, "{file:") || strings.Contains(value, "{env:") || strings.Contains(value, "${") || envRef(value) {
+	if isReference(value) {
 		return "", false
 	}
-	// 2. Known shapes, any key, first match wins. The token part must have at least 6 distinct characters, else
-	// it's a placeholder (sk-xxxxxxxx…).
-	if kind, tok := matchShape(value); kind != "" && len(tok) > 0 && distinct(tok) >= 6 {
+	// 2. Known shapes, any key, first match wins. The token part must not be a placeholder (sk-xxxxxxxx…,
+	// sk-your-key-here-xxxx…) and must not be a reference (Bearer $MY_TOKEN).
+	if kind, tok := matchShape(value); kind != "" && len(tok) > 0 && !isReference(tok) && !isPlaceholder(tok) {
 		return kind, true
+	}
+	// 2b. A secret in a URL query parameter.
+	if _, ok := matchURLQuery(value); ok {
+		return KindURLQuery, true
 	}
 	// 3. High entropy in a secret-looking field.
 	if secretKey(key) && highEntropyEntitled(value) {
@@ -397,6 +498,54 @@ var shapes = []shape{
 	{KindBearerHeader, regexp.MustCompile(`(?i)^bearer\s+(\S{16,})$`), 1, ""},
 	{KindBasicAuth, regexp.MustCompile(`(?i)^basic\s+([A-Za-z0-9+/=]{16,})$`), 1, ""},
 	{KindURLCredential, regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:([^/\s@]+)@`), 1, "://"},
+	{KindJWT, regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), 0, "eyJ"},
+}
+
+// urlQueryParam matches a URL query parameter whose name is usually a credential.
+var urlQueryParam = regexp.MustCompile(`[?&](?:api[_-]?key|access[_-]?token|token|key|secret|password|sig)=([^&#\s]+)`)
+
+// matchURLQuery returns the value of the first secret URL query parameter in value that isn't a reference or
+// placeholder and is at least 8 characters long.
+func matchURLQuery(value string) (string, bool) {
+	if !strings.Contains(value, "?") && !strings.Contains(value, "&") {
+		return "", false
+	}
+	for _, m := range urlQueryParam.FindAllStringSubmatch(value, -1) {
+		v := m[1]
+		if len(v) >= 8 && !isReference(v) && !isPlaceholder(v) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// argFlag matches a command-line flag whose name is usually a credential.
+var argFlag = regexp.MustCompile(`(?i)^--?(api[-_]?key|access[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret)$`)
+
+// argFlagValue matches --name=VALUE for such a flag and captures VALUE.
+var argFlagValue = regexp.MustCompile(`(?i)^--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret)=(.+)$`)
+
+// argumentSecret reports whether a value passed to a credential-named command-line flag is a secret: at least
+// 8 characters, not a reference, not an environment variable name and not a placeholder.
+func argumentSecret(value string) bool {
+	value = strings.TrimSpace(value)
+	return len(value) >= 8 && !isReference(value) && !envName(value) && !isPlaceholder(value)
+}
+
+// walkStringArray reports credential-named command-line arguments: the value after a flag (--token VALUE) and
+// the value of --token=VALUE. The finding's key path is the array element holding the value (…args.#3).
+func walkStringArray(path []string, items []string, out *[]finding) {
+	for i, item := range items {
+		if m := argFlagValue.FindStringSubmatch(item); m != nil {
+			if argumentSecret(m[1]) {
+				*out = append(*out, finding{keyPath: joinKeyPath(append(append([]string(nil), path...), "#"+strconv.Itoa(i))), kind: KindArgument})
+			}
+			continue
+		}
+		if argFlag.MatchString(item) && i+1 < len(items) && argumentSecret(items[i+1]) {
+			*out = append(*out, finding{keyPath: joinKeyPath(append(append([]string(nil), path...), "#"+strconv.Itoa(i+1))), kind: KindArgument})
+		}
+	}
 }
 
 // matchShape returns the kind of the first shape value matches and the token part to check for distinctness.
@@ -437,11 +586,21 @@ func distinct(s string) int {
 	return len(seen)
 }
 
+// uuidValue and hexValue are values that look random but name things (a UUID, a hash or commit id), so the
+// entropy rule skips them.
+var (
+	uuidValue = regexp.MustCompile(`^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$`)
+	hexValue  = regexp.MustCompile(`^[0-9a-f]+$`)
+)
+
 // highEntropyEntitled reports whether value could be a high-entropy secret in a secret-looking field: length ≥
-// 20, no whitespace, no "://", not a path, not an env var name, not a placeholder, at least 2 of lower/upper/
-// digit, and Shannon entropy ≥ 3.5 bits per character.
+// 20, no whitespace, no "://", not a path, not an env var name, not a placeholder, not a UUID or lower-case
+// hex, at least 2 of lower/upper/digit, and Shannon entropy ≥ 3.5 bits per character.
 func highEntropyEntitled(value string) bool {
 	if len(value) < 20 {
+		return false
+	}
+	if uuidValue.MatchString(value) || hexValue.MatchString(value) {
 		return false
 	}
 	for _, r := range value {
