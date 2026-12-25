@@ -13,13 +13,14 @@ import (
 )
 
 // CreateOwner and CreateMember run the NewAccount hook once each, inside the account's transaction, with the new
-// user's ID, after the user row exists and before the user.created event.
+// user's ID, after the user row and the user.created event exist.
 func TestNewAccountHookRunsForNewUsers(t *testing.T) {
 	type call struct {
 		userID uuid.UUID
 		// The user row is visible in the hook's transaction: it was written before the hook ran.
 		userInTx bool
-		// Event kinds recorded for the user so far: none, because user.created comes after the hook.
+		// Event kinds recorded for the user so far: user.created alone, because the hook runs after it (the
+		// setup link is issued after the hook).
 		eventsSoFar []string
 	}
 	var calls []call
@@ -57,11 +58,11 @@ func TestNewAccountHookRunsForNewUsers(t *testing.T) {
 		if !c.userInTx {
 			t.Errorf("call %d: the user row isn't visible in the hook's transaction", i)
 		}
-		if len(c.eventsSoFar) != 0 {
-			t.Errorf("call %d: events before the hook = %v, want none (user.created comes after it)", i, c.eventsSoFar)
+		if len(c.eventsSoFar) != 1 || c.eventsSoFar[0] != auth.EventUserCreated {
+			t.Errorf("call %d: events before the hook = %v, want [%s] (user.created is recorded before it)", i, c.eventsSoFar, auth.EventUserCreated)
 		}
 	}
-	// user.created is recorded after the hook (so the hook saw no events for the user), then the setup link.
+	// user.created is recorded before the hook, then the setup link.
 	for _, u := range []uuid.UUID{owner.User.ID, member.User.ID} {
 		want := []string{auth.EventUserCreated, auth.EventLinkIssued}
 		if kinds := eventKinds(t, f, u); len(kinds) != len(want) || kinds[0] != want[0] || kinds[1] != want[1] {
