@@ -364,6 +364,24 @@ describe('new skill', () => {
     expect(fromText(sent[0].files[0].content_base64)).toBe('the skill')
   })
 
+  it('shows the error and reads nothing when the chosen folder is over the limits', async () => {
+    mockApi({})
+    const { user } = renderApp('/skills/new')
+    await screen.findByRole('heading', { name: 'New skill' })
+    const big = new File(['x'], 'big.bin')
+    Object.defineProperty(big, 'size', { value: 5 * 1024 * 1024 + 1 })
+    Object.defineProperty(big, 'webkitRelativePath', { value: 'my-skill/big.bin' })
+    // arrayBuffer would throw if the page tried to read the oversized file.
+    big.arrayBuffer = () => {
+      throw new Error('a file was read')
+    }
+    await user.upload(screen.getByLabelText('Folder'), [big])
+    expect(await screen.findByText('A file is over 5 MB: big.bin.')).toBeTruthy()
+    // Nothing was listed and no request went out.
+    expect(screen.queryByLabelText('Include big.bin')).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Slug' })).toBeTruthy()
+  })
+
   it('stays on the page with warnings and a link when the create has warnings', async () => {
     mockApi({
       'POST /api/v1/skills': () =>

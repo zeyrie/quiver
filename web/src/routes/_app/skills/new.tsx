@@ -40,7 +40,7 @@ function NewSkill() {
   const [folder, setFolder] = useState<UploadFile[] | null>(null)
   const [archive, setArchive] = useState<File | null>(null)
   const [modes, setModes] = useState<Record<string, Mode>>({})
-  const [localError, setLocalError] = useState<string | null>(null)
+  const [localError, setLocalError] = useState<Error | null>(null)
   const [pushed, setPushed] = useState<Pushed | null>(null)
 
   const create = useMutation({
@@ -74,7 +74,7 @@ function NewSkill() {
       setFolder(read.files)
       if (!slug && read.folderName) setSlug(slugFromName(read.folderName))
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'The folder could not be read.')
+      setLocalError(err instanceof Error ? err : new Error('The folder could not be read.'))
     }
   }
 
@@ -112,7 +112,7 @@ function NewSkill() {
           setLocalError(null)
           setPushed(null)
           if (!SLUG_RE.test(slug) || slug.length > 64) {
-            setLocalError('Use lowercase letters, digits and single hyphens, at most 64 characters.')
+            setLocalError(new Error('Use lowercase letters, digits and single hyphens, at most 64 characters.'))
             return
           }
           create.mutate()

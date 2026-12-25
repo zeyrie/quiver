@@ -20,6 +20,28 @@ describe('filesFromFolder', () => {
     expect(new TextDecoder().decode(files[0].bytes)).toBe('skill')
   })
 
+  it('refuses a folder over the server limits before reading any file', async () => {
+    // Fake Files with just a name and a size whose arrayBuffer throws if it is ever called.
+    const unreadable = (path: string, size: number): File => {
+      const file = new File([], path.split('/').pop() ?? path)
+      Object.defineProperty(file, 'size', { value: size })
+      Object.defineProperty(file, 'webkitRelativePath', { value: path })
+      file.arrayBuffer = () => {
+        throw new Error('a file was read')
+      }
+      return file
+    }
+    const tooMany = Array.from({ length: 1001 }, (_, i) => unreadable(`s/f${i}.txt`, 1))
+    await expect(filesFromFolder(tooMany)).rejects.toThrow('More than 1000 files.')
+    await expect(filesFromFolder([unreadable('s/SKILL.md', 5 * 1024 * 1024 + 1)])).rejects.toThrow('A file is over 5 MB: SKILL.md.')
+    // 11 files of 5 MB each: 55 MB in total, every file under 5 MB.
+    const eleven = Array.from({ length: 11 }, (_, i) => unreadable(`s/f${i}.bin`, 5 * 1024 * 1024))
+    await expect(filesFromFolder(eleven)).rejects.toThrow('The skill is over 50 MB.')
+    // Exactly at the limits is accepted (10 files of 5 MB = 50 MB), and then the files are read.
+    const atLimit = Array.from({ length: 10 }, (_, i) => unreadable(`s/f${i}.bin`, 5 * 1024 * 1024))
+    await expect(filesFromFolder(atLimit)).rejects.toThrow('a file was read')
+  })
+
   it('leaves .DS_Store and __MACOSX/ unchecked instead of dropping them', async () => {
     const { files } = await filesFromFolder([
       fakeFile('my-skill/SKILL.md', 'skill'),

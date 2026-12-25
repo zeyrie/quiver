@@ -20,13 +20,28 @@ export function isIgnoredUploadPath(path: string): boolean {
   return path === '__MACOSX' || path.startsWith('__MACOSX/')
 }
 
+// The server's skill limits (docs/04-api.md#skills): 5 MB per file, 50 MB per skill, 1000 files. Checked before
+// anything is read so a huge folder isn't loaded into memory only to be refused on upload; the server stays the
+// authority.
+export const MAX_FILE_BYTES = 5 * 1024 * 1024
+export const MAX_SKILL_BYTES = 50 * 1024 * 1024
+export const MAX_FILES = 1000
+
 /**
  * Reads a chosen folder: `webkitRelativePath` is `my-skill/SKILL.md`; the first component is the folder's name
  * and is stripped. Every file is listed; ignored ones start unchecked. Browsers can't read the executable bit,
- * so every file starts 0644.
+ * so every file starts 0644. Throws with a readable message, before reading any file, when the folder breaks the
+ * server's limits.
  */
 export async function filesFromFolder(fileList: FileList | File[]): Promise<FolderUpload> {
   const files = Array.from(fileList)
+  if (files.length > MAX_FILES) throw new Error('More than 1000 files.')
+  let total = 0
+  for (const file of files) {
+    if (file.size > MAX_FILE_BYTES) throw new Error(`A file is over 5 MB: ${file.name}.`)
+    total += file.size
+  }
+  if (total > MAX_SKILL_BYTES) throw new Error('The skill is over 50 MB.')
   const out: UploadFile[] = []
   let folderName = ''
   for (const file of files) {
