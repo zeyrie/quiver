@@ -356,6 +356,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/grants/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a pending grant by its user code
+         * @description Needs TOTP step-up (403 step_up_required). The machine picks up its token on its next call.
+         */
+        post: operations["approve-machine-grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deny a pending grant by its user code */
+        post: operations["deny-machine-grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/grants/find": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find a pending grant of one of your machines by its user code
+         * @description A wrong, expired, decided or another user's code is 404.
+         */
+        post: operations["find-machine-grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/instructions": {
         parameters: {
             query?: never;
@@ -461,6 +518,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/machines/me/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask for a short-lived access token (machine token)
+         * @description For `quiver import`: a library:write token that may also move this machine to the named profile. The owner approves it in the console with TOTP step-up within 10 minutes, using the user code. The machine's earlier open grants end.
+         */
+        post: operations["request-machine-grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/me/grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * End one of this machine's grants (machine token)
+         * @description The token stops working at once. Ending an ended grant changes nothing.
+         */
+        delete: operations["revoke-machine-grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/me/grants/{id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pick up a grant's access token (machine token)
+         * @description 428 authorization_pending: ask again after `interval` seconds. 410 expired_token. 403 access_denied. 400 invalid_grant: already picked up or revoked. The first call after approval returns the token, only once; it works for an hour.
+         */
+        post: operations["pick-up-machine-grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/machines/me/manifest": {
         parameters: {
             query?: never;
@@ -515,7 +632,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename a machine or move it to another profile */
+        /**
+         * Rename a machine or move it to another profile
+         * @description A signed-in user may rename any of their machines or move it to another of their profiles. A machine grant's access token (qv_pat_…) may only move the machine that asked for the grant to the profile the grant names.
+         */
         patch: operations["update-machine"];
         trace?: never;
     };
@@ -1029,6 +1149,78 @@ export interface components {
             current: components["schemas"]["SkillVersionResponse"];
             skill: components["schemas"]["SkillResponse"];
         };
+        GrantCodeInputBody: {
+            /**
+             * @description The code the CLI shows; case, spaces and dashes don't matter
+             * @example KXQM-BTRD
+             */
+            user_code: string;
+        };
+        GrantHolder: {
+            hostname: string;
+            label: string;
+            platform: string;
+        };
+        GrantInfo: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            decided_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the request expires; once issued, when the token stops working
+             */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            issued_at: string | null;
+            /** @description The machine that asked */
+            machine: components["schemas"]["GrantHolder"];
+            /** Format: uuid */
+            machine_id: string;
+            /** @description The profile slug the machine may move itself to with the token (import creates it) */
+            profile: string;
+            /** @enum {string} */
+            purpose: "import";
+            /** @enum {string} */
+            status: "pending" | "approved" | "denied" | "issued" | "revoked" | "expired";
+        };
+        GrantOutputBody: {
+            grant: components["schemas"]["GrantInfo"];
+        };
+        GrantStarted: {
+            /**
+             * Format: int64
+             * @description Seconds until the request expires
+             */
+            expires_in: number;
+            grant: components["schemas"]["GrantInfo"];
+            /**
+             * Format: int64
+             * @description Seconds to wait between pickups
+             */
+            interval: number;
+            /**
+             * @description Code the person types or checks in the console
+             * @example KXQM-BTRD
+             */
+            user_code: string;
+            /** @description The console page that approves grants */
+            verification_uri: string;
+            /** @description The same page with the user code filled in */
+            verification_uri_complete: string;
+        };
+        GrantToken: {
+            /**
+             * Format: int64
+             * @description Seconds until the token stops working
+             */
+            expires_in: number;
+            scopes: string[];
+            /** @description The access token (qv_pat_…). Keep it in memory only; it is never shown again */
+            token: string;
+        };
         InstructionResponse: {
             /** Format: date-time */
             created_at: string;
@@ -1337,6 +1529,12 @@ export interface components {
             /** @description Shortened to ~/… */
             path: string;
             target: string;
+        };
+        RequestGrantInputBody: {
+            /** @description Slug of the profile the machine will move itself to (it need not exist yet) */
+            profile: string;
+            /** @enum {string} */
+            purpose: "import";
         };
         RestoreSkillInputBody: {
             /** @description A short note for the new version */
@@ -2399,6 +2597,168 @@ export interface operations {
             };
         };
     };
+    "approve-machine-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantCodeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "deny-machine-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantCodeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "find-machine-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrantCodeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-instructions": {
         parameters: {
             query?: never;
@@ -2650,6 +3010,180 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "request-machine-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestGrantInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantStarted"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "revoke-machine-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "pick-up-machine-grant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantToken"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -88,3 +88,16 @@ export const revokeMachine = (id: string, reason?: string) =>
   answer(api.POST('/machines/{id}/revoke', { params: { path: { id } }, body: reason ? { reason } : {} })).then(
     (r) => r.machine,
   )
+
+// Machine grants (docs/04-api.md#machine-grants): `quiver import` asks for a short-lived token to upload to the
+// library; the person approves it here with the code the terminal shows.
+export type Grant = components['schemas']['GrantInfo']
+
+export const findGrant = (userCode: string) =>
+  answer(api.POST('/grants/find', { body: { user_code: normalizeUserCode(userCode) } })).then((r) => r.grant)
+
+export const approveGrant = (userCode: string) =>
+  answer(api.POST('/grants/approve', { body: { user_code: normalizeUserCode(userCode) } })).then((r) => r.grant)
+
+export const denyGrant = (userCode: string) =>
+  answer(api.POST('/grants/deny', { body: { user_code: normalizeUserCode(userCode) } })).then((r) => r.grant)

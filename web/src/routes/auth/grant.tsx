@@ -1,0 +1,199 @@
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { createFileRoute, Link } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
+
+import { signInStateQuery } from '@/api/auth'
+import { approveGrant, denyGrant, findGrant, type Grant, normalizeUserCode } from '@/api/machines'
+import { useStepUp } from '@/components/step-up'
+import { AuthCard, Button, ErrorMessage, Field, SecondaryButton } from '@/components/ui'
+
+// Approving a machine grant (docs/04-api.md#machine-grants): `quiver import` on an enrolled machine asks for a
+// short-lived token to upload that machine's skills and instructions to the library and move the machine to a new
+// profile. The terminal shows a code and opens this page.
+
+export const Route = createFileRoute('/auth/grant')({
+  validateSearch: (search: Record<string, unknown>): { code?: string } => {
+    const code = search.code
+    return typeof code === 'string' && code.trim() ? { code: code.trim() } : {}
+  },
+  component: GrantPage,
+})
+
+const title = 'Allow an upload from a machine'
+
+function GrantPage() {
+  const search = Route.useSearch()
+  // The code from the link, read once and kept in state; the address bar drops it right away (as on the device
+  // page). A reload asks for the code again.
+  const [code, setCode] = useState<string | null>(() => {
+    if (search.code) {
+      window.history.replaceState(null, '', window.location.pathname)
+      return normalizeUserCode(search.code)
+    }
+    return null
+  })
+  const state = useQuery(signInStateQuery)
+
+  if (state.isPending) {
+    return (
+      <AuthCard title={title}>
+        <p className="text-neutral-500">Loading…</p>
+      </AuthCard>
+    )
+  }
+  if (state.data?.stage !== 'active') {
+    return (
+      <AuthCard title={title}>
+        <p>Sign in first, then open the link from your terminal again.</p>
+        <Link to="/auth/sign-in" className="inline-block underline">
+          Sign in
+        </Link>
+      </AuthCard>
+    )
+  }
+  if (code) return <Lookup userCode={code} onOtherCode={() => setCode(null)} />
+  return <Entry onCode={setCode} />
+}
+
+function Entry({ onCode }: { onCode: (code: string) => void }) {
+  return (
+    <AuthCard title={title}>
+      <p>Type the code the terminal shows.</p>
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const value = new FormData(e.currentTarget).get('code')
+          const normalized = normalizeUserCode(typeof value === 'string' ? value : '')
+          if (normalized) onCode(normalized)
+        }}
+      >
+        <Field
+          name="code"
+          label="Code shown by quiver import"
+          placeholder="XXXX-XXXX"
+          required
+          autoFocus
+          autoCapitalize="characters"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <Button type="submit">Continue</Button>
+      </form>
+    </AuthCard>
+  )
+}
+
+/** Looks the code up once and shows the request. */
+function Lookup({ userCode, onOtherCode }: { userCode: string; onOtherCode: () => void }) {
+  const find = useMutation({ mutationFn: findGrant })
+  const started = useRef<string | null>(null)
+  const findOnce = find.mutate
+  useEffect(() => {
+    if (started.current === userCode) return
+    started.current = userCode
+    findOnce(userCode)
+  }, [userCode, findOnce])
+
+  if (find.isPending || find.isIdle) {
+    return (
+      <AuthCard title={title}>
+        <p className="text-neutral-500">Looking up the request…</p>
+      </AuthCard>
+    )
+  }
+  if (find.isError || !find.data) {
+    return (
+      <AuthCard title={title}>
+        <ErrorMessage error={find.error} />
+        <button type="button" className="inline-block underline" onClick={onOtherCode}>
+          Try another code
+        </button>
+      </AuthCard>
+    )
+  }
+  return <Request grant={find.data} userCode={userCode} />
+}
+
+const isCancel = (err: unknown) => err instanceof Error && err.message === 'Cancelled.'
+
+function Request({ grant, userCode }: { grant: Grant; userCode: string }) {
+  const [decision, setDecision] = useState<'approved' | 'denied' | null>(null)
+  const stepUp = useStepUp()
+  const approve = useMutation({
+    mutationFn: () => stepUp.run(() => approveGrant(userCode)),
+    onSuccess: () => setDecision('approved'),
+  })
+  const deny = useMutation({
+    mutationFn: () => denyGrant(userCode),
+    onSuccess: () => setDecision('denied'),
+  })
+
+  if (decision === 'approved') {
+    return (
+      <AuthCard title={title}>
+        <p>Allowed. The import in your terminal continues on its own within a few seconds.</p>
+        <Link to="/machines" className="inline-block underline">
+          Your machines
+        </Link>
+      </AuthCard>
+    )
+  }
+  if (decision === 'denied') {
+    return (
+      <AuthCard title={title}>
+        <p>Denied. Nothing was uploaded.</p>
+        <Link to="/" className="inline-block underline">
+          Back to Quiver
+        </Link>
+      </AuthCard>
+    )
+  }
+
+  const name = grant.machine.label || grant.machine.hostname
+  return (
+    <AuthCard title={title}>
+      <p className="text-center font-mono text-3xl font-semibold tracking-widest" aria-label="Code">
+        {normalizeUserCode(userCode)}
+      </p>
+      <p role="note" className="rounded-md bg-amber-50 px-3 py-2 text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+        Only allow this if you ran <code>quiver import</code> on {name} yourself just now, and the code matches your
+        terminal.
+      </p>
+      <p className="text-neutral-600 dark:text-neutral-400">
+        For one hour, {name} may add skills and instruction fragments to your library, create profiles, and move
+        itself to the profile <strong>{grant.profile}</strong>. Nothing else; the import ends the access when it’s
+        done.
+      </p>
+      <dl className="grid grid-cols-[7rem_1fr] gap-y-1.5">
+        <dt className="text-neutral-500">Machine</dt>
+        <dd className="font-medium">{name}</dd>
+        <dt className="text-neutral-500">Hostname</dt>
+        <dd>{grant.machine.hostname}</dd>
+        <dt className="text-neutral-500">Platform</dt>
+        <dd>{grant.machine.platform}</dd>
+        <dt className="text-neutral-500">New profile</dt>
+        <dd>{grant.profile}</dd>
+        <dt className="text-neutral-500">Expires</dt>
+        <dd>{new Date(grant.expires_at).toLocaleString()}</dd>
+      </dl>
+
+      {/* Cancelling the step-up dialog isn't an error to show. */}
+      <ErrorMessage error={(isCancel(approve.error) ? null : approve.error) ?? deny.error} />
+
+      <div className="flex gap-2">
+        <Button disabled={approve.isPending || deny.isPending} onClick={() => approve.mutate()}>
+          {approve.isPending ? 'Allowing…' : 'Allow'}
+        </Button>
+        <SecondaryButton
+          className="w-full py-2"
+          disabled={approve.isPending || deny.isPending}
+          onClick={() => deny.mutate()}
+        >
+          {deny.isPending ? 'Denying…' : 'Deny'}
+        </SecondaryButton>
+      </div>
+      {stepUp.dialog}
+    </AuthCard>
+  )
+}
