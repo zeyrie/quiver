@@ -90,6 +90,7 @@ setup). Completing sign-in gives the session a **new token** (the pending one st
 | Session | (cookie) | Browser | Everything its user can do |
 | Machine | `qv_dev_` | One enrolled machine (Keychain) | Read its manifest and blobs, fetch the ciphertext granted to it, its sealed vault key and the passphrase-wrapped vault key, seal the vault key to another of the user's machines, report status. **Can't change** the library, profiles, grants or other machines |
 | Personal access token | `qv_pat_` | Scripts and agents | Scoped (`library:read`, `library:write`, `secrets:write`, …), expiring |
+| Machine grant | `qv_pat_` | The CLI's memory during `quiver import` | `library:write`, and moving the machine that asked to the profile its grant names. One hour; the CLI revokes it when import ends |
 
 `qv_mcp_` is reserved for the deferred single-user gateway ([09](09-mcp-gateway.md)) and isn't issued.
 
@@ -100,7 +101,17 @@ Machine tokens are valid until the machine is revoked: in the console (step-up),
 machine has been unused for 90 days (`last_seen_at`, updated by any authenticated request at most every 5
 minutes). A revoked or unknown token answers `401 machine_revoked`; the CLI then deletes its keychain items.
 Enrollment device codes are 32 random bytes and user codes 8 consonants (about 34 bits); both are stored only as
-hashes, never logged or written to events. Guessing user codes is bounded by the claim rate limits (per user and
+hashes, never logged or written to events.
+
+**Machine grants** ([04](04-api.md#machine-grants)) are how a machine gets write access for `quiver import`: the
+machine asks with its own token, the owner approves in the console with TOTP step-up after checking the code, the
+machine and the profile, and the machine picks up a `qv_pat_` token once. The token is held only in the CLI's
+memory (never the Keychain, a file or a log), works for one hour at most, and is revoked by the CLI when import
+ends. It can't use the machine endpoints, sign-in or the console's other endpoints, and it can move only its own
+machine to only the named profile; an expired, revoked or unknown one answers `401 token_expired`. A machine has at
+most one open grant. Grant user codes and tokens are stored only as hashes, never logged or written to events;
+finished grants are deleted after 30 days (their events stay). The token can't do more than its owner could in the
+console, and nothing a stolen machine token couldn't already read, without the owner's TOTP. Guessing user codes is bounded by the claim rate limits (per user and
 per network) and the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
 
 ## Secrets vault

@@ -111,7 +111,7 @@ from `/api/v1/blobs/{sha256}`.
 
 | Target | Where | How |
 |---|---|---|
-| OpenCode | `~/.local/share/quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs. After import it's usually empty or deleted (see the fallback below) |
+| OpenCode | `~/.local/share/quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs; `quiver import` retires it once its content is in fragments (see below) |
 | Claude Code | `~/.claude/rules/quiver.md` | User-level rule files apply in every project. No edit to `~/.claude/CLAUDE.md` is needed |
 | Codex | `~/.codex/AGENTS.md`, between `<!-- quiver:begin -->` and `<!-- quiver:end -->` | Codex has no include mechanism. If `~/.codex/AGENTS.override.md` exists, Codex ignores `AGENTS.md`, and `doctor` warns. Rendered size must stay under 32 KiB including project files. The console shows the size for each target |
 
@@ -128,7 +128,7 @@ is the header line alone.
   The file is removed if quiver created it and nothing at all is left in it (no keys, no comments); otherwise
   `{}` stays.
 - **Claude Code:** `~/.claude/rules/quiver.md` is a whole file quiver owns; the user's other rule files and
-  `~/.claude/CLAUDE.md` are never touched.
+  `~/.claude/CLAUDE.md` are never touched by the adapter (`quiver import` retires `CLAUDE.md`, see below).
 - **Codex:** the block is replaced between the markers; the user's text before and after stays as it is. A
   body that contains a marker line, or a marker without its partner, is an error for the item (nothing is
   written). If the result would be **32 KiB or more** (including the user's text in the file), the item is
@@ -145,10 +145,19 @@ with no profile or revision in it, so its content never changes.
 
 - It's wanted only while `~/.claude/CLAUDE.md` exists, and only when `AGENTS.md` is missing or already
   quiver's (recorded in `state.json`, or exactly the placeholder's content).
-- The user's own `AGENTS.md` (including a symlink) is never part of the plan: it's no adopt prompt, and neither
-  `--adopt` nor import replaces it.
+- The user's own `AGENTS.md` (including a symlink) is never part of the plan: it's no adopt prompt, and
+  `--adopt` never replaces it.
 - Edits to the placeholder are local drift and are kept. Since its content never changes, they never turn
   into a conflict.
+
+**After `quiver import`** ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)): import splits each
+tool's global instructions file into fragments, and the switch-over then **retires** (backs up and removes) the
+files it imported: `~/.claude/CLAUDE.md`, the user's own `~/.config/opencode/AGENTS.md` and `~/.codex/AGENTS.md`.
+Each tool then reads exactly its old file under quiver's header (in `~/.claude/rules/quiver.md`, the rendered
+OpenCode file, and the Codex block), and nothing twice. With `CLAUDE.md` gone, OpenCode has nothing to fall back to,
+so no placeholder is needed. This is the one place quiver removes a file the adapters don't own; it happens only
+for files import took over, only if they're unchanged since, only when the same sync writes their replacement, and
+only with the adopt confirmation.
 
 ## MCP servers
 

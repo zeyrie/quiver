@@ -310,3 +310,34 @@ look first.
 **Trade-off:** four directories to find instead of one (`quiver status` lists them), and they may be on
 different filesystems, so nothing may rename across them (atomic writes stage in the destination directory;
 backups are copies).
+
+### ADR-017 — `quiver import` writes through a machine grant and retires what it imported
+
+**Status:** accepted (QVR-10, owner decisions of 2026-12-25).
+**Context:** `quiver import` uploads a machine's skills and instructions to the library and moves the machine to a
+new profile. Machine tokens are read-only towards the library ([08](08-security.md#tokens)), and personal access
+tokens didn't exist yet. After the upload, the original instruction files (`~/.claude/CLAUDE.md`, OpenCode's own
+`AGENTS.md`, Codex's `AGENTS.md`) would be read next to quiver's rendered copies, so each tool would see its
+instructions twice; the adapters never touch those files.
+**Decision:**
+- **Machine grants** ([04](04-api.md#machine-grants)): the machine asks with its own token; the owner approves in
+  the console with TOTP step-up after checking the code, machine and profile (as with enrollment); the machine picks
+  up a `qv_pat_` token once. Scope `library:write` plus moving **only that machine to only the named profile**; one
+  hour; held in the CLI's memory only; revoked by the CLI when import ends; `401 token_expired` afterwards (never
+  `machine_revoked`). A machine has at most one open grant. This is the "short-lived token issued to the CLI after
+  the owner approves" docs/04 anticipated, and the first personal access token the guard accepts.
+- **ADR-015 holds:** the server only stores. The CLI reads the machine, splits and compares locally and sends
+  content through the public library API; the grant adds no server-side fetching or running. Moving the machine is
+  the existing `PATCH /machines/{id}`, narrowed for the token (QVR-5's machine endpoints stay read-only: a machine
+  token still can't move itself).
+- **Retirement:** the switch-over after import backs up and removes the instruction files and skill copies (in
+  directories quiver doesn't link into) that import took over, only if unchanged since, only when the same sync
+  writes their replacement, and only with the adopt confirmation, which import gives only for its own paths.
+  The adapters themselves still never touch those files.
+- **Byte-identical instructions:** each tool reads quiver's header line, a blank line and exactly its old file
+  ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)); splits are made only where the renderer can
+  reproduce the file.
+**Why:** a stolen machine token alone still can't write; the owner sees exactly what's asked; import loses nothing
+(every original is backed up) and changes nothing a tool reads beyond the header.
+**Trade-off:** one more approval step during import; one more table (`machine_grants`); the switch-over removes files
+the adapters don't own, which the docs call out ([06](06-agent-targets.md#instructions)).

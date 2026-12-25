@@ -68,6 +68,21 @@ enrollment_requests (
 The machine row and its token are made by the CLI's first poll after approval, so the token is never stored in
 plain text, not even briefly. Finished requests are deleted after 30 days by the daily job (their events stay).
 
+```sql
+machine_grants (                          -- docs/04-api.md#machine-grants: `quiver import`'s short-lived write token
+  id, owner_id, machine_id,
+  purpose,                                -- import
+  profile,                                -- slug the machine may move itself to with the token (need not exist yet)
+  user_code_hash,                         -- SHA-256 of the normalized user code; unique among the owner's pending grants
+  status,                                 -- pending → approved → issued → revoked | denied (expiry read from expires_at)
+  token_hash null unique,                 -- SHA-256 of the qv_pat_ token, once issued
+  expires_at,                             -- the request's (10 minutes); once issued, the token's (1 hour)
+  decided_at, issued_at, revoked_at, created_at, updated_at
+)
+```
+
+Finished grants are deleted after 30 days by the daily job (their events stay).
+
 ## Profiles
 
 ```sql
