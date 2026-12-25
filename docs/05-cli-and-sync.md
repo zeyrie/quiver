@@ -30,7 +30,8 @@ quiver source list | check [<slug>] | pin <slug> <rev>  sources (phase 2)
 
 quiver agent install | uninstall | run | status        background agent (launchd / systemd user unit)
 quiver backup list | restore <id>                      restore files quiver replaced (local backups)
-quiver unenroll [--keep-files]                         remove the machine token, the Keychain items and (by default) everything quiver wrote
+quiver unenroll [--keep-files] [--restore|--no-restore]  remove the machine token, the Keychain items and (by default) everything quiver wrote;
+                                                       --restore puts back the originals quiver import replaced
 quiver self-update
 ```
 
@@ -296,7 +297,11 @@ quiver import --yes --profile P [--prefer D]…   the same without questions (sc
   - Skipped, with the reason: reserved IDs and paths (`synced`, `.system`, `anthropic-skills*`), names that
     aren't valid skill IDs, directories without `SKILL.md`, symlinks inside a skill, files or skills over the
     size limits, and anything else the library's content rules refuse ([03](03-data-model.md#content)).
-    `.DS_Store` and `.git` are left out of a skill.
+    `.DS_Store` is left out of a skill.
+  - A skill with a `.git` directory (or a `.git` file, a worktree) anywhere in it is the user's own checkout:
+    it's listed as **kept** ("kept: has a .git directory") and treated like a `local` skill: never uploaded,
+    adopted or retired. Every other copy of the same ID is kept too ("kept: another copy … has a .git
+    directory"), so quiver never puts another version next to the checkout.
   - A symlink to a skill outside the scanned directories was put there by another tool or app: it's reported
     as `installer` (into a hidden directory, an app or a package manager's tree) or `local` (anywhere else,
     e.g. the user's own checkout) and **left where it is, not uploaded** (see deviations below). A symlink
@@ -306,8 +311,10 @@ quiver import --yes --profile P [--prefer D]…   the same without questions (sc
 - **Instructions:** what each tool reads today as its global instructions ([06](06-agent-targets.md#instructions)):
   `~/.claude/CLAUDE.md` for Claude Code; OpenCode's own `AGENTS.md`, or `~/.claude/CLAUDE.md` when it has none
   (OpenCode falls back to it); `~/.codex/AGENTS.md` for Codex. Skipped: an empty file, one quiver wrote, a
-  Codex `AGENTS.md` that `AGENTS.override.md` shadows, and a Codex file that has quiver's block plus text of
-  the user's (that text is moved into the console by hand).
+  file that isn't valid UTF-8 ("not UTF-8; save it as UTF-8 and run import again": the library stores text, so
+  another encoding wouldn't come back byte for byte), a Codex `AGENTS.md` that `AGENTS.override.md` shadows,
+  and a Codex file that has quiver's block plus text of the user's (that text is moved into the console by
+  hand).
 - **MCP servers:** counted only, see step 4.
 
 ### 2. Group the skills
@@ -338,6 +345,13 @@ limited to some tools, and `-2`, `-3`, … make it unique in the library).
 Fragments that are byte-identical in several tools' files (in the same relative order) are **shared**; the
 others are **limited to their tools** (the fragment's `targets`). A fragment every instruction tool has gets no
 targets (all of them). Positions are 10, 20, 30, … in one order that keeps every file's sections in their order.
+Finding shared fragments compares each file with the ones before it (a longest common subsequence), so:
+
+- A tool that reads the same file as another (OpenCode falling back to `~/.claude/CLAUDE.md`) shares all of
+  that file's fragments; the file isn't compared with itself.
+- Above **2000 sections** in a file (or in the merged list so far), its sections aren't compared: they stay that
+  tool's own fragments, and the plan says so in a note. The comparison's time and memory grow with the product
+  of the two lengths.
 
 **Byte-identical rule.** After the switch-over, each tool reads quiver's header line, a blank line and then
 exactly today's file:
@@ -396,19 +410,34 @@ approval, the same way enrollment does: a **machine grant** ([04](04-api.md#mach
    the server's own origin).
 2. The owner checks the code, the machine and the profile on that page and allows it with a TOTP code
    (step-up), or denies it.
-3. The CLI's next pickup returns a short-lived token (`qv_pat_…`, scope `library:write`, one hour) that it keeps
-   **in memory only**. With it the CLI uploads, creates the profile and moves **only this machine to only that
-   profile**. It revokes the token as soon as import ends, whatever happened.
+3. The CLI's next pickup returns a short-lived token (`qv_pat_…`, scope `library:import`, one hour) that it
+   keeps **in memory only**. The server lets it do only what import needs ([04](04-api.md#machine-grants)):
+   read the library, add blobs, skills, skill versions and instruction fragments, create **that one profile**
+   and replace its items, and move **only this machine to only that profile**. Everything else answers 403. The
+   CLI revokes the token as soon as import ends, whatever happened.
 
 The upload uses only the public API and is **idempotent**, so running import again after an interruption
 continues where it stopped and creates no duplicates:
 
 - A skill the library has with the same content is reused; a new skill is created with `created_from: import`.
-- A fragment the library has with the same body, targets and position is reused.
-- The profile is created once. Import records the profiles it created in `import.json` in the state directory;
-  a profile with that name that import didn't create on this machine is refused ("choose another name"), so
-  import never takes over a profile the owner made. Items are **added** to the profile (a union): nothing the
-  profile already holds is removed.
+- A fragment the library has with the same body, targets and position is reused. For every fragment it
+  creates, import compares the `body_sha256` the server stored with the file's own hash and stops on a
+  mismatch, before anything on the machine changes.
+- The profile is created once. Import records the profiles it created, with the server's ID for each, in
+  `import.json` in the state directory. A profile with that name that import didn't create for this enrollment
+  (another slug owner, or the same slug with another ID) is refused ("choose another name"), so import never
+  takes over a profile the owner made.
+- `import.json` belongs to one enrollment: it records the server URL, the account and the machine ID, and a
+  journal written for another one is ignored and deleted. `quiver unenroll` and the wipe after
+  `machine_revoked` delete it too. So a same-named profile in another account is never taken for import's own.
+- Skills are **added** to the profile (a union): nothing the profile already holds is removed.
+- **Importing again into a profile import created** replaces, for each tool whose file it imports this time,
+  the fragments an earlier run put there (also recorded in `import.json`), instead of adding to them: each
+  tool's fragments in the profile are exactly its file's sections again. An earlier fragment that's also shared
+  with a tool whose file isn't imported this time (Codex, say, whose `AGENTS.md` was already switched over) is
+  replaced by a copy limited to that tool, with the same body and position, so that tool reads the same text.
+  Replaced fragments leave the profile but stay in the library. Fragments the owner added in the console are
+  kept. Running it again with the same files changes nothing.
 
 If anything fails before the machine moves, nothing on the machine has changed.
 
@@ -417,39 +446,75 @@ If anything fails before the machine moves, nothing on the machine has changed.
 Import then shows the sync plan for the new profile, what it will **retire**, and where the backups go
 (`backups/<timestamp>/` in the state directory), and asks once ("Switch over now?"; `--yes` answers yes).
 
-- **Yes:** the sync runs with the adopt confirmation given **only for the paths import took over**: the
+- **Yes:** the switch-over runs with the adopt confirmation given **only for the paths import took over**: the
   imported skill copies in `~/.agents/skills` and `~/.claude/skills` (replaced by links to quiver's store).
-  Anything else the plan would adopt still needs the usual confirmation. Before the plan is applied, import
-  **retires** (backs up, then removes) the imported instructions files (`~/.claude/CLAUDE.md`, OpenCode's own
-  `AGENTS.md`, `~/.codex/AGENTS.md`) and the imported skill copies in OpenCode's and Codex's skill directories
-  (those tools read the skills quiver links into `~/.agents/skills`, and Codex shows duplicates). Then it plans
-  again against the disk as it is and applies that plan. All backups of the switch-over go into one backup
-  directory.
+  Anything else the plan would adopt still needs the usual confirmation.
 - **No** (or `--no-sync`): local files stay as they are. The takeover is kept in `import.json`, and the next
-  `quiver sync` lists the retirements with its plan and does them only with the adopt confirmation (the
-  question in a terminal, or `--adopt`). Until then the tools may read the same instructions twice (the old
-  file and quiver's), and `sync` says so. `sync --target T` leaves the switch-over for a full sync.
+  `quiver sync` lists the retirements with its plan and does the switch-over only with the adopt confirmation
+  (the question in a terminal, or `--adopt`). Until then the tools may read the same instructions twice (the
+  old file and quiver's), and `sync` says so. `sync --target T` leaves the switch-over for a full sync.
 
-A path is retired only if it still holds what was imported (same bytes, same tree, same link target; for Codex's
-`AGENTS.md`, ignoring a quiver block a sync added meanwhile), and only if this sync writes its replacement (the
-tool's target, or the `agents` target for skill copies, is enabled). Otherwise it's left in place and reported.
-Nothing outside the target's own directories is ever removed.
+The switch-over runs in this order, all backups going into one backup directory:
+
+1. **Apply** the plan that was shown: quiver's managed files are written first (instructions, skill links,
+   adopts). The OpenCode `AGENTS.md` placeholder is left out when `~/.claude/CLAUDE.md` is about to be retired
+   (it only keeps OpenCode from also reading that file), and the preview doesn't list it either.
+2. **Retire** (rename aside, check, back up, then remove) what import took over: the imported instructions
+   files (`~/.claude/CLAUDE.md`, OpenCode's own `AGENTS.md`, `~/.codex/AGENTS.md`) and the imported skill
+   copies in OpenCode's and Codex's skill directories (those tools read the skills quiver links into
+   `~/.agents/skills`, and Codex shows duplicates). Codex's `AGENTS.md` isn't removed: it's left holding only
+   quiver's block. Only entries whose replacing target (the tool's own, or `agents` for skill copies) applied
+   **without an error** in step 1 are retired; the others stay in place, are reported as errors and stay pending.
+   A failed apply therefore leaves every original it would have replaced where it was.
+3. **Plan and apply again**, for what depends on the retirements: the OpenCode placeholder, written only if
+   `~/.claude/CLAUDE.md` was kept.
+
+A path is retired only if all of these hold, checked on the copy renamed aside in its own directory (so nothing
+can change it between the check and the removal; on any mismatch it's renamed back, never over something that
+appeared at the path meanwhile):
+
+- it still holds what was imported (same bytes, same tree, same link target; for Codex's `AGENTS.md`, ignoring
+  quiver's block);
+- for an instructions file, **quiver's rendering for its tool, from the manifest being applied, is exactly that
+  file** below the header and blank line (with a final newline added if it had none): what the tool reads after
+  the switch-over is the same text;
+- its replacing target is enabled on this machine and applied in step 1;
+- it's inside the target's own directories (nothing outside them is ever removed).
+
+**Kept retirements.** A retirement that fails a check (an edit since the import, a rendering that differs, a
+tool quiver doesn't sync here) is reported once, with a warning when it's an instructions file: "Claude Code
+now reads these instructions twice: quiver's and ~/.claude/CLAUDE.md. Delete ~/.claude/CLAUDE.md, or run quiver
+import again after undoing your edit." It then leaves the pending takeover, so later syncs don't ask about it
+again or fail; only real errors stay pending for the next sync. Running `quiver import` again picks the kept
+file up: its new content replaces the earlier fragments (step 5), and that switch-over retires it once the
+rendering matches.
+
+**Restore record.** Every original the switch-over retired or replaced with a managed file (adopts included) is
+also copied to `originals/` in the state directory and listed in `originals.json` (path, kind, what it held,
+time). Unlike backups, the record is never pruned and outlives `import.json`. For Codex's `AGENTS.md` the
+record keeps the file as imported, without quiver's block. `quiver status` says when originals are kept.
+`quiver unenroll` offers to put them back after removing quiver's files (a question in a terminal; `--restore`
+or `--no-restore` without one, where it's required). An original goes back only where the path is free (nothing
+there, or an empty file) or holds exactly a file or link quiver wrote (state.json); anything else is left alone
+and reported, and its copy stays in the record.
 
 ### Output and exit codes
 
 The plan lists each skill as `new`, `merged` (identical copies) or `conflict` (with its versions), the links
 left to other tools, the skipped paths with their reasons, each instructions file with its fragment count, every
 fragment with its targets, the MCP count and the switch-over. `--json` prints the same as one object
-(`dry_run`, `import` with `skills`, `external_skills`, `instructions`, `mcp`, `skipped`, `switch_over`; after an
-upload also `uploaded`, `retired`, `sync`). Exit code 0 means everything went through; 1 means an error, an
-unanswered conflict, or items that didn't switch over (the message says which).
+(`dry_run`, `import` with `skills`, `external_skills`, `local_skills`, `instructions` (with `notes`), `mcp`,
+`skipped`, `switch_over`; after an upload also `uploaded`, `retired`, `sync`, `duplicates`, `pending`). Exit code
+0 means everything went through, including kept retirements (reported with their warning); 1 means an error, an
+unanswered conflict, or items that failed to switch over (the message says which).
 
 ### Deviations from earlier drafts
 
 - **Retiring files the adapters never touch.** The adapters still never write `~/.claude/CLAUDE.md` or the
-  user's own OpenCode `AGENTS.md` ([06](06-agent-targets.md#instructions)), and `--adopt` never replaces them.
-  Import retires them because their content now lives in fragments: keeping them would make each tool read its
-  instructions twice. It does so only for files it imported, after a backup, with the confirmation above.
+  user's own OpenCode `AGENTS.md` ([06](06-agent-targets.md#instructions)): the adapters' adopt never replaces
+  them; a pending import's switch-over retires them. Their content now lives in fragments, so keeping them
+  would make each tool read its instructions twice. Import does so only for files it imported, after a backup
+  and the checks of step 6, with the confirmation above, and keeps them in the restore record.
 - **Skills installed by other tools stay local in phase 1.** `installer` and `local` entries need the
   machine-reported local skills of phase 2 ([02](02-architecture.md)); phase 1 reports them and leaves them in
   place. They keep working: they're links the tools already read.
@@ -465,7 +530,7 @@ there: machine state, backups, credentials and secrets never do.
 |---|---|---|---|
 | config | `~/.config/quiver` | `XDG_CONFIG_HOME` | `config.toml` |
 | data | `~/.local/share/quiver` | `XDG_DATA_HOME` | `skills/<id>/` (the store agent tools link to), `rendered/`, `secrets/`, `work/` |
-| state | `~/.local/state/quiver` | `XDG_STATE_HOME` | `state.json`, `manifest.json`, `sync.lock`, `import.json`, `backups/<timestamp>/`, `keyring/`, `logs/` |
+| state | `~/.local/state/quiver` | `XDG_STATE_HOME` | `state.json`, `manifest.json`, `sync.lock`, `import.json`, `originals.json`, `originals/`, `backups/<timestamp>/`, `keyring/`, `logs/` |
 | cache | `~/.cache/quiver` | `XDG_CACHE_HOME` | `store/` (blob cache), `sources/`: anything safe to delete |
 
 - An XDG variable set to an absolute path moves that kind to `$XDG_…_HOME/quiver`. Empty or relative values

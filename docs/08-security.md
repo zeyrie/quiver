@@ -90,7 +90,7 @@ setup). Completing sign-in gives the session a **new token** (the pending one st
 | Session | (cookie) | Browser | Everything its user can do |
 | Machine | `qv_dev_` | One enrolled machine (Keychain) | Read its manifest and blobs, fetch the ciphertext granted to it, its sealed vault key and the passphrase-wrapped vault key, seal the vault key to another of the user's machines, report status. **Can't change** the library, profiles, grants or other machines |
 | Personal access token | `qv_pat_` | Scripts and agents | Scoped (`library:read`, `library:write`, `secrets:write`, …), expiring |
-| Machine grant | `qv_pat_` | The CLI's memory during `quiver import` | `library:write`, and moving the machine that asked to the profile its grant names. One hour; the CLI revokes it when import ends |
+| Machine grant | `qv_pat_` | The CLI's memory during `quiver import` | `library:import`: library reads; adding blobs, skills, skill versions and instruction fragments; creating the profile its grant names and replacing that profile's items; moving the machine that asked to it. Nothing else. One hour; the CLI revokes it when import ends |
 
 `qv_mcp_` is reserved for the deferred single-user gateway ([09](09-mcp-gateway.md)) and isn't issued.
 
@@ -107,12 +107,19 @@ hashes, never logged or written to events.
 machine asks with its own token, the owner approves in the console with TOTP step-up after checking the code, the
 machine and the profile, and the machine picks up a `qv_pat_` token once. The token is held only in the CLI's
 memory (never the Keychain, a file or a log), works for one hour at most, and is revoked by the CLI when import
-ends. It can't use the machine endpoints, sign-in or the console's other endpoints, and it can move only its own
-machine to only the named profile; an expired, revoked or unknown one answers `401 token_expired`. A machine has at
+ends. Its scope is `library:import`, enforced by the server twice: the guard allows only its operations (the reads
+import needs, `put-blob`, `create-skill`, `create-skill-version`, `create-instruction`, `create-profile`,
+`replace-profile-items` and `PATCH /machines/{id}`), and the domain allows profile creation (without a parent) and
+replacing items only for the profile the grant names, and the machine move only for its own machine to that
+profile. It can't change or remove anything that exists: no other profile, no profile settings, targets or
+deletion, no archiving or restoring skills, no editing fragments, no other machine, no sign-in or console endpoint.
+A test calls every API operation with a grant token and expects exactly this set. An expired, revoked or unknown
+token answers `401 token_expired`. A machine has at
 most one open grant. Grant user codes and tokens are stored only as hashes, never logged or written to events;
 finished grants are deleted after 30 days (their events stay). The token can't do more than its owner could in the
-console, and nothing a stolen machine token couldn't already read, without the owner's TOTP. Guessing user codes is bounded by the claim rate limits (per user and
-per network) and the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
+console, and nothing a stolen machine token couldn't already read, without the owner's TOTP. Guessing user codes is
+bounded by the claim rate limits, per user and per network, which every call taking a grant's code counts against
+(find, approve and deny), and by the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
 
 ## Secrets vault
 

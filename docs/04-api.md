@@ -26,7 +26,7 @@ prevent), the answer is **409 `conflict_retry`**: send the request again.
 | Console (browser) | Session cookie `__Host-quiver_session` (`HttpOnly`, `Secure`, `SameSite=Lax`); state-changing requests must be same-origin (`Sec-Fetch-Site` / `Origin`, else `403 cross_origin`) | Everything that user can do |
 | Machine (CLI, background agent) | `Authorization: Bearer qv_dev_…` | Only its own manifest, blobs, the ciphertext of secrets granted to it, its sealed vault key, the passphrase-wrapped vault key, sealing the vault key to another of the user's machines, and reporting its own status |
 | Scripts / agents | `Authorization: Bearer qv_pat_…` with scopes | As scoped (e.g. `library:write` lets an agent push a skill) |
-| Machine grant (`quiver import`) | `Authorization: Bearer qv_pat_…`, one hour, held in the CLI's memory | `library:write`, and moving the machine that asked to the profile its grant names ([machine grants](#machine-grants)) |
+| Machine grant (`quiver import`) | `Authorization: Bearer qv_pat_…`, one hour, held in the CLI's memory | `library:import`: reading the library, adding to it, creating and filling the one profile its grant names, and moving the machine that asked to it ([machine grants](#machine-grants)) |
 
 A machine token can never change the library, profiles or secrets. Pushing a skill from a machine (`quiver
 skill push`) uses the owner's PAT, or a short-lived token issued to the CLI after the owner approves in the
@@ -47,7 +47,8 @@ A `qv_pat_` token that is malformed, unknown, expired or revoked answers 401 `to
 
 Library scopes for personal access tokens: `library:read` allows every library, blob and profile read
 (including the manifest preview); `library:write` allows those reads and every change (skills, blobs,
-instructions, profiles). A token without either is 403 `forbidden` on these endpoints.
+instructions, profiles). A token without either is 403 `forbidden` on these endpoints. `library:import` is a
+machine grant's scope ([machine grants](#machine-grants)) and allows much less than `library:write`.
 
 Every operation declares its access level; one that doesn't needs a full session (fail-closed). The guard
 authenticates the request and hands the resulting actor to the handlers, which pass it to the domain; the domain
@@ -139,16 +140,21 @@ Machines unused for 90 days are revoked by a daily job (`machine.revoked` with r
 
 A machine token is read-only towards the library. When `quiver import` has something to upload
 ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)), the machine asks for a **grant**: a short-lived
-personal access token with `library:write` that may also move this one machine to the one profile named in the
-request. The owner approves it in the console with TOTP step-up, using the code the terminal shows (RFC 8628 style,
-like enrollment), so a stolen machine token alone can never write to the library.
+personal access token with the scope `library:import` that may also move this one machine to the one profile named
+in the request. The owner approves it in the console with TOTP step-up, using the code the terminal shows (RFC 8628
+style, like enrollment), so a stolen machine token alone can never write to the library.
+
+The token can do only what import needs, enforced by the server in the guard (an allow-list of operations) and again
+in the domain (the scope and the grant's profile are on the actor): every library read import needs (list and get skills, get blobs, list and get instruction fragments, get a profile and its items); `put-blob`, `create-skill`, `create-skill-version`, `create-instruction`; `create-profile` for the profile its grant names only (without a parent); `replace-profile-items` for that profile only; and `PATCH /machines/{id}` to move the machine that asked to that profile. Everything else is 403 `forbidden`. So it can't rename,
+retarget, empty or delete any profile, archive or restore skills, edit or version existing fragments, or touch
+another machine.
 
 ```
 POST   /api/v1/machines/me/grants          machine: {purpose: import, profile (slug; need not exist yet)} → 201
                                            {grant, user_code (XXXX-XXXX), verification_uri (/auth/grant),
                                             verification_uri_complete (…?code=XXXX-XXXX), expires_in: 600, interval: 5}.
                                            The machine's earlier open grants end (grant.revoked)
-POST   /api/v1/machines/me/grants/{id}/token  machine: 200 {token (qv_pat_…), expires_in: 3600, scopes: [library:write]}
+POST   /api/v1/machines/me/grants/{id}/token  machine: 200 {token (qv_pat_…), expires_in: 3600, scopes: [library:import]}
                                            once, after approval. 428 authorization_pending, 410 expired_token,
                                            403 access_denied, 400 invalid_grant (already picked up or revoked);
                                            another machine's grant is 404
@@ -159,11 +165,16 @@ POST   /api/v1/grants/approve              console: {user_code} (needs TOTP step
 POST   /api/v1/grants/deny                 console: {user_code} → {grant}
 ```
 
+Find, approve and deny each count against the claim rate limits, per network and per user (30 and 20 per 15
+minutes), since each takes a user code.
+
 A grant is `pending` → `approved` → `issued` (token picked up) → `revoked`, or `denied`; past `expires_at` a pending
 or approved grant is `expired`, and an issued token stops working (one hour after pickup). Revoking the machine ends
 its token too. Answers never carry the user code or the token except the one that hands it out. Events:
 `grant.requested`, `grant.approved`, `grant.denied`, `grant.issued`, `grant.revoked`; changes made with the token are
-recorded with actor `token` (the grant's ID). The console page is `/auth/grant`.
+recorded with actor `token` (the grant's ID). The console page is `/auth/grant`. Like `/auth/device`, it keeps a
+code opened before signing in across the sign-in (in `localStorage`, for at most 10 minutes, removed as soon as the
+page takes it), then sends the person back to it.
 
 ### Vault
 

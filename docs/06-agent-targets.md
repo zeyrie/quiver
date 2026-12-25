@@ -152,12 +152,15 @@ with no profile or revision in it, so its content never changes.
 
 **After `quiver import`** ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)): import splits each
 tool's global instructions file into fragments, and the switch-over then **retires** (backs up and removes) the
-files it imported: `~/.claude/CLAUDE.md`, the user's own `~/.config/opencode/AGENTS.md` and `~/.codex/AGENTS.md`.
-Each tool then reads exactly its old file under quiver's header (in `~/.claude/rules/quiver.md`, the rendered
-OpenCode file, and the Codex block), and nothing twice. With `CLAUDE.md` gone, OpenCode has nothing to fall back to,
-so no placeholder is needed. This is the one place quiver removes a file the adapters don't own; it happens only
-for files import took over, only if they're unchanged since, only when the same sync writes their replacement, and
-only with the adopt confirmation.
+files it imported: `~/.claude/CLAUDE.md`, the user's own `~/.config/opencode/AGENTS.md` and `~/.codex/AGENTS.md`
+(which is left holding only quiver's block). Each tool then reads exactly its old file under quiver's header (in
+`~/.claude/rules/quiver.md`, the rendered OpenCode file, and the Codex block), and nothing twice. With `CLAUDE.md`
+gone, OpenCode has nothing to fall back to, so no placeholder is needed (the switch-over plans it only after the
+retirement, and writes it only if `CLAUDE.md` was kept). The adapters' adopt never replaces these files; a pending
+import's switch-over retires them. This is the one place quiver removes a file the adapters don't own; it happens
+only for files import took over, only after quiver's replacement applied without errors, only if they're unchanged
+since and quiver's rendering for that tool is exactly the file, and only with the adopt confirmation. The originals
+are kept in a restore record that `quiver unenroll --restore` puts back.
 
 ## MCP servers
 

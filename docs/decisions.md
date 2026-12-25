@@ -322,7 +322,10 @@ instructions twice; the adapters never touch those files.
 **Decision:**
 - **Machine grants** ([04](04-api.md#machine-grants)): the machine asks with its own token; the owner approves in
   the console with TOTP step-up after checking the code, machine and profile (as with enrollment); the machine picks
-  up a `qv_pat_` token once. Scope `library:write` plus moving **only that machine to only the named profile**; one
+  up a `qv_pat_` token once. Scope `library:import` (import-only, enforced in the guard and the domain): library
+  reads; adding blobs, skills, skill versions and instruction fragments; creating the named profile (no parent) and
+  replacing **its** items; moving **only that machine to only that profile**. Nothing that changes or removes what
+  exists (owner decision after review, 2026-12-25: `library:write` let a grant rename or empty other profiles). One
   hour; held in the CLI's memory only; revoked by the CLI when import ends; `401 token_expired` afterwards (never
   `machine_revoked`). A machine has at most one open grant. This is the "short-lived token issued to the CLI after
   the owner approves" docs/04 anticipated, and the first personal access token the guard accepts.
@@ -330,10 +333,19 @@ instructions twice; the adapters never touch those files.
   content through the public library API; the grant adds no server-side fetching or running. Moving the machine is
   the existing `PATCH /machines/{id}`, narrowed for the token (QVR-5's machine endpoints stay read-only: a machine
   token still can't move itself).
-- **Retirement:** the switch-over after import backs up and removes the instruction files and skill copies (in
-  directories quiver doesn't link into) that import took over, only if unchanged since, only when the same sync
-  writes their replacement, and only with the adopt confirmation, which import gives only for its own paths.
-  The adapters themselves still never touch those files.
+- **Retirement** (kept after review, owner decision 2026-12-25, over a one-line pointer file): the switch-over after
+  import backs up and removes the instruction files and skill copies (in directories quiver doesn't link into)
+  that import took over (Codex's `AGENTS.md` keeps only quiver's block). Order: apply quiver's files first; retire
+  only entries whose replacing target applied without errors; then plan and apply again (the OpenCode
+  placeholder). Each path is renamed aside before it's checked: unchanged since the import, and for instructions,
+  **quiver's rendering for that tool is exactly the file** below the header; otherwise it's put back. Only with the
+  adopt confirmation, which import gives only for its own paths. Kept ones are reported once with a duplicates
+  warning and leave the pending takeover. Every original retired or adopted is kept in a lasting **restore
+  record** (`originals.json` in the state directory) that `quiver unenroll --restore` puts back. The adapters
+  themselves still never touch those files.
+- **Re-import** into a profile import created replaces the fragments an earlier run put there for the tools it
+  imports again (copies limited to the other tools keep their text), so each tool's fragments are its file again.
+  The journal (`import.json`) is bound to the server, account and machine.
 - **Byte-identical instructions:** each tool reads quiver's header line, a blank line and exactly its old file
   ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)); splits are made only where the renderer can
   reproduce the file.
