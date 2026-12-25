@@ -386,24 +386,35 @@ func (e *Engine) applyInFile(st *State, bs *backupSet, c Change, opts Options) (
 		}
 
 		var next []byte
+		var ed ConfigEditor
+		if it.Kind == KindConfigEdit {
+			if ed, err = e.editor(it.Editor); err != nil {
+				return c, err
+			}
+		}
 		switch {
 		case c.Action == ActionRemove && it.Kind == KindManagedBlock:
 			next, err = removeBlock(doc, it.Begin, it.End)
 		case c.Action == ActionRemove:
-			var ed ConfigEditor
-			if ed, err = e.editor(it.Editor); err == nil {
-				next, err = ed.Delete(doc, it.KeyPath)
-			}
+			next, err = ed.Delete(doc, it.KeyPath)
 		case it.Kind == KindManagedBlock:
-			next, err = setBlock(doc, it.Begin, it.End, it.Content)
+			next, err = SetBlock(doc, it.Begin, it.End, it.Content)
 		default:
-			var ed ConfigEditor
-			if ed, err = e.editor(it.Editor); err == nil {
-				next, err = ed.Set(doc, it.KeyPath, it.Value)
-			}
+			next, err = ed.Set(doc, it.KeyPath, it.Value)
 		}
 		if err != nil {
 			return c, err
+		}
+		empty := len(bytes.TrimSpace(next)) == 0
+		if ed != nil && !empty && ed.Empty(next) {
+			empty = true
+		}
+		quiverMade := c.Prev != nil && c.Prev.Created
+		removesOwnFile := c.Action == ActionRemove && quiverMade
+		if ed != nil && len(bytes.TrimSpace(next)) == 0 && len(bytes.TrimSpace(doc)) > 0 && !removesOwnFile {
+			// An editor must return the format's empty document, never zero bytes, for a file that had
+			// content: zero bytes would break the file for its tool.
+			return c, fmt.Errorf("the %s editor returned an empty file for %s; nothing was written", it.Editor, it.KeyPath)
 		}
 		if exists && e.needsBackup(it.Path) {
 			if err := bs.save(it.Path, c.Action, c.Target); err != nil {
@@ -411,7 +422,7 @@ func (e *Engine) applyInFile(st *State, bs *backupSet, c Change, opts Options) (
 			}
 		}
 		parent := filepath.Dir(it.Path)
-		if c.Action == ActionRemove && c.Prev != nil && c.Prev.Created && len(bytes.TrimSpace(next)) == 0 {
+		if removesOwnFile && empty {
 			// Quiver created this file and nothing else is left in it.
 			return c, e.withWritableDir(parent, func() error { return fsx.Remove(it.Path) })
 		}

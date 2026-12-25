@@ -60,9 +60,11 @@ func blockBody(doc []byte, begin, end string) ([]byte, bool, error) {
 	return doc[b.bodyStart:b.bodyEnd], true, nil
 }
 
-// setBlock returns doc with the block's body replaced, or the block appended at the end if it isn't there.
+// SetBlock returns doc with the block's body replaced, or the block appended at the end if it isn't there.
 // Nothing outside the block changes (except a newline added to a last line that had none, before appending).
-func setBlock(doc []byte, begin, end string, body []byte) ([]byte, error) {
+// It's what the engine writes for a managed block, exported so adapters can check limits on the real result
+// (Codex's size cap). Marker lines match after trimming whitespace, like everywhere else in the engine.
+func SetBlock(doc []byte, begin, end string, body []byte) ([]byte, error) {
 	body = normalizeBody(body)
 	b, ok, err := findBlock(doc, begin, end)
 	if err != nil {
@@ -91,7 +93,7 @@ func setBlock(doc []byte, begin, end string, body []byte) ([]byte, error) {
 }
 
 // removeBlock returns doc without the block (markers included). If the block was preceded by a blank line
-// that setBlock added, that goes too.
+// that SetBlock added, that goes too.
 func removeBlock(doc []byte, begin, end string) ([]byte, error) {
 	b, ok, err := findBlock(doc, begin, end)
 	if err != nil || !ok {

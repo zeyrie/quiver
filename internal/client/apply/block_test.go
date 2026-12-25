@@ -24,7 +24,7 @@ func TestSetBlock(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := setBlock([]byte(c.doc), tb, te, []byte(c.body))
+			got, err := SetBlock([]byte(c.doc), tb, te, []byte(c.body))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -37,7 +37,7 @@ func TestSetBlock(t *testing.T) {
 
 func TestRemoveBlockRoundTrip(t *testing.T) {
 	for _, doc := range []string{"", "# mine\n", "# mine", "a\n\nb\n"} {
-		with, err := setBlock([]byte(doc), tb, te, []byte("managed\n"))
+		with, err := SetBlock([]byte(doc), tb, te, []byte("managed\n"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,8 +62,8 @@ func TestRemoveBlockRoundTrip(t *testing.T) {
 
 func TestMalformedBlocks(t *testing.T) {
 	for _, doc := range []string{tb + "\nno end\n", tb + "\n" + tb + "\n" + te + "\n"} {
-		if _, err := setBlock([]byte(doc), tb, te, []byte("x")); err == nil {
-			t.Errorf("setBlock accepted %q", doc)
+		if _, err := SetBlock([]byte(doc), tb, te, []byte("x")); err == nil {
+			t.Errorf("SetBlock accepted %q", doc)
 		}
 	}
 }

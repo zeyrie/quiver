@@ -168,9 +168,15 @@ func (JSONEditor) Delete(doc []byte, keyPath string) ([]byte, error) {
 		}
 	}
 	if len(m) == 0 {
-		return nil, nil
+		return []byte("{}\n"), nil
 	}
 	return marshal(m)
+}
+
+// Empty implements apply.ConfigEditor.
+func (JSONEditor) Empty(doc []byte) bool {
+	m, err := load(doc)
+	return err == nil && len(m) == 0
 }
 
 // Canonical implements apply.ConfigEditor.

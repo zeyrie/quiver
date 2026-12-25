@@ -156,11 +156,19 @@ func (e *Engine) Plan(ctx context.Context, env Env, all []Target, enabled []stri
 		return nil, err
 	}
 	e.blobs = env.Blobs
+	env.state = st
 	e.roots, e.editors = map[string][]string{}, map[string]ConfigEditor{}
+	editorOwner := map[string]string{}
 	for _, t := range all {
 		e.roots[t.Name()] = cleanRoots(t.Roots(env))
 		if ep, ok := t.(EditorProvider); ok {
 			for _, ed := range ep.Editors(env) {
+				// Editors are found by name: two targets with an editor of the same name would silently
+				// replace each other's (and each other's idea of which values are quiver's).
+				if other, dup := editorOwner[ed.Name()]; dup {
+					return nil, fmt.Errorf("targets %s and %s both provide a config editor named %q; each target needs its own editor name", other, t.Name(), ed.Name())
+				}
+				editorOwner[ed.Name()] = t.Name()
 				e.editors[ed.Name()] = ed
 			}
 		}
@@ -322,6 +330,10 @@ func (e *Engine) planRemoval(s StateItem) Change {
 		// Something else replaced what quiver wrote (a real directory where its symlink was, say). It isn't
 		// quiver's any more, so quiver lets go of it instead of deleting it.
 		c.Action, c.Note = ActionForget, "replaced by something else; left in place"
+	case s.Kind == KindSymlink && obs.hash != s.Hash:
+		// The user swapped quiver's link for a link to somewhere else: like a replaced directory, it isn't
+		// quiver's any more.
+		c.Action, c.Note = ActionForget, "replaced by a different link; left in place"
 	case s.Kind == KindDir && !s.Created:
 		c.Action, c.Note = ActionForget, "the directory existed before quiver used it; left in place"
 	default:

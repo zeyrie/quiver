@@ -164,8 +164,12 @@ type ConfigEditor interface {
 	Get(doc []byte, keyPath string) (value []byte, ok bool, err error)
 	// Set returns doc with keyPath set to value, keeping everything else (comments, order, formatting).
 	Set(doc []byte, keyPath string, value []byte) ([]byte, error)
-	// Delete returns doc without keyPath. Deleting a missing key returns doc unchanged.
+	// Delete returns doc without keyPath. Deleting a missing key returns doc unchanged. Deleting the last key
+	// returns the format's empty document (e.g. "{}"), never zero bytes: the engine removes the file when
+	// quiver created it and Empty reports it empty, and otherwise writes the empty document.
 	Delete(doc []byte, keyPath string) ([]byte, error)
+	// Empty reports whether doc holds nothing at all: no keys and no comments. Zero bytes count as empty.
+	Empty(doc []byte) bool
 	// Canonical returns value in the canonical form Get returns, so equal values hash equally.
 	Canonical(value []byte) ([]byte, error)
 }
@@ -182,6 +186,23 @@ type Env struct {
 	QuiverHome string // ~/.quiver
 	Manifest   *manifest.Manifest
 	Blobs      BlobSource
+
+	state *State // set by Engine.Plan, for Recorded
+}
+
+// Recorded reports whether state.json records something quiver wrote at path (of any kind). It's only known
+// during Engine.Plan; elsewhere it reports false.
+func (e Env) Recorded(path string) bool {
+	if e.state == nil {
+		return false
+	}
+	path = filepath.Clean(path)
+	for _, s := range e.state.Items {
+		if s.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // SkillDir is the store directory of a skill: the target of the symlinks adapters create.
