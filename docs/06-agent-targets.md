@@ -74,7 +74,8 @@ profile's `targets`). `quiver status` lists every target with whether it runs an
 
 - **OpenCode** also reads `~/.claude/skills`, so it sees each skill twice under the same ID. Both symlinks point
   to the same directory, and OpenCode keeps one copy (the later source wins). That's harmless. Quiver **doesn't**
-  write to `~/.config/opencode/skills`, so there's no third copy.
+  write to `~/.config/opencode/skills`, so there's no third copy. `doctor` flags a skill ID that is in two or more
+  of OpenCode's directories at different real paths with different content, since OpenCode uses only one.
 - **Codex** reads `~/.agents/skills`. It also still has a legacy `~/.codex/skills`. Quiver doesn't write there, and
   `doctor` flags any skill ID present in both, because Codex would list it twice.
 - All three tools follow symlinked skill directories. Claude Code loads a skill once when several locations

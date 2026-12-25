@@ -42,7 +42,7 @@ func TestClassify(t *testing.T) {
 		{"github pat", "token", ghPat, KindAccessToken},
 		{"chat token", "token", slack, KindAccessToken},
 		{"glpat", "x", glpat, KindAccessToken},
-		{"cloud key", "AWS_ACCESS_KEY_ID", cloudKey, KindCloudKey},
+		{"cloud key", "CLOUD_ACCESS_KEY_ID", cloudKey, KindCloudKey},
 		{"private key header", "sshKey", "-----BEGIN RSA PRIVATE KEY-----", KindPrivateKey},
 		{"private key openssh", "x", "-----BEGIN OPENSSH PRIVATE KEY-----", KindPrivateKey},
 		{"bearer header", "Authorization", "Bearer " + bearerTok, KindBearerHeader},
