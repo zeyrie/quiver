@@ -18,7 +18,7 @@ Follows the global rules for this setup:
 - **Run** on an internal deployment server (**zeyrie-vs2** or **zeyrie-vks4**). Quiver is personal
   infrastructure, not a public app. To be confirmed ([01](01-vision-scope.md#open-questions)).
 - **Domain:** `quiver.zeyrie.link` (decided on QVR-1), TLS by Dokploy/Traefik. Changing it later means
-  updating each machine's server URL (`~/.quiver/config.toml`).
+  updating each machine's server URL (`~/.config/quiver/config.toml`).
 - **Postgres:** a Dokploy-managed Postgres service on the same server, not exposed publicly.
 - **Branches:** like CrossHit. `development` deploys a dev instance (its own database and master key, never
   real secrets). `main` deploys production on release.
@@ -98,8 +98,8 @@ A backup that hasn't been restored once is a hope, not a backup.
 **Without the master key:** users set up TOTP again (`admin reset-totp`). Secrets are unaffected: they don't
 depend on it.
 
-**Without a backup:** the skills and instructions are also on every enrolled machine (`~/.quiver/skills`,
-rendered files), so they can be imported again from any machine. Secret values are in each machine's Keychain
+**Without a backup:** the skills and instructions are also on every enrolled machine
+(`~/.local/share/quiver/skills`, rendered files), so they can be imported again from any machine. Secret values are in each machine's Keychain
 and can be put back into a new vault from there; otherwise issue them again at the source. This is the worst
 case, and still not total loss.
 

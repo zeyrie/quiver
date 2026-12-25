@@ -48,7 +48,8 @@ Skills are small, so Postgres is enough and backups stay a single database dump.
 **Status:** Accepted (QVR-1, 2026-12-25)
 **Context:** OpenCode reads `~/.config/opencode/skills`, `~/.claude/skills` and `~/.agents/skills`. Codex reads
 `~/.agents/skills` and lists duplicates instead of merging them. Claude Code reads only `~/.claude/skills`.
-**Decision:** Each skill lives once in `~/.quiver/skills/<id>`, symlinked into `~/.agents/skills` and
+**Decision:** Each skill lives once in quiver's skill store (`~/.local/share/quiver/skills/<id>` since
+ADR-016), symlinked into `~/.agents/skills` and
 `~/.claude/skills`. Quiver doesn't write `~/.config/opencode/skills` or `~/.codex/skills`.
 **Why:** Each tool sees each skill exactly once (OpenCode sees the same target twice and deduplicates by ID).
 One copy on disk.
@@ -263,3 +264,34 @@ values, and losing the master key no longer loses secrets.
 7. The single-user gateway stays deferred ([09](09-mcp-gateway.md)).
 8. Skills and instructions are not end-to-end encrypted in v1: the server (and its storage provider) can read
    them, so it can validate them and show names and descriptions. The privacy notice says so (QVR-27).
+
+### ADR-016 — XDG base directories for the CLI's files instead of `~/.quiver`
+**Status:** Accepted (owner decision, 2026-12-25; QVR-35)
+**Context:** The CLI kept everything in one `~/.quiver` directory: config, the skill store, state, backups of
+the user's files, the keychain's file fallback, secret files and caches. People keep `~/.config` (and sometimes
+all of their home) in dotfiles repositories, and tools that sync config expect to find config there and
+nothing else. Machine state, backups and secrets in a synced or committed directory would leak or clash
+between machines.
+**Decision:** Quiver's files follow the XDG base directories, on macOS too (not `~/Library/Application
+Support`, so not Go's `os.UserConfigDir`) ([05](05-cli-and-sync.md#files-on-the-machine)):
+- **config** `$XDG_CONFIG_HOME/quiver` (default `~/.config/quiver`): `config.toml` only.
+- **data** `$XDG_DATA_HOME/quiver` (default `~/.local/share/quiver`): `skills/<id>/` (the store agent tools
+  symlink to), `rendered/`, `secrets/` (700).
+- **state** `$XDG_STATE_HOME/quiver` (default `~/.local/state/quiver`, 700): `state.json`, `manifest.json`,
+  `sync.lock`, `backups/<timestamp>/`, `keyring/` (the keychain's file fallback: machine-specific, so never in
+  config or data), `logs/`.
+- **cache** `$XDG_CACHE_HOME/quiver` (default `~/.cache/quiver`): the blob store, `work/`, source working copies;
+  anything safe to delete.
+- XDG values that are empty or relative are ignored (XDG spec). **`QUIVER_HOME` overrides all four**: one
+  directory with the same relative layout, for tests and trials.
+- `internal/client/paths` is the only place these paths are built; `quiver status` prints them.
+- No migration from `~/.quiver`: no release ever used it.
+- The test sandbox (`clienttest`) sets or unsets `QUIVER_HOME` and every `XDG_*_HOME`, and its guard refuses
+  writes to, and checks for changes in, the real home and the real quiver directories wherever the
+  developer's own XDG variables point.
+**Why:** config can be shared through dotfiles without carrying a machine's credentials, state or backups;
+caches can be deleted without losing anything; and it's where users of Linux, and of most CLI tools on macOS,
+look first.
+**Trade-off:** four directories to find instead of one (`quiver status` lists them), and they may be on
+different filesystems, so nothing may rename across them (atomic writes stage in the destination directory;
+backups are copies).

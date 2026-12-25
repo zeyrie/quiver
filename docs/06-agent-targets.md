@@ -27,12 +27,12 @@ is the contract for each adapter. Facts were checked against each tool's docs an
 
 | | OpenCode (V2) | Claude Code | Codex | `~/.agents` |
 |---|---|---|---|---|
-| **Skills placed in** | `~/.agents/skills` (shared) | `~/.claude/skills/<id>` → symlink | `~/.agents/skills` (shared) | `~/.agents/skills/<id>` → symlink to `~/.quiver/skills/<id>` |
-| **Instructions** | `~/.quiver/rendered/opencode.md`, added to the global config's `instructions` array | `~/.claude/rules/quiver.md` (user-level rule file) | Marked block in `~/.codex/AGENTS.md` (32 KiB total cap) | — (no tool reads `~/.agents/AGENTS.md`) |
+| **Skills placed in** | `~/.agents/skills` (shared) | `~/.claude/skills/<id>` → symlink | `~/.agents/skills` (shared) | `~/.agents/skills/<id>` → symlink to `~/.local/share/quiver/skills/<id>` |
+| **Instructions** | `~/.local/share/quiver/rendered/opencode.md`, added to the global config's `instructions` array | `~/.claude/rules/quiver.md` (user-level rule file) | Marked block in `~/.codex/AGENTS.md` (32 KiB total cap) | — (no tool reads `~/.agents/AGENTS.md`) |
 | **MCP config** | `~/.config/opencode/opencode.json(c)` → `mcp.servers.<name>` | `~/.claude.json` → `mcpServers` (via `claude mcp add-json --scope user`) | `~/.codex/config.toml` → `[mcp_servers.<name>]` | — |
-| **Static headers** (remote, `auth: static`) | `headers: {"Authorization": "Bearer {file:~/.quiver/secrets/<name>}"}`, `oauth: false` | `headersHelper: "quiver mcp headers <name>"` (values read from the Keychain on each connect) | `http_headers_helper = "quiver mcp headers <name>"` | — |
+| **Static headers** (remote, `auth: static`) | `headers: {"Authorization": "Bearer {file:~/.local/share/quiver/secrets/<name>}"}`, `oauth: false` | `headersHelper: "quiver mcp headers <name>"` (values read from the Keychain on each connect) | `http_headers_helper = "quiver mcp headers <name>"` | — |
 | **OAuth** (remote, `auth: oauth`) | The tool's own sign-in (`/mcps`) | The tool's own sign-in (`claude mcp login`) | The tool's own sign-in (`codex mcp login`) | — |
-| **Stdio secrets** | `environment: {"KEY": "{file:~/.quiver/secrets/<name>}"}` | `command: quiver`, `args: ["run", "--secrets", "<names>", "--", …]` | `command = "quiver"`, `args = ["run", …]` | — |
+| **Stdio secrets** | `environment: {"KEY": "{file:~/.local/share/quiver/secrets/<name>}"}` | `command: quiver`, `args: ["run", "--secrets", "<names>", "--", …]` | `command = "quiver"`, `args = ["run", …]` | — |
 | **Reloads** | Config and instructions live | Skills live. MCP: new session | Skills live. MCP: restart | — |
 
 The `~/.agents` target is implied whenever OpenCode or Codex runs, because both read skills from there.
@@ -51,7 +51,7 @@ is detected as installed when (checked in this order, any one is enough):
 | `store` | always (quiver's own skill store) |
 
 `~/.agents` runs when it's in the profile and installed, or whenever OpenCode or Codex runs (even when the
-profile doesn't list `agents`). The `[targets]` override in `~/.quiver/config.toml` wins over detection
+profile doesn't list `agents`). The `[targets]` override in `~/.config/quiver/config.toml` wins over detection
 ([05](05-cli-and-sync.md#which-targets-run)): `disable = ["opencode"]` never runs a target even when installed
 and in the profile; `enable = ["codex"]` runs one even when it isn't detected (it still has to be in the
 profile's `targets`). `quiver status` lists every target with whether it runs and why.
@@ -59,9 +59,9 @@ profile's `targets`). `quiver status` lists every target with whether it runs an
 ## Skills
 
 ```
-~/.quiver/skills/<id>/            real directory (the store, built from the manifest tree)
-~/.agents/skills/<id>      ──►    symlink  (read by OpenCode and Codex)
-~/.claude/skills/<id>      ──►    symlink  (read by Claude Code)
+~/.local/share/quiver/skills/<id>/   real directory (the store, built from the manifest tree)
+~/.agents/skills/<id>      ──►       symlink  (read by OpenCode and Codex)
+~/.claude/skills/<id>      ──►       symlink  (read by Claude Code)
 ```
 
 - **OpenCode** also reads `~/.claude/skills`, so it sees each skill twice under the same ID. Both symlinks point
@@ -103,7 +103,7 @@ from `/api/v1/blobs/{sha256}`.
 
 | Target | Where | How |
 |---|---|---|
-| OpenCode | `~/.quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs. After import it's usually empty or deleted (see the fallback below) |
+| OpenCode | `~/.local/share/quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs. After import it's usually empty or deleted (see the fallback below) |
 | Claude Code | `~/.claude/rules/quiver.md` | User-level rule files apply in every project. No edit to `~/.claude/CLAUDE.md` is needed |
 | Codex | `~/.codex/AGENTS.md`, between `<!-- quiver:begin -->` and `<!-- quiver:end -->` | Codex has no include mechanism. If `~/.codex/AGENTS.override.md` exists, Codex ignores `AGENTS.md`, and `doctor` warns. Rendered size must stay under 32 KiB including project files. The console shows the size for each target |
 
@@ -183,9 +183,9 @@ other than removing duplicates of servers it now manages (after confirmation, du
 ```jsonc
 "mcp": { "servers": {
   "hub":    { "type": "remote", "url": "https://hub.example/mcp", "oauth": false,
-              "headers": { "Authorization": "Bearer {file:~/.quiver/secrets/hub-pat}" } },
+              "headers": { "Authorization": "Bearer {file:~/.local/share/quiver/secrets/hub-pat}" } },
   "dokploy": { "type": "local", "command": ["npx", "-y", "@dokploy/mcp@1.4.2"],
-              "environment": { "DOKPLOY_API_KEY": "{file:~/.quiver/secrets/dokploy-api-key}" } },
+              "environment": { "DOKPLOY_API_KEY": "{file:~/.local/share/quiver/secrets/dokploy-api-key}" } },
   "xcode":  { "type": "local", "command": ["xcrun", "mcpbridge"] },
   "figma":  { "type": "remote", "url": "https://mcp.figma.com/mcp" }
 } }
@@ -245,8 +245,8 @@ wrapping. Changing MCP config requires restarting Codex. `quiver sync` says so w
 
 | Need | OpenCode | Claude Code | Codex |
 |---|---|---|---|
-| Secret env var for a local stdio server | `{file:~/.quiver/secrets/<name>}` in `environment` | `quiver run --secrets …` wrapper | `quiver run --secrets …` wrapper |
-| Static header for a direct remote server | `{file:~/.quiver/secrets/<name>}` in `headers` | `headersHelper` → Keychain | `http_headers_helper` → Keychain |
+| Secret env var for a local stdio server | `{file:~/.local/share/quiver/secrets/<name>}` in `environment` | `quiver run --secrets …` wrapper | `quiver run --secrets …` wrapper |
+| Static header for a direct remote server | `{file:~/.local/share/quiver/secrets/<name>}` in `headers` | `headersHelper` → Keychain | `http_headers_helper` → Keychain |
 
 OpenCode is the only target that needs secret **files** (it has no helper command). Everything else reads from
 the Keychain at the moment it's needed. The machine token is never written to a file.
