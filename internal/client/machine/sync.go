@@ -10,6 +10,8 @@ import (
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/blobcache"
 	"github.com/zeyrie/quiver/internal/client/config"
+	"github.com/zeyrie/quiver/internal/client/doctor"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
@@ -19,12 +21,20 @@ import (
 // Fetch gets the manifest (If-None-Match with the cached ETag; the cached copy when the server can't be
 // reached) and every blob it needs. A revoked machine is wiped and RevokedError returned.
 func (d *Deps) Fetch(ctx context.Context) (*Fetched, error) {
+	return d.fetch(ctx, true)
+}
+
+// fetch is Fetch with ensure choosing whether Paths.Ensure runs first: doctor leaves the layout alone (it
+// must not chmod quiver's directories before checking their permissions).
+func (d *Deps) fetch(ctx context.Context, ensure bool) (*Fetched, error) {
 	cfg, token, err := d.loadEnrollment()
 	if err != nil {
 		return nil, err
 	}
-	if err := d.Paths.Ensure(); err != nil {
-		return nil, err
+	if ensure {
+		if err := d.Paths.Ensure(); err != nil {
+			return nil, err
+		}
 	}
 	c, err := d.client(cfg, token)
 	if err != nil {
@@ -148,13 +158,27 @@ func (d *Deps) Apply(ctx context.Context, f *Fetched, e *apply.Engine, p *apply.
 // report sends the result to the server when it's reachable; only a revoked machine is an error.
 func (d *Deps) report(ctx context.Context, f *Fetched, out *SyncResult) error {
 	if f.client != nil {
-		err := f.client.SendReport(ctx, buildReport(d.Paths.Home, out.Result))
+		local := d.localSkillIDs()
+		rep := buildReport(d.Paths.Home, out.Result)
+		rep.LocalSkills = local
+		boundReport(&rep)
+		err := f.client.SendReport(ctx, rep)
 		if errors.Is(err, api.ErrMachineRevoked) {
 			return d.revoked(ctx, err)
 		}
 		out.Reported, out.ReportErr = err == nil, err
 	}
 	return nil
+}
+
+// localSkillIDs scans the tools' skill directories for the unmanaged skill IDs a report carries. A scan error
+// sends an empty list.
+func (d *Deps) localSkillIDs() []string {
+	scan, err := importer.ScanSkills(targetkit.For(d.Paths), d.Paths)
+	if err != nil {
+		return []string{}
+	}
+	return doctor.LocalSkillIDs(scan)
 }
 
 func buildReport(home string, res *apply.Result) api.Report {
@@ -168,7 +192,7 @@ func buildReport(home string, res *apply.Result) api.Report {
 	rep := api.Report{
 		AppliedRevision: res.AppliedRevision,
 		CLIVersion:      version.Version,
-		LocalSkills:     []string{}, // unmanaged skills on disk: found by the agent adapters (QVR-9)
+		LocalSkills:     []string{}, // filled by the caller (localSkillIDs: unmanaged skills on disk)
 		Doctor: api.ReportDoctor{
 			Drift: []api.ReportItem{}, Conflicts: []api.ReportItem{}, Skipped: []api.ReportItem{}, Errors: []api.ReportItem{},
 		},

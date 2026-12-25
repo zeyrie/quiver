@@ -177,6 +177,12 @@ func (a *app) runImport(ctx context.Context, fl importFlags) error {
 	}
 	takeover := plan.Takeover(profile, up)
 	journal.Pending = takeover
+	// A re-import takes over again what an earlier switch-over kept in place.
+	retiring := make([]string, 0, len(takeover.Retire))
+	for _, re := range takeover.Retire {
+		retiring = append(retiring, re.Path)
+	}
+	journal.DropKept(retiring)
 	if err := d.SaveJournal(journal); err != nil {
 		return err
 	}

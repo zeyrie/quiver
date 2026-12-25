@@ -1,0 +1,539 @@
+package doctor
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
+	"github.com/tailscale/hujson"
+
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
+)
+
+// SecretFinding is where a plain-text secret seems to be. It never holds the value or any part of it.
+type SecretFinding struct {
+	File    string // absolute path
+	KeyPath string // as walk builds it: keys joined with ".", array elements "#N"
+	Kind    string // one of the Kind* constants below
+}
+
+// ConfigProblem is a config file that couldn't be scanned; Message is fixed text, never parser output (TOML and
+// JSON parser errors can quote the offending line).
+type ConfigProblem struct {
+	File    string
+	Message string
+}
+
+// ConfigFile is one agent config file and its format ("json" or "toml").
+type ConfigFile struct {
+	Path   string
+	Format string
+}
+
+// Formats.
+const (
+	FormatJSON = "json"
+	FormatTOML = "toml"
+)
+
+// Config problem messages (fixed text: never parser output).
+const (
+	ProblemUnreadable = "can't read it"
+	ProblemNotJSON    = "isn't valid JSON"
+	ProblemNotTOML    = "isn't valid TOML"
+	ProblemTooLarge   = "is larger than 16 MiB; not scanned"
+)
+
+// maxConfigSize is the largest agent config file doctor scans.
+const maxConfigSize = 16 << 20
+
+// maxKeyPathBytes bounds a key path in a finding.
+const maxKeyPathBytes = 512
+
+// Kind sentences: exported so tests and docs use the same text. No product or vendor names.
+const (
+	KindQuiverToken   = "looks like a quiver token"
+	KindAPIKey        = "looks like an API key"
+	KindAccessToken   = "looks like an access token"
+	KindCloudKey      = "looks like a cloud access key"
+	KindPrivateKey    = "looks like a private key"
+	KindBearerHeader  = "bearer token in a header value"
+	KindBasicAuth     = "basic-auth credentials in a header value"
+	KindURLCredential = "password in a URL"
+	KindHighEntropy   = "high-entropy value in a secret-looking field"
+)
+
+// SecretFix is the fix text for a plain-text secret finding.
+const SecretFix = "remove it from the file, keep it in an environment variable or a file reference instead, and rotate it"
+
+// ConfigFiles lists the agent config files doctor scans (docs/06, "Editing config files"): OpenCode's
+// opencode.json and opencode.jsonc (whichever exist), ~/.claude.json, ~/.claude/settings.json and
+// ~/.codex/config.toml, each with its format.
+func ConfigFiles(tp targetkit.Paths) []ConfigFile {
+	var out []ConfigFile
+	for _, f := range tp.OpenCodeConfigFiles() {
+		out = append(out, ConfigFile{Path: f, Format: FormatJSON})
+	}
+	out = append(out,
+		ConfigFile{Path: tp.ClaudeJSON(), Format: FormatJSON},
+		ConfigFile{Path: filepath.Join(tp.ClaudeDir(), "settings.json"), Format: FormatJSON},
+		ConfigFile{Path: filepath.Join(tp.CodexDir(), "config.toml"), Format: FormatTOML},
+	)
+	return out
+}
+
+// finding is one match while scanning: internal, so the value never leaves the scanner.
+type finding struct {
+	keyPath string
+	kind    string
+}
+
+// ScanSecrets scans the config files for plain-text secrets. Missing files are skipped silently. A file that
+// can't be read or parsed is a ConfigProblem with fixed text; the parser's error (which can quote the line) is
+// never returned. Secret values live only in local variables here: findings hold the key path, never a value,
+// a prefix, a suffix or a length. Output is sorted by file, then key path.
+func ScanSecrets(files []ConfigFile) ([]SecretFinding, []ConfigProblem) {
+	var found []SecretFinding
+	var problems []ConfigProblem
+	for _, cf := range files {
+		raw, problem, present := readConfig(cf.Path)
+		if !present {
+			continue // missing
+		}
+		if problem != "" {
+			problems = append(problems, ConfigProblem{File: cf.Path, Message: problem})
+			continue
+		}
+		var fs []finding
+		var okParse bool
+		switch cf.Format {
+		case FormatTOML:
+			fs, okParse = scanTOML(raw)
+		default:
+			fs, okParse = scanJSON(raw)
+		}
+		if !okParse {
+			msg := ProblemNotJSON
+			if cf.Format == FormatTOML {
+				msg = ProblemNotTOML
+			}
+			problems = append(problems, ConfigProblem{File: cf.Path, Message: msg})
+			continue
+		}
+		for _, f := range fs {
+			found = append(found, SecretFinding{File: cf.Path, KeyPath: f.keyPath, Kind: f.kind})
+		}
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		if found[i].File != found[j].File {
+			return found[i].File < found[j].File
+		}
+		return found[i].KeyPath < found[j].KeyPath
+	})
+	sort.SliceStable(problems, func(i, j int) bool { return problems[i].File < problems[j].File })
+	return found, problems
+}
+
+// readConfig reads one config file, at most 16 MiB + 1. present is false for a missing file; problem is a
+// fixed ConfigProblem message when it can't be scanned. The data is returned only for scanning and isn't kept.
+func readConfig(path string) (data []byte, problem string, present bool) {
+	f, err := os.Open(path) // #nosec G304 -- an agent tool's config file; scanned, never kept
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, "", false
+	}
+	if err != nil {
+		return nil, ProblemUnreadable, true
+	}
+	defer func() { _ = f.Close() }()
+	data, err = io.ReadAll(io.LimitReader(f, maxConfigSize+1))
+	if err != nil {
+		return nil, ProblemUnreadable, true
+	}
+	if len(data) > maxConfigSize {
+		return nil, ProblemTooLarge, true
+	}
+	return data, "", true
+}
+
+// scanJSON parses a JSON or JSONC document (comments and trailing commas allowed) into a tree and walks it.
+func scanJSON(data []byte) ([]finding, bool) {
+	std, err := hujson.Standardize(data)
+	if err != nil {
+		return nil, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(std))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, false
+	}
+	// Nothing but whitespace may follow the document.
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, false
+	}
+	var out []finding
+	walk(nil, v, &out)
+	return out, true
+}
+
+// scanTOML parses a TOML document into a tree and walks it.
+func scanTOML(data []byte) ([]finding, bool) {
+	var doc map[string]any
+	if _, err := toml.Decode(string(data), &doc); err != nil {
+		return nil, false
+	}
+	var out []finding
+	walk(nil, doc, &out)
+	return out, true
+}
+
+// walk visits every value in v, building its key path: object keys joined with ".", array elements "#N" (0-based,
+// as in docs/06's a.#1.b). A key that is empty or contains ".", "#", whitespace or a quote is written with
+// strconv.Quote. Maps are visited in sorted key order.
+func walk(path []string, v any, out *[]finding) {
+	switch val := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			walk(append(path, k), val[k], out)
+		}
+	case []any:
+		for i, e := range val {
+			walk(append(path, "#"+strconv.Itoa(i)), e, out)
+		}
+	case []map[string]any:
+		for i, e := range val {
+			walk(append(path, "#"+strconv.Itoa(i)), e, out)
+		}
+	case string:
+		key := ""
+		if len(path) > 0 {
+			key = path[len(path)-1]
+		}
+		if kind, ok := classify(key, strings.TrimSpace(val)); ok {
+			*out = append(*out, finding{keyPath: joinKeyPath(path), kind: kind})
+		}
+	}
+}
+
+// joinKeyPath joins the path segments as walk names them, truncating to 512 bytes on a rune boundary.
+func joinKeyPath(path []string) string {
+	var b strings.Builder
+	for i, seg := range path {
+		if i > 0 {
+			b.WriteByte('.')
+		}
+		if needsQuote(seg) {
+			seg = strconv.Quote(seg)
+		}
+		b.WriteString(seg)
+	}
+	return truncateBytes(b.String(), maxKeyPathBytes)
+}
+
+func needsQuote(seg string) bool {
+	if seg == "" {
+		return true
+	}
+	if strings.HasPrefix(seg, "#") { // array elements are "#N", never quoted (docs/06: a.#1.b)
+		return false
+	}
+	for _, r := range seg {
+		if r == '.' || r == '#' || r == '"' || r == '\'' || r == '`' || isSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSpace(r rune) bool { return unicode.IsSpace(r) }
+
+// truncateBytes cuts s to at most n bytes without splitting a UTF-8 sequence (it drops an incomplete trailing
+// sequence).
+func truncateBytes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// Tilde shortens a path under home to ~/… for display and reports.
+func Tilde(home, p string) string {
+	if home != "" {
+		if rel, err := filepath.Rel(home, p); err == nil && !strings.HasPrefix(rel, "..") {
+			if rel == "." {
+				return "~"
+			}
+			return "~/" + rel
+		}
+	}
+	return p
+}
+
+// Reference prefixes and env-var references are never secrets: quiver's own {file:…} and {env:…} refs, ${…}
+// expansion, and a bare $NAME.
+var envRef = func(value string) bool {
+	if len(value) < 2 || value[0] != '$' {
+		return false
+	}
+	first := true
+	for _, r := range value[1:] {
+		if first {
+			first = false
+			if r != '_' && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') {
+				return false
+			}
+			continue
+		}
+		if r != '_' && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return !first
+}
+
+// placeholderWords make a value a placeholder rather than a secret.
+var placeholderWords = []string{"your", "example", "changeme", "placeholder", "xxxx", "<", ">"}
+
+// envName is an environment variable NAME (not a value): ^[A-Z][A-Z0-9_]*$.
+func envName(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i, r := range value {
+		if i == 0 {
+			if r < 'A' || r > 'Z' {
+				return false
+			}
+			continue
+		}
+		if r != '_' && (r < 'A' || r > 'Z') && (r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// secretField matches normalised key names that usually hold a credential.
+var secretFieldWords = []string{"token", "secret", "password", "passwd", "passphrase", "apikey", "accesskey", "privatekey", "authorization", "credential", "bearer"}
+
+// secretKey reports whether key (the last object key the value is under) looks like it holds a credential:
+// lower-case, with "_", "-" and "." removed, it contains a secret word or is/ends with "key".
+func secretKey(key string) bool {
+	k := strings.ToLower(key)
+	k = strings.NewReplacer("_", "", "-", "", ".", "").Replace(k)
+	for _, w := range secretFieldWords {
+		if strings.Contains(k, w) {
+			return true
+		}
+	}
+	return k == "key" || strings.HasSuffix(k, "key")
+}
+
+// classify decides whether a trimmed value under key is a plain-text secret, and which kind.
+func classify(key, value string) (kind string, ok bool) {
+	// 1. References are never secrets.
+	if strings.Contains(value, "{file:") || strings.Contains(value, "{env:") || strings.Contains(value, "${") || envRef(value) {
+		return "", false
+	}
+	// 2. Known shapes, any key, first match wins. The token part must have at least 6 distinct characters, else
+	// it's a placeholder (sk-xxxxxxxx…).
+	if kind, tok := matchShape(value); kind != "" && len(tok) > 0 && distinct(tok) >= 6 {
+		return kind, true
+	}
+	// 3. High entropy in a secret-looking field.
+	if secretKey(key) && highEntropyEntitled(value) {
+		return KindHighEntropy, true
+	}
+	return "", false
+}
+
+// shape is one pattern for a known token format. The whole match is the value's token part; for the shapes
+// whose regex carries a boundary or a prefix outside the token (a URL, a header), tokenGroup says which group
+// counts for the distinct-character check (-1: the whole match).
+type shape struct {
+	kind   string
+	re     *regexp.Regexp
+	group  int
+	prefix string // literal prefix the regex needs, to skip the regex when it isn't there
+}
+
+var shapes = []shape{
+	{KindQuiverToken, regexp.MustCompile(`(?:^|[^A-Za-z0-9])qv_(?:dev|pat|mcp)_[A-Za-z2-7]{32,}`), 0, "qv_"},
+	{KindAPIKey, regexp.MustCompile(`(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}`), 0, "sk-"},
+	{KindAPIKey, regexp.MustCompile(`(?:^|[^A-Za-z0-9])AIza[0-9A-Za-z_-]{35}`), 0, "AIza"},
+	{KindAccessToken, regexp.MustCompile(`(?:^|[^A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{30,}`), 0, "gh"},
+	{KindAccessToken, regexp.MustCompile(`github_pat_[A-Za-z0-9_]{30,}`), 0, "github_pat_"},
+	{KindAccessToken, regexp.MustCompile(`(?:^|[^A-Za-z0-9])xox[abposr]-[A-Za-z0-9-]{10,}`), 0, "xox"},
+	{KindAccessToken, regexp.MustCompile(`(?:^|[^A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}`), 0, "glpat-"},
+	{KindCloudKey, regexp.MustCompile(`(?:^|[^A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?:[^A-Z0-9]|$)`), -1, ""},
+	{KindPrivateKey, regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----`), -1, "-----BEGIN "},
+	{KindBearerHeader, regexp.MustCompile(`(?i)^bearer\s+(\S{16,})$`), 1, ""},
+	{KindBasicAuth, regexp.MustCompile(`(?i)^basic\s+([A-Za-z0-9+/=]{16,})$`), 1, ""},
+	{KindURLCredential, regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:([^/\s@]+)@`), 1, "://"},
+}
+
+// matchShape returns the kind of the first shape value matches and the token part to check for distinctness.
+func matchShape(value string) (kind, token string) {
+	for _, s := range shapes {
+		if s.prefix != "" && !containsFold(value, s.prefix) {
+			continue
+		}
+		m := s.re.FindStringSubmatch(value)
+		if m == nil {
+			continue
+		}
+		if s.group == -1 {
+			token = m[0]
+		} else {
+			token = m[s.group]
+		}
+		return s.kind, token
+	}
+	return "", ""
+}
+
+// containsFold is strings.Contains ignoring case.
+func containsFold(s, sub string) bool {
+	if sub == "" {
+		return true
+	}
+	ls, lsub := strings.ToLower(s), strings.ToLower(sub)
+	return strings.Contains(ls, lsub)
+}
+
+// distinct counts the distinct characters in s.
+func distinct(s string) int {
+	seen := map[rune]bool{}
+	for _, r := range s {
+		seen[r] = true
+	}
+	return len(seen)
+}
+
+// highEntropyEntitled reports whether value could be a high-entropy secret in a secret-looking field: length ≥
+// 20, no whitespace, no "://", not a path, not an env var name, not a placeholder, at least 2 of lower/upper/
+// digit, and Shannon entropy ≥ 3.5 bits per character.
+func highEntropyEntitled(value string) bool {
+	if len(value) < 20 {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsSpace(r) {
+			return false
+		}
+	}
+	if strings.Contains(value, "://") || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, "./") {
+		return false
+	}
+	if envName(value) || distinct(value) < 6 {
+		return false
+	}
+	lower := strings.ToLower(value)
+	for _, w := range placeholderWords {
+		if strings.Contains(lower, w) {
+			return false
+		}
+	}
+	for _, r := range value {
+		if r == '<' || r == '>' {
+			return false
+		}
+	}
+	var hasLower, hasUpper, hasDigit bool
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z':
+			hasLower = true
+		case r >= 'A' && r <= 'Z':
+			hasUpper = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		}
+	}
+	classes := 0
+	for _, b := range []bool{hasLower, hasUpper, hasDigit} {
+		if b {
+			classes++
+		}
+	}
+	if classes < 2 {
+		return false
+	}
+	return entropy(value) >= 3.5
+}
+
+// entropy is the Shannon entropy of s in bits per character.
+func entropy(s string) float64 {
+	rs := []rune(s)
+	if len(rs) == 0 {
+		return 0
+	}
+	counts := map[rune]int{}
+	for _, r := range rs {
+		counts[r]++
+	}
+	n := float64(len(rs))
+	h := 0.0
+	for _, c := range counts {
+		p := float64(c) / n
+		h -= p * math.Log2(p)
+	}
+	return h
+}
+
+// plural formats "1 file" / "2 files".
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// SecretsCheck builds the secrets check from the scan results: a problem plain_text_secret per finding and a
+// warn unreadable_config per problem. home is used to shorten paths to ~/…
+func SecretsCheck(home string, found []SecretFinding, problems []ConfigProblem) Check {
+	c := newCheck(CheckSecrets, "")
+	for _, p := range problems {
+		c.add(Finding{Status: StatusWarn, Kind: KindUnreadableConfig, Path: Tilde(home, p.File), Message: p.Message})
+	}
+	files := map[string]bool{}
+	for _, f := range found {
+		files[f.File] = true
+		c.add(Finding{Status: StatusProblem, Kind: KindPlainTextSecret, Path: Tilde(home, f.File), KeyPath: f.KeyPath,
+			Message: f.Kind, Fix: SecretFix})
+	}
+	switch {
+	case len(found) > 0:
+		c.Summary = fmt.Sprintf("%s found in %d files", plural(len(found), "plain-text secret"), len(files))
+		if len(files) == 1 {
+			c.Summary = fmt.Sprintf("%s found in 1 file", plural(len(found), "plain-text secret"))
+		}
+	case len(problems) > 0:
+		c.Summary = fmt.Sprintf("%d agent config files couldn't be scanned", len(problems))
+	default:
+		c.Summary = "no plain-text secrets found in the agent config files"
+	}
+	return c
+}
