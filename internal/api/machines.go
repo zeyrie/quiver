@@ -93,10 +93,18 @@ type ReportItem struct {
 
 // DoctorReport is the drift summary of a sync.
 type DoctorReport struct {
-	Drift     []ReportItem `json:"drift" maxItems:"200" doc:"Local edits kept"`
-	Conflicts []ReportItem `json:"conflicts" maxItems:"200" doc:"Local edits backed up and replaced"`
-	Skipped   []ReportItem `json:"skipped" maxItems:"200" doc:"Existing files not adopted (needs confirmation)"`
-	Errors    []ReportItem `json:"errors" maxItems:"200"`
+	Drift     []ReportItem `json:"drift" nullable:"false" doc:"Local edits kept"`
+	Conflicts []ReportItem `json:"conflicts" nullable:"false" doc:"Local edits backed up and replaced"`
+	Skipped   []ReportItem `json:"skipped" nullable:"false" doc:"Existing files not adopted (needs confirmation)"`
+	Errors    []ReportItem `json:"errors" nullable:"false"`
+}
+
+// doctorInput is the drift summary a machine sends; every list may be left out or null.
+type doctorInput struct {
+	Drift     []ReportItem `json:"drift,omitempty" maxItems:"200" doc:"Local edits kept"`
+	Conflicts []ReportItem `json:"conflicts,omitempty" maxItems:"200" doc:"Local edits backed up and replaced"`
+	Skipped   []ReportItem `json:"skipped,omitempty" maxItems:"200" doc:"Existing files not adopted (needs confirmation)"`
+	Errors    []ReportItem `json:"errors,omitempty" maxItems:"200"`
 }
 
 // MachineInfo is an enrolled machine.
@@ -634,10 +642,10 @@ func (h machineHandlers) manifest(ctx context.Context, in *manifestInput) (*mani
 
 type reportInput struct {
 	Body struct {
-		AppliedRevision int64        `json:"applied_revision" minimum:"0"`
-		CLIVersion      string       `json:"cli_version" maxLength:"64"`
-		Doctor          DoctorReport `json:"doctor" required:"false"`
-		LocalSkills     []string     `json:"local_skills" maxItems:"500" required:"false" doc:"Unmanaged skills found on the machine"`
+		AppliedRevision int64       `json:"applied_revision" minimum:"0"`
+		CLIVersion      string      `json:"cli_version" maxLength:"64"`
+		Doctor          doctorInput `json:"doctor" required:"false"`
+		LocalSkills     []string    `json:"local_skills" maxItems:"500" required:"false" doc:"Unmanaged skills found on the machine"`
 	}
 }
 

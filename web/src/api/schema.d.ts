@@ -927,14 +927,23 @@ export interface components {
             /** @description Non-fatal SKILL.md frontmatter warnings */
             warnings?: components["schemas"]["WarningResponse"][] | null;
         };
+        DoctorInput: {
+            /** @description Local edits backed up and replaced */
+            conflicts?: components["schemas"]["ReportItem"][] | null;
+            /** @description Local edits kept */
+            drift?: components["schemas"]["ReportItem"][] | null;
+            errors?: components["schemas"]["ReportItem"][] | null;
+            /** @description Existing files not adopted (needs confirmation) */
+            skipped?: components["schemas"]["ReportItem"][] | null;
+        };
         DoctorReport: {
             /** @description Local edits backed up and replaced */
-            conflicts: components["schemas"]["ReportItem"][] | null;
+            conflicts: components["schemas"]["ReportItem"][];
             /** @description Local edits kept */
-            drift: components["schemas"]["ReportItem"][] | null;
-            errors: components["schemas"]["ReportItem"][] | null;
+            drift: components["schemas"]["ReportItem"][];
+            errors: components["schemas"]["ReportItem"][];
             /** @description Existing files not adopted (needs confirmation) */
-            skipped: components["schemas"]["ReportItem"][] | null;
+            skipped: components["schemas"]["ReportItem"][];
         };
         EmailInputBody: {
             /** @example ann@example.com */
@@ -1305,7 +1314,7 @@ export interface components {
             /** Format: int64 */
             applied_revision: number;
             cli_version: string;
-            doctor?: components["schemas"]["DoctorReport"];
+            doctor?: components["schemas"]["DoctorInput"];
             /** @description Unmanaged skills found on the machine */
             local_skills?: string[] | null;
         };

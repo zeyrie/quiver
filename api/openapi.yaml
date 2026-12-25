@@ -225,7 +225,7 @@ components:
         - skill
         - version
       type: object
-    DoctorReport:
+    DoctorInput:
       additionalProperties: false
       properties:
         conflicts:
@@ -259,6 +259,29 @@ components:
           type:
             - array
             - "null"
+      type: object
+    DoctorReport:
+      additionalProperties: false
+      properties:
+        conflicts:
+          description: Local edits backed up and replaced
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          type: array
+        drift:
+          description: Local edits kept
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          type: array
+        errors:
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          type: array
+        skipped:
+          description: Existing files not adopted (needs confirmation)
+          items:
+            $ref: "#/components/schemas/ReportItem"
+          type: array
       required:
         - drift
         - conflicts
@@ -1092,7 +1115,7 @@ components:
           maxLength: 64
           type: string
         doctor:
-          $ref: "#/components/schemas/DoctorReport"
+          $ref: "#/components/schemas/DoctorInput"
         local_skills:
           description: Unmanaged skills found on the machine
           items:

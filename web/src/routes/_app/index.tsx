@@ -32,9 +32,17 @@ function Home() {
             <dd>{me.data.role === 'owner' ? 'Owner (server admin)' : 'Member'}</dd>
           </dl>
         )}
-        <Link to="/sessions" className="mt-6 inline-block text-sm underline">
-          Your sessions
-        </Link>
+        <div className="mt-6 flex gap-4 text-sm">
+          <Link to="/machines" className="underline">
+            Machines
+          </Link>
+          <Link to="/auth/device" className="underline">
+            Approve a machine
+          </Link>
+          <Link to="/sessions" className="underline">
+            Your sessions
+          </Link>
+        </div>
       </section>
       <p className="mt-8 text-xs text-neutral-400">{meta.data && `Server ${versionLabel(meta.data)}`}</p>
     </main>
