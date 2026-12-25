@@ -79,7 +79,8 @@ profile's `targets`). `quiver status` lists every target with whether it runs an
   advertise the skill), a `description` + `when_to_use` longer than 1,536 characters (Claude Code cuts it off),
   frontmatter that isn't valid YAML, and a `name` that differs from the ID.
 - **Skills installed by other tools or apps** stay where those tools put them. Quiver links them into the same
-  two directories unless they're already there, and records the links.
+  two directories unless they're already there, and records the links. (Not implemented yet: the adapters
+  link only skills with a tree in the store.)
 - **Ownership of the links:** the `agents` target owns `~/.agents/skills/<id>` (OpenCode and Codex both read it
   there) and the `claude-code` target owns `~/.claude/skills/<id>`. The `opencode` adapter writes no skill links
   of its own (OpenCode reads `~/.agents/skills` and `~/.claude/skills`).
@@ -102,7 +103,7 @@ from `/api/v1/blobs/{sha256}`.
 
 | Target | Where | How |
 |---|---|---|
-| OpenCode | `~/.quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs. After import it's usually empty or deleted |
+| OpenCode | `~/.quiver/rendered/opencode.md` | Added once to `instructions` in `~/.config/opencode/opencode.json(c)`. OpenCode reloads it live. The user's own `~/.config/opencode/AGENTS.md` stays theirs. After import it's usually empty or deleted (see the fallback below) |
 | Claude Code | `~/.claude/rules/quiver.md` | User-level rule files apply in every project. No edit to `~/.claude/CLAUDE.md` is needed |
 | Codex | `~/.codex/AGENTS.md`, between `<!-- quiver:begin -->` and `<!-- quiver:end -->` | Codex has no include mechanism. If `~/.codex/AGENTS.override.md` exists, Codex ignores `AGENTS.md`, and `doctor` warns. Rendered size must stay under 32 KiB including project files. The console shows the size for each target |
 
@@ -114,7 +115,10 @@ is the header line alone.
   entry quiver added is quiver's: the user's own entries in the same array are kept, don't count as drift and
   are left when quiver's entry is removed. The config file edited is `opencode.jsonc` when it exists,
   otherwise `opencode.json` (created with the one key if neither exists); when both exist the `.jsonc` one is
-  edited. Removing quiver's entry removes the file if quiver created it and nothing else is left in it.
+  edited. When quiver's entry goes, the whole `instructions` member goes only if the array held nothing but
+  quiver's entries (no user entries, no comments); otherwise just the entry goes, with a comment on its line.
+  The file is removed if quiver created it and nothing at all is left in it (no keys, no comments); otherwise
+  `{}` stays.
 - **Claude Code:** `~/.claude/rules/quiver.md` is a whole file quiver owns; the user's other rule files and
   `~/.claude/CLAUDE.md` are never touched.
 - **Codex:** the block is replaced between the markers; the user's text before and after stays as it is. A
@@ -127,10 +131,16 @@ is the header line alone.
 
 **Watch out for OpenCode's fallback:** OpenCode reads `~/.claude/CLAUDE.md` only when there's no global
 `~/.config/opencode/AGENTS.md`. After import, if `~/.config/opencode/AGENTS.md` is gone and
-`~/.claude/CLAUDE.md` exists, OpenCode would load the Claude file too. When `~/.claude/CLAUDE.md` exists the
-OpenCode adapter therefore keeps `~/.config/opencode/AGENTS.md` with the managed header only. The user's own
-`~/.config/opencode/AGENTS.md` is never replaced without the engine's adopt confirmation; edits to quiver's
-placeholder are kept as local drift.
+`~/.claude/CLAUDE.md` exists, OpenCode would load the Claude file too. To make this predictable the OpenCode
+adapter keeps a placeholder `~/.config/opencode/AGENTS.md`: one fixed comment line saying quiver manages it,
+with no profile or revision in it, so its content never changes.
+
+- It's wanted only while `~/.claude/CLAUDE.md` exists, and only when `AGENTS.md` is missing or already
+  quiver's (recorded in `state.json`, or starting with the placeholder's exact line).
+- The user's own `AGENTS.md` (including a symlink) is never part of the plan: it's no adopt prompt, and neither
+  `--adopt` nor import replaces it.
+- Edits to the placeholder are local drift and are kept. Since its content never changes, they never turn
+  into a conflict.
 
 ## MCP servers
 
@@ -245,7 +255,7 @@ the Keychain at the moment it's needed. The machine token is never written to a 
 
 | File | Format | Written by the tool too? | Quiver's approach |
 |---|---|---|---|
-| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths by splicing the text (comments, order and formatting stay byte-for-byte), atomic write. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
+| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths (comments, order and formatting of everything else stay byte-for-byte), atomic write. Additions splice the text in the file's layout; removals edit the syntax tree, taking the item's comma and, when it's alone on its line, the line with its trailing comment. Every result must parse before it's written. A file with a byte order mark isn't valid JSONC and is refused. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
 | `~/.claude.json` | JSON | Constantly | `claude mcp add-json/remove`. Direct patch only as a fallback |
 | `~/.claude/settings.json` | strict JSON | Yes | Phase 5 only (managed settings), JSON patch of owned keys |
 | `~/.codex/config.toml` | TOML | Yes | Format-preserving table edits, owned tables marked |

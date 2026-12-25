@@ -149,7 +149,7 @@ file, a Keychain item. The engine compares each one with two things:
 | **changed** (local edit) | same | **local drift**: keep the local edit and report it. `doctor` offers *push it* (it becomes a new version), *discard it* (restore the managed content), or *ignore it* |
 | **changed** | changed | **conflict**: back up the local file, apply the desired content, report it |
 | not managed yet, file exists | new item | **adopt**: back it up, replace it, record it (first sync only after `import`, otherwise ask) |
-| managed, no longer desired | — | remove (back up first). If something of another kind replaced it (a real directory where quiver's symlink was), quiver lets go of it instead. A directory is removed only when empty |
+| managed, no longer desired | — | remove (back up first). If something else replaced it (a real directory where quiver's symlink was, or a link pointing somewhere else), quiver lets go of it instead. A directory is removed only when empty |
 
 **Apply.** The engine writes atomically (temp file + rename) and edits config files by key, keeping the
 user's other keys, comments and formatting ([06](06-agent-targets.md#editing-config-files)). Every replaced
@@ -197,6 +197,11 @@ Engine details (`internal/client/apply`):
   `~/.quiver/skills/<id>/`, so the store gets the same planning, drift detection and removal as everything
   else. The agent adapters link to it: `agents` owns `~/.agents/skills/<id>`, `claude-code` owns
   `~/.claude/skills/<id>`.
+- **Config files:** each file format has a config editor, found by name; two targets offering editors with
+  the same name are refused. Every edit is checked to still parse before it's written; one that doesn't is an
+  error for the item and nothing is written. When quiver's last key goes, a file quiver created is removed
+  only if nothing at all is left in it (no keys, no comments); otherwise the format's empty document (`{}`)
+  stays. A file quiver didn't create is never emptied to zero bytes.
 - **Target errors:** an adapter can mark an item as an error when its desired state can't be applied (Codex's
   32 KiB `AGENTS.md` limit, say). The item is shown with the error, nothing is written for it, and the
   revision isn't recorded as applied.
