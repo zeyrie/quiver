@@ -48,6 +48,19 @@ func FuzzEdit(f *testing.F) {
 
 	value := []byte(`["` + ours + `"]`)
 	f.Fuzz(func(t *testing.T, doc []byte, op, idx uint8) {
+		// A token that breaks parsing (unquoted, or followed by a stray character): the parse error that
+		// every operation returns must not quote it either.
+		for _, broken := range embedBrokenToken(doc) {
+			if _, err := owned.Set(broken.doc, "instructions[]", value); err != nil {
+				assertNoToken(t, broken.tok, err)
+			}
+			if _, err := owned.Delete(broken.doc, "instructions[]"); err != nil {
+				assertNoToken(t, broken.tok, err)
+			}
+			if _, _, err := owned.Get(broken.doc, "instructions[]"); err != nil {
+				assertNoToken(t, broken.tok, err)
+			}
+		}
 		// No error message may quote any part of the document's content: a 24-character token is embedded as a
 		// member value, and every error is checked for any 8-byte window of it.
 		doc, tok, tokOK := embedToken(doc)
@@ -204,6 +217,31 @@ func embedToken(doc []byte) (out []byte, tok string, ok bool) {
 		return nil, "", false
 	}
 	return out, tok, true
+}
+
+// brokenDoc is a document with a token embedded so that it doesn't parse.
+type brokenDoc struct {
+	doc []byte
+	tok string
+}
+
+// embedBrokenToken inserts a 24-character token as the first member's value of the document's first `{` (or
+// as a whole object when there's none) in two ways that break parsing: unquoted (`"quiver_token": <tok>`, an
+// invalid literal that the parser's error would quote) and quoted with a stray character after it
+// (`"quiver_token": "<tok>"x`). The document needn't parse before.
+func embedBrokenToken(doc []byte) []brokenDoc {
+	tok := fuzzToken(append([]byte("broken:"), doc...))
+	var out []brokenDoc
+	for _, member := range []string{`"quiver_token": ` + tok + `,`, `"quiver_token": "` + tok + `"x,`} {
+		var b []byte
+		if i := bytes.IndexByte(doc, '{'); i >= 0 {
+			b = append(append(append(b, doc[:i+1]...), member...), doc[i+1:]...)
+		} else {
+			b = append(append(append(b, '{'), strings.TrimSuffix(member, ",")...), '}')
+		}
+		out = append(out, brokenDoc{doc: b, tok: tok})
+	}
+	return out
 }
 
 // assertNoToken fails when an error message quotes any 8-byte window of tok.
