@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/zeyrie/quiver/internal/apperr"
 )
@@ -216,6 +217,54 @@ func TestNormalizePlatform(t *testing.T) {
 	} {
 		if _, err := normalizePlatform(in); !apperr.IsKind(err, apperr.KindInvalid) {
 			t.Errorf("normalizePlatform(%q) = %v, want invalid", in, err)
+		}
+	}
+}
+
+func TestCleanText(t *testing.T) {
+	// ANSI escapes lose the ESC byte; the parameters stay as plain text.
+	if got, want := cleanText("\x1b[31mred\x1b[0m", 100), "[31mred[0m"; got != want {
+		t.Errorf("cleanText(ANSI) = %q, want %q", got, want)
+	}
+	// Bidi overrides, zero-width and other format characters, and C0/C1 controls go.
+	for name, in := range map[string]string{
+		"right-to-left override": "a\u202eb",
+		"zero-width space":       "a\u200bb",
+		"byte order mark":        "a\ufeffb",
+		"NUL":                    "a\x00b",
+		"DEL":                    "a\x7fb",
+		"C1 control":             "a\u0085b",
+		"BEL":                    "a\x07b",
+	} {
+		if got := cleanText(in, 100); got != "ab" {
+			t.Errorf("cleanText(%s) = %q, want %q", name, got, "ab")
+		}
+	}
+	// Line breaks, tabs and ordinary Unicode stay.
+	kept := "one\ntwo\tthree é 日本"
+	if got := cleanText(kept, 100); got != kept {
+		t.Errorf("cleanText(kept) = %q, want %q", got, kept)
+	}
+	// The cut is in bytes, and a rune cut in half is dropped.
+	if got := cleanText("hello", 3); got != "hel" {
+		t.Errorf("cleanText(hello, 3) = %q, want %q", got, "hel")
+	}
+	if got := cleanText("a😀b", 3); got != "a" {
+		t.Errorf("cleanText(a😀b, 3) = %q, want %q", got, "a")
+	}
+	if got := cleanText("é", 1); got != "" {
+		t.Errorf("cleanText(é, 1) = %q, want empty", got)
+	}
+	// Whatever comes out is valid UTF-8 no longer than n bytes.
+	for _, s := range []string{"héllo 日本😀", strings.Repeat("é", 10), "\xff\xfea"} {
+		for n := range 20 {
+			got := cleanText(s, n)
+			if len(got) > n {
+				t.Errorf("cleanText(%q, %d) has %d bytes, longer than n", s, n, len(got))
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("cleanText(%q, %d) = %q is not valid UTF-8", s, n, got)
+			}
 		}
 	}
 }

@@ -304,7 +304,17 @@ func TestDeviceFlowOverHTTP(t *testing.T) {
 	expectProblem(t, e.poll(unknownCode), http.StatusBadRequest, machines.CodeInvalidGrant)
 
 	// The machine knows itself and gets its manifest; the ETag is the revision.
-	me := expect[machineBody](t, e.cli("GET", "/machines/me", "", tok.Token), 200).Machine
+	if tok.Account.Username != "ann" {
+		t.Fatalf("poll account = %+v", tok.Account)
+	}
+	self := expect[struct {
+		Machine MachineInfo    `json:"machine"`
+		Account MachineAccount `json:"account"`
+	}](t, e.cli("GET", "/machines/me", "", tok.Token), 200)
+	if self.Account != tok.Account {
+		t.Fatalf("me account = %+v", self.Account)
+	}
+	me := self.Machine
 	if me.ID != tok.MachineID || me.Label != "ann-mbp" || me.Profile == nil || *me.Profile != "personal" || me.Status != "active" {
 		t.Fatalf("me = %+v", me)
 	}
@@ -504,8 +514,19 @@ func TestMachineAuthentication(t *testing.T) {
 	for _, bad := range []string{"qv_pat_" + strings.Repeat("A", 52), "garbage", strings.ToLower(tok.Token), tok.Token + "A"} {
 		expectProblem(t, e.cli("GET", "/machines/me", "", bad), 401, "unauthorized")
 	}
-	rec := e.cli("GET", "/machines/me", "", "", "Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("a:b")))
-	expectProblem(t, rec, 401, "unauthorized")
+	// Another scheme isn't a credential: a machine endpoint still needs a bearer token...
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("a:b"))
+	expectProblem(t, e.cli("GET", "/machines/me", "", "", "Authorization", basic), 401, "unauthorized")
+	expectProblem(t, e.cli("GET", "/machines/me", "", "", "Authorization", "Bearer"), 401, "unauthorized")
+	// ...and a console request behind a proxy that adds Basic auth still works with its session cookie.
+	if l := expect[machinesBody](t, b.do("GET", "/machines", "", "Authorization", basic), 200).Machines; len(l) != 1 {
+		t.Fatalf("machines with a Basic header = %+v", l)
+	}
+	expect[enrollmentsBody](t, b.do("GET", "/enrollments", "", "Authorization", "basic "+base64.StdEncoding.EncodeToString([]byte("x:y"))), 200)
+	// Without a session, Basic alone is the usual sign-in answer.
+	expectProblem(t, e.cli("GET", "/machines", "", "", "Authorization", basic), 401, auth.CodeSignInRequired)
+	// The Bearer scheme is case-insensitive.
+	expect[machineBody](t, e.cli("GET", "/machines/me", "", "", "Authorization", "bearer "+tok.Token), 200)
 	// Shaped like a machine token but unknown: the same answer as revoked.
 	unknown := machines.TokenPrefix + strings.Repeat("B", 52)
 	expectProblem(t, e.cli("GET", "/machines/me", "", unknown), 401, machines.CodeMachineRevoked)
@@ -616,7 +637,7 @@ func TestMachineReport(t *testing.T) {
 	e.profile(b, "personal")
 	tok := e.enrolled(b, "personal")
 
-	item := map[string]string{"target": "claude-code", "kind": "file", "path": "~/.claude/CLAUDE.md", "message": "edited locally"}
+	item := map[string]string{"target": "claude-code", "kind": "file", "path": "~/.claude/CLAUDE.md", "message": "edited \x1b[31mlocally\u202e\nsee diff"}
 	rep := map[string]any{
 		"applied_revision": 2, "cli_version": "1.2.3",
 		"doctor":       map[string]any{"drift": []any{item}, "conflicts": nil, "skipped": []any{}, "errors": nil},
@@ -627,7 +648,8 @@ func TestMachineReport(t *testing.T) {
 	}
 	m := expect[machineBody](t, b.do("GET", "/machines/"+tok.MachineID.String(), ""), 200).Machine
 	if m.LastAppliedRevision == nil || *m.LastAppliedRevision != 2 || m.CLIVersion != "1.2.3" || m.LastReportAt == nil ||
-		m.Doctor == nil || len(m.Doctor.Drift) != 1 || m.Doctor.Drift[0].Path != "~/.claude/CLAUDE.md" || len(m.LocalSkills) != 1 {
+		m.Doctor == nil || len(m.Doctor.Drift) != 1 || m.Doctor.Drift[0].Path != "~/.claude/CLAUDE.md" || len(m.LocalSkills) != 1 ||
+		m.Doctor.Drift[0].Message != "edited [31mlocally\nsee diff" {
 		t.Fatalf("machine after report = %+v", m)
 	}
 	var data string
@@ -656,10 +678,21 @@ func TestMachineReport(t *testing.T) {
 func TestMachineRenameMoveAndProfileInUse(t *testing.T) {
 	e := machineAPI(t, roomyMachineLimits)
 	b, secret := e.signedIn("ann", "ann@example.com", true)
-	e.profile(b, "personal")
-	e.profile(b, "work")
+	personalTree, personalFile, personalRules := e.profile(b, "personal")
+	workTree, workFile, workRules := e.profile(b, "work")
 	tok := e.enrolled(b, "personal")
 	mid := tok.MachineID.String()
+	blobStatus := func(h content.Hash) int { return e.cli("GET", "/blobs/"+h.String(), "", tok.Token).Code }
+	for _, h := range []content.Hash{personalTree, personalFile, personalRules} {
+		if c := blobStatus(h); c != 200 {
+			t.Fatalf("personal blob before the move = %d", c)
+		}
+	}
+	for _, h := range []content.Hash{workTree, workFile, workRules} {
+		if c := blobStatus(h); c != 404 {
+			t.Fatalf("work blob before the move = %d", c)
+		}
+	}
 
 	renamed := expect[machineBody](t, b.do("PATCH", "/machines/"+mid, body(map[string]string{"label": "renamed"})), 200).Machine
 	if renamed.Label != "renamed" {
@@ -672,6 +705,17 @@ func TestMachineRenameMoveAndProfileInUse(t *testing.T) {
 	}
 	if m := expect[manifest.Manifest](t, e.cli("GET", "/machines/me/manifest", "", tok.Token), 200); m.Profile != "work" {
 		t.Fatalf("manifest after move = %+v", m)
+	}
+	// Blob access follows the profile: the old one's blobs are gone, the new one's reachable.
+	for _, h := range []content.Hash{personalTree, personalFile, personalRules} {
+		if c := blobStatus(h); c != 404 {
+			t.Errorf("personal blob after the move = %d", c)
+		}
+	}
+	for _, h := range []content.Hash{workTree, workFile, workRules} {
+		if c := blobStatus(h); c != 200 {
+			t.Errorf("work blob after the move = %d", c)
+		}
 	}
 	if eventCount(t, e.f, machines.EventMachineRenamed) != 1 || eventCount(t, e.f, machines.EventMachineProfile) != 1 {
 		t.Error("rename and move events missing")

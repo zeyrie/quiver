@@ -49,8 +49,19 @@ type EnrollStarted struct {
 
 // MachineToken is the answer of the first poll after approval. The token is returned only this once.
 type MachineToken struct {
-	MachineID uuid.UUID `json:"machine_id"`
-	Token     string    `json:"token" doc:"The machine token (qv_dev_…). Store it in the keychain; it is never shown again"`
+	MachineID uuid.UUID      `json:"machine_id"`
+	Token     string         `json:"token" doc:"The machine token (qv_dev_…). Store it in the keychain; it is never shown again"`
+	Account   MachineAccount `json:"account" doc:"The account the machine was enrolled into"`
+}
+
+// MachineAccount names the user a machine belongs to.
+type MachineAccount struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name" doc:"Empty when not set"`
+}
+
+func accountOf(a machines.Account) MachineAccount {
+	return MachineAccount{Username: a.Username, DisplayName: a.DisplayName}
 }
 
 // Enrollment is an enrollment request as the user who claimed it sees it.
@@ -360,7 +371,7 @@ func (h machineHandlers) poll(ctx context.Context, in *pollInput) (*pollOutput, 
 	if err != nil {
 		return nil, h.pollProblem(ctx, err)
 	}
-	return &pollOutput{Body: MachineToken{MachineID: enrolled.MachineID, Token: enrolled.Token}}, nil
+	return &pollOutput{Body: MachineToken{MachineID: enrolled.MachineID, Token: enrolled.Token, Account: accountOf(enrolled.Account)}}, nil
 }
 
 // pollProblem gives each poll outcome its status (docs/05-cli-and-sync.md#enrollment).
@@ -595,7 +606,14 @@ func (h machineHandlers) revoke(ctx context.Context, in *revokeInput) (*machineO
 
 // --- machine endpoints (machine token) ---
 
-func (h machineHandlers) me(ctx context.Context, _ *struct{}) (*machineOutput, error) {
+type machineSelfOutput struct {
+	Body struct {
+		Machine MachineInfo    `json:"machine"`
+		Account MachineAccount `json:"account" doc:"The account the machine belongs to"`
+	}
+}
+
+func (h machineHandlers) me(ctx context.Context, _ *struct{}) (*machineSelfOutput, error) {
 	a, err := requireActor(ctx)
 	if err != nil {
 		return nil, err
@@ -604,7 +622,13 @@ func (h machineHandlers) me(ctx context.Context, _ *struct{}) (*machineOutput, e
 	if err != nil {
 		return nil, h.fail(ctx, err)
 	}
-	return machineAnswer(m), nil
+	acct, err := h.svc.Account(ctx, a)
+	if err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	out := &machineSelfOutput{}
+	out.Body.Machine, out.Body.Account = machineInfoOf(m), accountOf(acct)
+	return out, nil
 }
 
 type manifestInput struct {

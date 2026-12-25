@@ -133,6 +133,7 @@ func (e *SlowDownError) Error() string {
 type Enrolled struct {
 	MachineID uuid.UUID
 	Token     string
+	Account   Account // whose machine it now is
 }
 
 // Poll is the CLI asking whether its request was approved. The first poll after approval creates the machine
@@ -147,6 +148,23 @@ func (s *Service) Poll(ctx context.Context, deviceCode string) (Enrolled, error)
 	err := s.inTx(ctx, func(tx store.Tx) error {
 		q := tx.Queries()
 		now := s.now()
+		// Lock order: profile, then request, as DeleteProfile does (it locks the profile, and deleting it updates
+		// approved requests). So an approved request's profile gets a key-share lock first: a delete then either
+		// waits for this machine and answers profile_in_use, or finishes first and the request is denied below.
+		peek, err := q.GetEnrollmentByDeviceCode(ctx, secret.Hash(deviceCode))
+		if err != nil && !noRows(err) {
+			return apperr.Internal(fmt.Errorf("machines: find enrollment request: %w", err))
+		}
+		var lockedProfile *uuid.UUID
+		if err == nil && peek.Status == "approved" && peek.ClaimedBy != nil && peek.ApprovedProfileID != nil {
+			id, err := q.KeyShareProfileByID(ctx, db.KeyShareProfileByIDParams{OwnerID: *peek.ClaimedBy, ID: *peek.ApprovedProfileID})
+			switch {
+			case err == nil:
+				lockedProfile = &id
+			case !noRows(err):
+				return apperr.Internal(err)
+			}
+		}
 		req, err := q.LockEnrollmentByDeviceCode(ctx, secret.Hash(deviceCode))
 		if noRows(err) {
 			outcome = ErrInvalidGrant
@@ -194,6 +212,11 @@ func (s *Service) Poll(ctx context.Context, deviceCode string) (Enrolled, error)
 			data["reason"] = "profile_deleted"
 			return s.emit(ctx, tx, *req.ClaimedBy, events.System, EventEnrollmentDenied, subjectEnrollment, req.ID, data)
 		}
+		if lockedProfile == nil || *lockedProfile != *req.ApprovedProfileID {
+			// Approved between the two reads: the profile isn't locked yet. The CLI polls again shortly.
+			outcome = ErrPending
+			return nil
+		}
 		token, err := s.secrets.New()
 		if err != nil {
 			return fmt.Errorf("machines: make machine token: %w", err)
@@ -218,7 +241,11 @@ func (s *Service) Poll(ctx context.Context, deviceCode string) (Enrolled, error)
 			subjectMachine, m.ID, data); err != nil {
 			return err
 		}
-		out = Enrolled{MachineID: m.ID, Token: token}
+		names, err := q.GetAccountNames(ctx, m.OwnerID)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		out = Enrolled{MachineID: m.ID, Token: token, Account: Account{Username: names.Username, DisplayName: names.DisplayName}}
 		return nil
 	})
 	if err != nil {

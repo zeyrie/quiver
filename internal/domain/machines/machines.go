@@ -107,6 +107,24 @@ func (s *Service) Me(ctx context.Context, a actor.Actor) (Machine, error) {
 	return s.get(ctx, a.OwnerID, a.ID)
 }
 
+// Account names the user a machine belongs to, so the CLI can say which account it joined.
+type Account struct {
+	Username    string
+	DisplayName string
+}
+
+// Account returns the calling machine's account.
+func (s *Service) Account(ctx context.Context, a actor.Actor) (Account, error) {
+	if err := requireMachine(a); err != nil {
+		return Account{}, err
+	}
+	row, err := s.o.Store.Q.GetAccountNames(ctx, a.OwnerID)
+	if err != nil {
+		return Account{}, apperr.Internal(err)
+	}
+	return Account{Username: row.Username, DisplayName: row.DisplayName}, nil
+}
+
 func (s *Service) get(ctx context.Context, owner, id uuid.UUID) (Machine, error) {
 	row, err := s.o.Store.Q.GetMachine(ctx, db.GetMachineParams{OwnerID: owner, ID: id})
 	if noRows(err) {

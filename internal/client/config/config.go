@@ -20,6 +20,9 @@ type Config struct {
 	MachineID string `toml:"machine_id,omitempty"`
 	Label     string `toml:"label,omitempty"`
 	Profile   string `toml:"profile,omitempty"` // profile requested at enrollment; the server decides
+	// Account is the username of the account the machine was enrolled into, AccountName its display name.
+	Account     string `toml:"account,omitempty"`
+	AccountName string `toml:"account_name,omitempty"`
 }
 
 // Enrolled reports whether the machine has finished enrollment.

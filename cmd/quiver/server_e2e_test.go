@@ -174,7 +174,7 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 	}
 
 	o, code := run("enroll", rs.srv.URL, "--label", "test", "--profile", "personal")
-	if code != 0 || !strings.Contains(o, "Approved. This machine is enrolled as") {
+	if code != 0 || !strings.Contains(o, "Approved. This machine is enrolled as") || !strings.Contains(o, "Enrolled into ann's account on "+rs.srv.URL+".") {
 		t.Fatalf("enroll: exit %d: %s", code, o)
 	}
 	token, err := kc.Get(keychain.AccountMachineToken)

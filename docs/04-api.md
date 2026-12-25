@@ -34,7 +34,9 @@ machine endpoints (`/machines/me…`) and `GET /blobs/{sha256}`; anything else a
 only blobs reachable from its own manifest (skill trees, their files, instruction bodies); any other hash, its
 owner's or another user's, present or not, answers the same 404 `not_found`.
 
-Bearer tokens: when a request carries `Authorization: Bearer`, the token decides and the cookie is ignored. A token
+Bearer tokens: when a request carries `Authorization: Bearer` (scheme case-insensitive), the token decides and the
+cookie is ignored. Any other scheme (e.g. `Basic` added by a reverse proxy) isn't a credential and is ignored, so the
+request goes on with its cookie. A token
 that isn't a well-formed `qv_dev_` token answers 401 `unauthorized`; a well-formed one that is unknown or revoked
 answers 401 `machine_revoked` (the CLI then wipes its credentials). A machine endpoint without a bearer token
 answers 401 `unauthorized`. Every authenticated machine request updates `last_seen_at` (at most every 5 minutes).
@@ -91,7 +93,8 @@ becomes theirs. Another user's request, an unknown or expired code all answer th
 POST   /api/v1/enroll                      CLI, public: {public_key (X25519, base64), platform, hostname, label?, profile?}
                                            → {device_code, user_code (XXXX-XXXX), verification_uri (/auth/device),
                                               verification_uri_complete (…?code=XXXX-XXXX), expires_in: 600, interval: 5}
-POST   /api/v1/enroll/poll                 CLI, public: {device_code} → 200 {machine_id, token} once, after approval.
+POST   /api/v1/enroll/poll                 CLI, public: {device_code} → 200 {machine_id, token, account:{username,
+                                           display_name}} once, after approval. 409 conflict_retry → poll again.
                                            428 authorization_pending, 429 slow_down (+Retry-After; the interval grows
                                            by 5 s, at most 60), 410 expired_token, 403 access_denied (denied, or the
                                            approved profile was deleted), 400 invalid_grant (unknown or already used)
@@ -109,7 +112,7 @@ PATCH  /api/v1/machines/{id}               {label?, profile?} (active machines o
 POST   /api/v1/machines/{id}/revoke        {reason?} (needs TOTP step-up) → the machine; idempotent. Later (QVR-16) also
                                            deletes its vault seal and returns the secrets it received and its vault
                                            generation, for rotation
-GET    /api/v1/machines/me                 machine: itself
+GET    /api/v1/machines/me                 machine: {machine, account:{username, display_name}}
 GET    /api/v1/machines/me/manifest        machine: resolved manifest; supports If-None-Match (ETag = revision, 304)
 POST   /api/v1/machines/me/report          machine: {applied_revision, cli_version, doctor:{drift, conflicts, skipped,
                                            errors}, local_skills:[…]} → 204. At most 200 items per list, body ≤ 512 KiB

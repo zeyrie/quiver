@@ -8,7 +8,7 @@ writes to a machine. The background agent is the same binary running `quiver age
 ```
 quiver enroll <server-url> [--label L] [--profile P]   enroll this machine (device approval in the console)
 quiver sync [--dry-run] [--target T] [--yes] [--adopt] fetch the manifest and apply it
-quiver status                                          server, profile, revision, last sync, pending changes
+quiver status                                          server, account, profile, revision, last sync, pending changes
 quiver doctor [--json] [--fix]                         find drift and problems (see below); exit code 0 = clean, 1 = drift, 2 = error
 quiver diff                                            what sync would change, as a unified diff
 quiver import [--dry-run]                              first run: adopt what's already on this machine (see below)
@@ -51,11 +51,16 @@ Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
 2. `POST /api/v1/enroll` with the public key, platform and hostname → `user_code` (8 consonants, e.g. `KXQM-BTRD`) and a URL.
 3. The CLI prints the code and opens `https://<server>/auth/device?code=KXQM-BTRD` in the browser if it can.
 4. The user signs in to the console (magic link + TOTP) and the page claims the code (or they type it in), so
-   the request becomes theirs. They check the code, the hostname, the platform, the IP and the key fingerprint,
+   the request becomes theirs. The page drops `?code=` from the address bar at once; if they weren't signed in, it
+   keeps the code in the browser's local storage for at most 10 minutes and returns to it after sign-in. It shows
+   the code large, with "Only approve if you ran `quiver enroll` yourself just now, and the code matches your
+   terminal" (RFC 8628 §5.4). They check the code, the hostname, the platform, the IP and the key fingerprint,
    pick one of their profiles (the CLI's `--profile` is only preselected when it is one of theirs) and a label,
    and approve or deny. Approval needs a TOTP code (step-up).
-5. The CLI's next poll returns the machine token (`qv_dev_…`), once; the server keeps only its hash. It goes into the Keychain. `~/.quiver/config.toml` gets
-   the server URL and machine ID, never the token.
+5. The CLI's next poll returns the machine token (`qv_dev_…`), once; the server keeps only its hash. The answer also
+   names the account, and the CLI prints "Enrolled into <user>'s account on <server>." (`config.toml` keeps the
+   username as `account`, so `quiver status` shows it without asking the server). The token goes into the
+   Keychain. `~/.quiver/config.toml` gets the server URL and machine ID, never the token.
 6. **Vault key** (if the user has a vault): the CLI asks for it and prints its fingerprint, then offers both
    ways ([08](08-security.md#a-new-machine-gets-the-vault-key)):
    ```
@@ -79,7 +84,7 @@ What the CLI expects from the enrollment endpoints ([04](04-api.md#machines-and-
 It opens the browser only in a terminal, only for a page on the server's own origin, and never with
 `--no-browser`. Polls wait `interval` seconds (default 5). Poll answers: `428` or problem code
 `authorization_pending` → keep polling; `slow_down` (or `429`) → poll 5 s less often; `expired_token` (or
-`410`) → expired; `access_denied` → denied. If the key pair can't be enrolled, it's deleted again. The server
+`410`) → expired; `access_denied` → denied; `conflict_retry` (409) → keep polling. If the key pair can't be enrolled, it's deleted again. The server
 URL must be `https` (plain `http` only for loopback addresses, for development).
 
 ## The manifest

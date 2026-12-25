@@ -367,10 +367,29 @@ func (c *Client) Enroll(ctx context.Context, r EnrollRequest) (*EnrollResponse, 
 
 // PollResult is the outcome of one poll.
 type PollResult struct {
-	Pending   bool   `json:"-"` // not approved yet; keep polling
-	SlowDown  bool   `json:"-"` // poll less often
-	MachineID string `json:"machine_id"`
-	Token     string `json:"token"` // qv_dev_…, shown once
+	Pending   bool    `json:"-"` // not approved yet; keep polling
+	SlowDown  bool    `json:"-"` // poll less often
+	MachineID string  `json:"machine_id"`
+	Token     string  `json:"token"` // qv_dev_…, shown once
+	Account   Account `json:"account"`
+}
+
+// Account is the user a machine was enrolled into. Older servers don't send it (empty).
+type Account struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+// Name is how the CLI names the account: "Ann Example (ann)", "ann", or "" when unknown.
+func (a Account) Name() string {
+	switch {
+	case a.Username == "":
+		return ""
+	case a.DisplayName == "" || a.DisplayName == a.Username:
+		return a.Username
+	default:
+		return a.DisplayName + " (" + a.Username + ")"
+	}
 }
 
 // Enrollment outcomes that end polling.
@@ -402,7 +421,8 @@ func (c *Client) Poll(ctx context.Context, deviceCode string) (*PollResult, erro
 			switch {
 			case p.Code == "slow_down" || resp.StatusCode == http.StatusTooManyRequests:
 				return &PollResult{Pending: true, SlowDown: true}, nil
-			case p.Code == "authorization_pending":
+			case p.Code == "authorization_pending" || p.Code == "conflict_retry":
+				// conflict_retry: the poll collided with another change on the server; the next poll retries it.
 				return &PollResult{Pending: true}, nil
 			case p.Code == "expired_token" || p.Code == "expired" || resp.StatusCode == http.StatusGone:
 				return nil, ErrEnrollExpired

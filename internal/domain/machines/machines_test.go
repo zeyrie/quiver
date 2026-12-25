@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -664,4 +666,352 @@ func TestSecretsDontLeak(t *testing.T) {
 	}
 	authtest.AssertNoLeak(t, "enrollment_requests rows", requestRows, e.secrets...)
 	authtest.AssertNoLeak(t, "machines rows", machineRows, e.secrets...)
+}
+
+// newEnvWithConns is newEnv with room for more concurrent transactions.
+func newEnvWithConns(t *testing.T, conns int) *env {
+	t.Helper()
+	f := authtest.NewWithConns(t, conns)
+	lib := library.New(f.Store, events.NewRecorder(f.Clock), ids.V7{}, f.Clock)
+	svc, err := machines.New(machines.Options{
+		Store: f.Store, Events: events.NewRecorder(f.Clock), IDs: ids.V7{}, Clock: f.Clock, Random: rand.Reader,
+	})
+	if err != nil {
+		t.Fatalf("machines.New: %v", err)
+	}
+	u := f.CreateAndSetUp("alice", "alice@example.com", true)
+	a := actor.Actor{Kind: actor.User, ID: u.User.ID, OwnerID: u.User.ID}
+	e := &env{t: t, f: f, lib: lib, svc: svc, user: u, actor: a}
+	e.createProfile("personal")
+	return e
+}
+
+func TestConcurrentPollsHandOutOneToken(t *testing.T) {
+	e := newEnvWithConns(t, 20)
+	ctx := context.Background()
+	started := e.enroll()
+	if _, err := e.svc.Claim(ctx, e.actor, started.UserCode); err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	pending, err := e.svc.ListPending(ctx, e.actor)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("ListPending = %d, %v; want 1", len(pending), err)
+	}
+	if _, err := e.svc.Approve(ctx, e.actor, pending[0].ID, machines.ApproveInput{Profile: "personal"}); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	e.f.Clock.Advance(6 * time.Second)
+
+	const goroutines = 16
+	type result struct {
+		enrolled machines.Enrolled
+		err      error
+	}
+	results := make([]result, goroutines)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range goroutines {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			enrolled, err := e.svc.Poll(ctx, started.DeviceCode)
+			results[i] = result{enrolled: enrolled, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	successes := 0
+	dist := map[string]int{}
+	for i, res := range results {
+		if res.err == nil {
+			successes++
+			dist["ok"]++
+			if !strings.HasPrefix(res.enrolled.Token, machines.TokenPrefix) {
+				t.Errorf("goroutine %d: token %q doesn't start with %q", i, res.enrolled.Token, machines.TokenPrefix)
+			}
+			e.secrets = append(e.secrets, res.enrolled.Token, strings.TrimPrefix(res.enrolled.Token, machines.TokenPrefix))
+			continue
+		}
+		var sd *machines.SlowDownError
+		if errors.As(res.err, &sd) {
+			dist["slow_down"]++
+			continue
+		}
+		if appErr, ok := apperr.As(res.err); ok {
+			switch appErr.Code {
+			case machines.CodeInvalidGrant, machines.CodeAuthorizationPending, machines.CodeSlowDown, "conflict_retry":
+				dist[appErr.Code]++
+				continue
+			}
+		}
+		dist["unexpected"]++
+		t.Errorf("goroutine %d: unexpected Poll error: %v", i, res.err)
+	}
+	t.Logf("poll outcomes: successes=%d distribution=%v", successes, dist)
+
+	if successes != 1 {
+		t.Errorf("successful polls = %d, want 1", successes)
+	}
+	var count int
+	if err := e.f.Store.Pool.QueryRow(ctx, "SELECT count(*) FROM machines").Scan(&count); err != nil {
+		t.Fatalf("count machines: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("machines rows = %d, want 1", count)
+	}
+	if n := e.countEvents(ctx, "kind = $1", machines.EventMachineEnrolled); n != 1 {
+		t.Errorf("machine.enrolled events = %d, want 1", n)
+	}
+}
+
+func TestConcurrentClaimsOneWinner(t *testing.T) {
+	e := newEnvWithConns(t, 16)
+	ctx := context.Background()
+
+	const users = 8
+	actors := make([]actor.Actor, users)
+	for i := range users {
+		u := e.f.CreateAndSetUp(fmt.Sprintf("user%d", i), fmt.Sprintf("user%d@example.com", i), false)
+		actors[i] = actor.Actor{Kind: actor.User, ID: u.User.ID, OwnerID: u.User.ID}
+	}
+	started := e.enroll()
+
+	results := make([]error, users)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range users {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, results[i] = e.svc.Claim(ctx, actors[i], started.UserCode)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	winner := -1
+	successes := 0
+	dist := map[string]int{}
+	for i, err := range results {
+		if err == nil {
+			successes++
+			winner = i
+			dist["ok"]++
+			continue
+		}
+		if apperr.IsKind(err, apperr.KindNotFound) {
+			dist["not_found"]++
+			continue
+		}
+		if apperr.IsCode(err, "conflict_retry") {
+			dist["conflict_retry"]++
+			continue
+		}
+		dist["unexpected"]++
+		t.Errorf("claimer %d: unexpected Claim error: %v", i, err)
+	}
+	t.Logf("claim outcomes: winners=%d distribution=%v", successes, dist)
+
+	if successes != 1 {
+		t.Fatalf("successful claims = %d, want 1", successes)
+	}
+	var claimedBy uuid.UUID
+	if err := e.f.Store.Pool.QueryRow(ctx, "SELECT claimed_by FROM enrollment_requests WHERE id = $1", started.ID).Scan(&claimedBy); err != nil {
+		t.Fatalf("read claimed_by: %v", err)
+	}
+	if claimedBy != actors[winner].ID {
+		t.Errorf("claimed_by = %s, want winner %s", claimedBy, actors[winner].ID)
+	}
+	if n := e.countEvents(ctx, "kind = $1", machines.EventEnrollmentClaimed); n != 1 {
+		t.Errorf("enrollment.claimed events = %d, want 1", n)
+	}
+}
+
+func TestConcurrentMaintainRevokesOnce(t *testing.T) {
+	e := newEnvWithConns(t, 8)
+	ctx := context.Background()
+	enrolled := make([]machines.Enrolled, 3)
+	for i := range enrolled {
+		enrolled[i] = e.approveAndPoll(e.enroll(), "personal")
+	}
+	e.f.Clock.Advance(91 * 24 * time.Hour)
+
+	const goroutines = 4
+	results := make([]machines.MaintenanceResult, goroutines)
+	errs := make([]error, goroutines)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range goroutines {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = e.svc.Maintain(ctx)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	totalRevoked := 0
+	dist := map[string]int{}
+	for i, err := range errs {
+		if err != nil {
+			if apperr.IsCode(err, "conflict_retry") {
+				dist["conflict_retry"]++
+				continue
+			}
+			dist["unexpected"]++
+			t.Errorf("Maintain %d: unexpected error: %v", i, err)
+			continue
+		}
+		key := fmt.Sprintf("ok revoked=%d", results[i].Revoked)
+		dist[key]++
+		totalRevoked += results[i].Revoked
+	}
+	t.Logf("maintain outcomes: total_revoked=%d distribution=%v", totalRevoked, dist)
+
+	if totalRevoked != 3 {
+		t.Errorf("total revoked = %d, want 3", totalRevoked)
+	}
+	list, err := e.svc.List(ctx, e.actor)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("List = %d machines, want 3", len(list))
+	}
+	for _, m := range list {
+		if m.Status != "revoked" || m.RevokeReason != machines.ReasonInactive {
+			t.Errorf("machine %s = status %q reason %q, want revoked/inactive", m.ID, m.Status, m.RevokeReason)
+		}
+	}
+	if n := e.countEvents(ctx, "kind = $1 AND actor_type = 'system'", machines.EventMachineRevoked); n != 3 {
+		t.Errorf("system machine.revoked events = %d, want 3", n)
+	}
+}
+
+func TestPollRacesProfileDelete(t *testing.T) {
+	e := newEnvWithConns(t, 8)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	outcomes := map[string]int{}
+
+	for i := range 20 {
+		slug := fmt.Sprintf("temp-%d", i)
+		e.createProfile(slug)
+		started := e.enroll()
+		if _, err := e.svc.Claim(ctx, e.actor, started.UserCode); err != nil {
+			t.Fatalf("iteration %d: Claim: %v", i, err)
+		}
+		pending, err := e.svc.ListPending(ctx, e.actor)
+		if err != nil || len(pending) != 1 {
+			t.Fatalf("iteration %d: ListPending = %d, %v; want 1", i, len(pending), err)
+		}
+		if _, err := e.svc.Approve(ctx, e.actor, pending[0].ID, machines.ApproveInput{Profile: slug}); err != nil {
+			t.Fatalf("iteration %d: Approve: %v", i, err)
+		}
+		e.f.Clock.Advance(6 * time.Second)
+
+		var pollRes machines.Enrolled
+		var pollErr, deleteErr error
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			pollRes, pollErr = e.svc.Poll(ctx, started.DeviceCode)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			// Stagger the delete so both orders happen: delete first, poll first, and in between.
+			time.Sleep(time.Duration(i%5) * 500 * time.Microsecond)
+			deleteErr = e.lib.DeleteProfile(ctx, e.actor, slug)
+		}()
+		close(start)
+		wg.Wait()
+
+		// If the first poll was still pending or asked for a retry, poll again after the interval.
+		if pollErr != nil && (apperr.IsCode(pollErr, machines.CodeAuthorizationPending) || apperr.IsCode(pollErr, "conflict_retry")) {
+			e.f.Clock.Advance(6 * time.Second)
+			pollRes, pollErr = e.svc.Poll(ctx, started.DeviceCode)
+		}
+
+		pollSuccess := pollErr == nil
+		pollDenied := apperr.IsCode(pollErr, machines.CodeAccessDenied)
+		pollPending := apperr.IsCode(pollErr, machines.CodeAuthorizationPending)
+		pollRetry := apperr.IsCode(pollErr, "conflict_retry")
+		// Poll and DeleteProfile lock the profile first, so they never deadlock: conflict_retry is a failure here.
+		pollOther := pollErr != nil && !pollDenied && !pollPending
+		deleteOK := deleteErr == nil
+		deleteInUse := apperr.IsCode(deleteErr, machines.CodeProfileInUse)
+		deleteRetry := apperr.IsCode(deleteErr, "conflict_retry")
+		deleteOther := deleteErr != nil && !deleteInUse
+
+		pollLabel := "ok"
+		if pollErr != nil {
+			if appErr, ok := apperr.As(pollErr); ok {
+				pollLabel = appErr.Code
+			} else {
+				pollLabel = pollErr.Error()
+			}
+		}
+		deleteLabel := "ok"
+		if deleteErr != nil {
+			if appErr, ok := apperr.As(deleteErr); ok {
+				deleteLabel = appErr.Code
+			} else {
+				deleteLabel = deleteErr.Error()
+			}
+		}
+
+		if pollSuccess && !strings.HasPrefix(pollRes.Token, machines.TokenPrefix) {
+			t.Errorf("iteration %d: Poll succeeded with token %q", i, pollRes.Token)
+		}
+		if pollSuccess {
+			e.secrets = append(e.secrets, pollRes.Token, strings.TrimPrefix(pollRes.Token, machines.TokenPrefix))
+		}
+		if pollOther {
+			t.Errorf("iteration %d: unexpected Poll error: %v", i, pollErr)
+		}
+		if deleteOther {
+			t.Errorf("iteration %d: unexpected DeleteProfile error: %v", i, deleteErr)
+		}
+
+		consistent := true
+		var outcome string
+		switch {
+		case pollOther || deleteOther:
+			consistent = false
+			outcome = fmt.Sprintf("unexpected (poll=%s delete=%s)", pollLabel, deleteLabel)
+		case pollSuccess:
+			consistent = deleteInUse
+			outcome = fmt.Sprintf("a: poll token, delete %s", deleteLabel)
+		case deleteOK:
+			consistent = pollDenied || pollPending
+			outcome = fmt.Sprintf("b: delete ok, poll %s", pollLabel)
+		case pollRetry || deleteRetry:
+			outcome = fmt.Sprintf("conflict_retry (poll=%s delete=%s)", pollLabel, deleteLabel)
+		default:
+			consistent = false
+			outcome = fmt.Sprintf("inconsistent (poll=%s delete=%s)", pollLabel, deleteLabel)
+		}
+		if !consistent {
+			t.Errorf("iteration %d: inconsistent outcome: poll err=%v (token=%q), delete err=%v", i, pollErr, pollRes.Token, deleteErr)
+		}
+		outcomes[outcome]++
+	}
+	t.Logf("poll/delete outcomes: %v", outcomes)
+
+	var nullProfiles int
+	if err := e.f.Store.Pool.QueryRow(ctx, "SELECT count(*) FROM machines WHERE status = 'active' AND profile_id IS NULL").Scan(&nullProfiles); err != nil {
+		t.Fatalf("check active machines without profile: %v", err)
+	}
+	if nullProfiles != 0 {
+		t.Errorf("active machines with NULL profile_id = %d, want 0", nullProfiles)
+	}
 }

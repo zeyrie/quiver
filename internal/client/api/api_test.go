@@ -86,6 +86,39 @@ func TestPollEndStates(t *testing.T) {
 	}
 }
 
+// A poll that collided with another change on the server (409 conflict_retry) just means: poll again.
+func TestPollConflictRetryKeepsPolling(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusConflict, "conflict_retry", "")
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, "", srv.Client())
+	r, err := c.Poll(context.Background(), "dc")
+	if err != nil || !r.Pending || r.SlowDown {
+		t.Fatalf("poll = %+v, %v; want pending", r, err)
+	}
+	// Any other 409 still ends polling.
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusConflict, "conflict", "")
+	}))
+	defer other.Close()
+	c, _ = New(other.URL, "", other.Client())
+	if _, err := c.Poll(context.Background(), "dc"); err == nil {
+		t.Fatal("a plain 409 kept polling")
+	}
+}
+
+func TestAccountName(t *testing.T) {
+	for in, want := range map[Account]string{
+		{}: "", {Username: "ann"}: "ann", {Username: "ann", DisplayName: "ann"}: "ann",
+		{Username: "ann", DisplayName: "Ann Example"}: "Ann Example (ann)",
+	} {
+		if got := in.Name(); got != want {
+			t.Errorf("%+v.Name() = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestManifestETagAndAuth(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+fakeToken {

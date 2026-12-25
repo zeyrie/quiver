@@ -218,6 +218,22 @@ func (q *Queries) ExpireEnrollment(ctx context.Context, arg ExpireEnrollmentPara
 	return err
 }
 
+const getAccountNames = `-- name: GetAccountNames :one
+SELECT username, display_name FROM users WHERE id = $1
+`
+
+type GetAccountNamesRow struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+func (q *Queries) GetAccountNames(ctx context.Context, id uuid.UUID) (GetAccountNamesRow, error) {
+	row := q.db.QueryRow(ctx, getAccountNames, id)
+	var i GetAccountNamesRow
+	err := row.Scan(&i.Username, &i.DisplayName)
+	return i, err
+}
+
 const getActiveMachineProfile = `-- name: GetActiveMachineProfile :one
 SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at FROM machines m JOIN profiles p ON p.owner_id = m.owner_id AND p.id = m.profile_id
 WHERE m.owner_id = $1 AND m.id = $2 AND m.status = 'active'
@@ -257,6 +273,41 @@ type GetClaimedEnrollmentParams struct {
 
 func (q *Queries) GetClaimedEnrollment(ctx context.Context, arg GetClaimedEnrollmentParams) (EnrollmentRequest, error) {
 	row := q.db.QueryRow(ctx, getClaimedEnrollment, arg.ID, arg.UserID)
+	var i EnrollmentRequest
+	err := row.Scan(
+		&i.ID,
+		&i.DeviceCodeHash,
+		&i.UserCodeHash,
+		&i.PublicKey,
+		&i.Hostname,
+		&i.Platform,
+		&i.RequestedLabel,
+		&i.RequestedProfile,
+		&i.RequestedIp,
+		&i.UserAgent,
+		&i.Status,
+		&i.ClaimedBy,
+		&i.ClaimedAt,
+		&i.PollInterval,
+		&i.LastPolledAt,
+		&i.ExpiresAt,
+		&i.DecidedAt,
+		&i.ApprovedLabel,
+		&i.ApprovedProfileID,
+		&i.MachineID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getEnrollmentByDeviceCode = `-- name: GetEnrollmentByDeviceCode :one
+SELECT id, device_code_hash, user_code_hash, public_key, hostname, platform, requested_label, requested_profile, requested_ip, user_agent, status, claimed_by, claimed_at, poll_interval, last_polled_at, expires_at, decided_at, approved_label, approved_profile_id, machine_id, created_at, updated_at FROM enrollment_requests WHERE device_code_hash = $1
+`
+
+// Without a lock: Poll reads the approved profile first, to lock it before the request (DeleteProfile's order).
+func (q *Queries) GetEnrollmentByDeviceCode(ctx context.Context, deviceCodeHash []byte) (EnrollmentRequest, error) {
+	row := q.db.QueryRow(ctx, getEnrollmentByDeviceCode, deviceCodeHash)
 	var i EnrollmentRequest
 	err := row.Scan(
 		&i.ID,
@@ -519,6 +570,22 @@ func (q *Queries) InsertMachine(ctx context.Context, arg InsertMachineParams) (M
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const keyShareProfileByID = `-- name: KeyShareProfileByID :one
+SELECT id FROM profiles WHERE owner_id = $1 AND id = $2 FOR KEY SHARE
+`
+
+type KeyShareProfileByIDParams struct {
+	OwnerID uuid.UUID `json:"owner_id"`
+	ID      uuid.UUID `json:"id"`
+}
+
+func (q *Queries) KeyShareProfileByID(ctx context.Context, arg KeyShareProfileByIDParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, keyShareProfileByID, arg.OwnerID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const keyShareProfileBySlug = `-- name: KeyShareProfileBySlug :one

@@ -22,6 +22,7 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+	"unicode"
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
@@ -116,10 +117,22 @@ func (c Client) storedUserAgent() string {
 	return cleanText(c.UserAgent, maxUserAgent)
 }
 
-// cleanText cuts s to n bytes of valid UTF-8 without NULs, for text that is stored but not validated.
+// cleanText cuts s to n bytes of valid UTF-8 without control or format characters (except line breaks and
+// tabs), for text that is stored but not validated.
 func cleanText(s string, n int) string {
-	s = s[:min(len(s), n)]
-	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
+	s = strings.ToValidUTF8(s[:min(len(s), n)], "")
+	// Control characters (ANSI escapes start with ESC) and format characters (bidi overrides such as U+202E,
+	// zero-width ones) could make the text display as something else in a terminal or the console. Line breaks
+	// and tabs stay.
+	return strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // Options are what a Service needs.

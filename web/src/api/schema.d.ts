@@ -1088,6 +1088,11 @@ export interface components {
         ListSkillsOutputBody: {
             skills: components["schemas"]["SkillResponse"][] | null;
         };
+        MachineAccount: {
+            /** @description Empty when not set */
+            display_name: string;
+            username: string;
+        };
         MachineInfo: {
             /** Format: date-time */
             approved_at: string;
@@ -1132,7 +1137,14 @@ export interface components {
         MachineOutputBody: {
             machine: components["schemas"]["MachineInfo"];
         };
+        MachineSelfOutputBody: {
+            /** @description The account the machine belongs to */
+            account: components["schemas"]["MachineAccount"];
+            machine: components["schemas"]["MachineInfo"];
+        };
         MachineToken: {
+            /** @description The account the machine was enrolled into */
+            account: components["schemas"]["MachineAccount"];
             /** Format: uuid */
             machine_id: string;
             /** @description The machine token (qv_dev_…). Store it in the keychain; it is never shown again */
@@ -2633,7 +2645,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MachineOutputBody"];
+                    "application/json": components["schemas"]["MachineSelfOutputBody"];
                 };
             };
             /** @description Error */

@@ -12,6 +12,10 @@ INSERT INTO enrollment_requests (
 ON CONFLICT DO NOTHING
 RETURNING *;
 
+-- name: GetEnrollmentByDeviceCode :one
+-- Without a lock: Poll reads the approved profile first, to lock it before the request (DeleteProfile's order).
+SELECT * FROM enrollment_requests WHERE device_code_hash = @device_code_hash;
+
 -- name: LockEnrollmentByDeviceCode :one
 SELECT * FROM enrollment_requests WHERE device_code_hash = @device_code_hash FOR UPDATE;
 
@@ -139,6 +143,12 @@ FOR UPDATE SKIP LOCKED;
 -- Keeps the profile from being deleted until the transaction ends (DeleteProfile locks it FOR UPDATE), without
 -- blocking edits that bump its revision.
 SELECT * FROM profiles WHERE owner_id = @owner_id AND slug = @slug FOR KEY SHARE;
+
+-- name: KeyShareProfileByID :one
+SELECT id FROM profiles WHERE owner_id = @owner_id AND id = @id FOR KEY SHARE;
+
+-- name: GetAccountNames :one
+SELECT username, display_name FROM users WHERE id = @id;
 
 -- name: CountActiveMachinesOnProfile :one
 SELECT count(*) FROM machines WHERE owner_id = @owner_id AND profile_id = @profile_id::uuid AND status = 'active';

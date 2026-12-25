@@ -617,6 +617,18 @@ components:
       required:
         - skills
       type: object
+    MachineAccount:
+      additionalProperties: false
+      properties:
+        display_name:
+          description: Empty when not set
+          type: string
+        username:
+          type: string
+      required:
+        - username
+        - display_name
+      type: object
     MachineInfo:
       additionalProperties: false
       properties:
@@ -731,9 +743,24 @@ components:
       required:
         - machine
       type: object
+    MachineSelfOutputBody:
+      additionalProperties: false
+      properties:
+        account:
+          $ref: "#/components/schemas/MachineAccount"
+          description: The account the machine belongs to
+        machine:
+          $ref: "#/components/schemas/MachineInfo"
+      required:
+        - machine
+        - account
+      type: object
     MachineToken:
       additionalProperties: false
       properties:
+        account:
+          $ref: "#/components/schemas/MachineAccount"
+          description: The account the machine was enrolled into
         machine_id:
           format: uuid
           type: string
@@ -743,6 +770,7 @@ components:
       required:
         - machine_id
         - token
+        - account
       type: object
     Manifest:
       additionalProperties: false
@@ -2416,7 +2444,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MachineOutputBody"
+                $ref: "#/components/schemas/MachineSelfOutputBody"
           description: OK
         default:
           content:

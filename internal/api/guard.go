@@ -156,16 +156,14 @@ func (g guard) middleware(ctx huma.Context, next func(huma.Context)) {
 	next(huma.WithValue(hctx, actorKey{}, auth.ActorFor(cur.Session)))
 }
 
-// bearerToken returns the credential of an Authorization header, and whether there is a header at all. A header
-// that isn't "Bearer <token>" yields an empty token, which no credential matches.
+// bearerToken returns the token of an "Authorization: Bearer …" header (scheme case-insensitive), and whether
+// there is one. Any other scheme (Basic from a reverse proxy, say) isn't a Quiver credential: the request then
+// goes on to the cookie, as if the header weren't there. "Bearer" without a token yields an empty token, which no
+// credential matches.
 func bearerToken(r *http.Request) (string, bool) {
-	h := r.Header.Get("Authorization")
-	if h == "" {
+	scheme, token, _ := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
 		return "", false
-	}
-	scheme, token, ok := strings.Cut(h, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return "", true
 	}
 	return strings.TrimSpace(token), true
 }
