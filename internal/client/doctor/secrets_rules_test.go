@@ -676,14 +676,15 @@ func TestSecretKeyPathRedacted(t *testing.T) {
 	jwt := "eyJ" + randText(16) + ".eyJ" + randText(16) + "." + randText(24)
 	urlKey := "https://user:" + randText(20) + "@host.example/x"
 	queryKey := "https://host.example/x?token=" + randText(24)
+	hiKey := randText(32) // a random high-entropy token used as an object key
 	value := randText(32)
 	doc := `{"mcp": {"` + secretKeySeg + `": {"token": "` + value + `"}, "` + jwt + `": {"token": "` + value + `"}, "` +
-		urlKey + `": {"token": "` + value + `"}, "` + queryKey + `": {"token": "` + value + `"}}}`
+		urlKey + `": {"token": "` + value + `"}, "` + queryKey + `": {"token": "` + value + `"}, "` + hiKey + `": {"token": "` + value + `"}}}`
 	fs, problem := scanJSON([]byte(doc))
 	if problem != "" {
 		t.Fatalf("scanJSON problem = %q", problem)
 	}
-	want := []string{"mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token"}
+	want := []string{"mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token", "mcp.<redacted>.token"}
 	if len(fs) != len(want) {
 		t.Fatalf("findings = %+v, want %d", fs, len(want))
 	}
@@ -692,9 +693,9 @@ func TestSecretKeyPathRedacted(t *testing.T) {
 			t.Errorf("finding %d key path = %q, want %q", i, f.keyPath, want[i])
 		}
 	}
-	joined := strings.Join([]string{fs[0].keyPath, fs[1].keyPath, fs[2].keyPath, fs[3].keyPath}, " ")
-	for _, bad := range []string{secretKeySeg, jwt, urlKey, queryKey, randText(0)} {
-		if bad != "" && strings.Contains(joined, bad) {
+	joined := strings.Join([]string{fs[0].keyPath, fs[1].keyPath, fs[2].keyPath, fs[3].keyPath, fs[4].keyPath}, " ")
+	for _, bad := range []string{secretKeySeg, jwt, urlKey, queryKey, hiKey} {
+		if strings.Contains(joined, bad) {
 			t.Errorf("key path holds the secret segment %q", bad)
 		}
 	}
@@ -744,5 +745,41 @@ func TestShapeAllMatches(t *testing.T) {
 	fs, problem := scanJSON([]byte(doc))
 	if problem != "" || len(fs) != 1 || fs[0].keyPath != "a" || fs[0].kind != KindAPIKey {
 		t.Errorf("scanJSON = %+v (%q), want exactly one API-key finding at a", fs, problem)
+	}
+}
+
+// TestArgumentRuleMixedArraysAndKey (nits): the argument rule walks arrays of mixed element types (a
+// non-string in a flag's position or value position yields nothing) and knows --key / -key / --key=VALUE.
+func TestArgumentRuleMixedArraysAndKey(t *testing.T) {
+	doc := `{"command": ["npx", "--token", 123, "--key", "v1value12345", "--policy", "nope", "-key", "v2value12345", "--key=v3value12345"]}`
+	fs, problem := scanJSON([]byte(doc))
+	if problem != "" {
+		t.Fatalf("scanJSON problem = %q", problem)
+	}
+	want := []string{"command.#4", "command.#8", "command.#9"}
+	if len(fs) != len(want) {
+		t.Fatalf("findings = %+v, want %v", fs, want)
+	}
+	for i, w := range want {
+		if fs[i].keyPath != w || fs[i].kind != KindArgument {
+			t.Errorf("finding %d = %+v, want %s as %q", i, fs[i], w, KindArgument)
+		}
+	}
+	for _, neg := range []string{
+		`{"a": ["--api-key", {"x": 1}]}`,
+		`{"a": ["--token", 12345]}`,
+		`{"a": ["--token", "abc"]}`,
+		`{"a": ["--token=$ENV_VAR", "--key={file:~/k}"]}`,
+	} {
+		fs, _ = scanJSON([]byte(neg))
+		if len(fs) != 0 {
+			t.Errorf("%s: findings = %+v, want none", neg, fs)
+		}
+	}
+	// TOML arrays decode as []any: mixed types work there too.
+	tomlDoc := "[a]\nargs = [\"--key\", 7, \"--key\", \"v4value12345\"]\n"
+	fs, problem = scanTOML([]byte(tomlDoc))
+	if problem != "" || len(fs) != 1 || fs[0].keyPath != "a.args.#3" || fs[0].kind != KindArgument {
+		t.Errorf("TOML mixed array = %+v (%q), want a.args.#3 as %q", fs, problem, KindArgument)
 	}
 }

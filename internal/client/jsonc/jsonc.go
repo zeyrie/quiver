@@ -508,8 +508,11 @@ func (Editor) Empty(doc []byte) bool {
 	return ok && len(obj.Members) == 0 && blank(obj.AfterExtra) && blank(v.BeforeExtra) && blank(v.AfterExtra)
 }
 
+// errTopLevelNotObject is the edit's result parsing but not as an object: quiver's own reason, not hujson's.
+var errTopLevelNotObject = errors.New("the top-level value isn't an object")
+
 // checked is the safety net for every edit: the result must parse as JSONC with an object at the top, or
-// nothing is returned (and nothing written).
+// nothing is returned (and nothing written). A hujson error is only ever described by its position.
 func checked(keyPath string, out []byte) ([]byte, error) {
 	if blank(out) {
 		return out, nil
@@ -519,13 +522,14 @@ func checked(keyPath string, out []byte) ([]byte, error) {
 		if _, ok := v.Value.(*hujson.Object); ok {
 			return out, nil
 		}
-		err = errors.New("the top-level value isn't an object")
+		err = errTopLevelNotObject
 	}
-	what := "editing the file would make it invalid"
-	if !strings.HasPrefix(err.Error(), "hujson: ") {
-		what += ": " + err.Error() // quiver's own message above (the top-level value), never parser text
+	var msg string
+	if errors.Is(err, errTopLevelNotObject) {
+		msg = "editing the file would make it invalid: the top-level value isn't an object"
+	} else {
+		msg = syntaxError("editing the file would make it invalid", err).Error()
 	}
-	msg := syntaxError(what, err).Error()
 	return nil, fmt.Errorf("%s: %s; nothing was written. This is a bug in quiver: please report it", keyPath, msg)
 }
 

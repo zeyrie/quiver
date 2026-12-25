@@ -324,19 +324,22 @@ Phase 1 checks, in this order:
    (`your`, `example`, `changeme`, `placeholder`, `replace`, `xxxx`, `<…>`, fewer than 6 distinct characters).
    A high-entropy value (20+ characters, no whitespace, at least two of lower/upper/digit, entropy ≥ 3.5
    bits/character) is reported in a secret-looking field: a key named like a token, secret, password, API key,
-   authorization or credential, or whose words include `key`; keys naming a hash, id, uuid or a public key and
-   UUID or lower-case hex values are skipped. A command-line argument array (`args`) is checked too: the value
-   after `--token`, `--api-key`, `--password`, … or `--token=VALUE` is a secret when it is at least 8
-   characters and isn't a reference, an environment variable name or a placeholder. Each finding is a problem
-   naming the file and key path and the kind of value, never the value, a prefix, a suffix or its length; a key
-   path segment that is itself a secret becomes `<redacted>`; the fix says to remove it and rotate it. A file
+   authorization or credential, or whose words include `key`. A key whose last word names a hash, id or
+   revision (`hash`, `digest`, `commit`, `checksum`, `sha*`, `id`, `uuid`, `etag`, `rev`, `revision`), or a
+   public key, is not a secret-looking field; a UUID or lower-case-hex value is a finding only under a
+   secret-looking key (a UUID directly, hex with entropy ≥ 3.5). A command-line argument array is checked too,
+   whatever its element types: the value after `--token`, `--api-key`, `--password`, `--key`, … or
+   `--token=VALUE` is a secret when it is at least 8 characters and isn't a reference, an environment variable
+   name or a placeholder (a non-string there yields nothing). Each finding is a problem naming the file and key
+   path and the kind of value, never the value, a prefix, a suffix or its length; a key path segment that is
+   itself a secret or a high-entropy value becomes `<redacted>`; the fix says to remove it and rotate it. A file
    that can't be read or parsed (not a regular file, invalid, too deeply nested, or over 16 MiB) is a warning
    with a fixed message and never the parser's error (which can quote the line). The summary counts secrets and
    files; only the count (`plain_text_secrets`) goes to the server, never a path or key path. `--fix` never
    touches config files with secrets. **Known gaps:** secrets in comments, in key names (beyond a redacted key
    path), split across several fields, in files not listed above, values that are base32-only random text
    under the entropy rule (fewer than two character classes) or shorter than 20 characters in a secret-looking
-   field, and credential-named arguments not in a string array.
+   field, and credential-named arguments outside an array.
 9. **`lock`** — a sync holds `sync.lock` now: warning ("a sync is running now; results may change"). Without a
    sync running it's ok. The lock is an `flock`, which goes away with its process, so there is never a stale lock
    to remove; doctor without `--fix` doesn't create `sync.lock`. Checking it takes the lock for an instant

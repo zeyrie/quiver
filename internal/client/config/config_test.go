@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -101,5 +102,35 @@ func TestLoadTooDeep(t *testing.T) {
 		if d := time.Since(start); d >= time.Second {
 			t.Errorf("%s: Load took %v, want under 1 s", name, d)
 		}
+	}
+}
+
+// TestLoadNotRegularOrTooLarge: a FIFO where config.toml should be returns at once with a fixed error (nothing
+// is read), and a file over the limit is refused as too large.
+func TestLoadNotRegularOrTooLarge(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "config.toml")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Load(fifo)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || err.Error() != "reading "+fifo+": isn't a regular file" {
+			t.Errorf("Load(FIFO) = %v, want the not-a-regular-file error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Load hung on a FIFO")
+	}
+	big := filepath.Join(dir, "big.toml")
+	if err := os.WriteFile(big, []byte(strings.Repeat("a = 1\n", (16<<20)/6+2)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(big); err == nil || err.Error() != "reading "+big+": is too large" {
+		t.Errorf("Load(big) = %v, want the too-large error", err)
 	}
 }

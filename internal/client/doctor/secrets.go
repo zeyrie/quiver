@@ -224,24 +224,19 @@ func walk(path []string, v any, out *[]finding) {
 			walk(append(path, k), val[k], out)
 		}
 	case []any:
-		strs := make([]string, 0, len(val))
-		allStr := len(val) > 0
 		for i, e := range val {
-			if s, ok := e.(string); ok {
-				strs = append(strs, s)
-			} else {
-				allStr = false
-			}
 			walk(append(path, "#"+strconv.Itoa(i)), e, out)
 		}
-		if allStr {
-			walkStringArray(path, strs, out)
-		}
+		walkArgs(path, val, out)
 	case []string:
-		walkStringArray(path, val, out)
 		for i, e := range val {
 			walk(append(path, "#"+strconv.Itoa(i)), e, out)
 		}
+		items := make([]any, len(val))
+		for i, s := range val {
+			items[i] = s
+		}
+		walkArgs(path, items, out)
 	case []map[string]any:
 		for i, e := range val {
 			walk(append(path, "#"+strconv.Itoa(i)), e, out)
@@ -278,7 +273,8 @@ func joinKeyPath(path []string) string {
 }
 
 // secretSegment reports whether a key path segment is itself a secret: it matches a secret shape (including a
-// URL with credentials and a signed web token) or has a secret URL query parameter.
+// URL with credentials and a signed web token), has a secret URL query parameter, or is a high-entropy value
+// (a random token used as an object key).
 func secretSegment(seg string) bool {
 	if strings.HasPrefix(seg, "#") {
 		return false // an array index
@@ -286,8 +282,10 @@ func secretSegment(seg string) bool {
 	if kind, tok := matchShape(seg); kind != "" && tok != "" {
 		return true
 	}
-	_, ok := matchURLQuery(seg)
-	return ok
+	if _, ok := matchURLQuery(seg); ok {
+		return true
+	}
+	return highEntropyEntitled("key", seg)
 }
 
 func needsQuote(seg string) bool {
@@ -543,10 +541,10 @@ func matchURLQuery(value string) (string, bool) {
 }
 
 // argFlag matches a command-line flag whose name is usually a credential.
-var argFlag = regexp.MustCompile(`(?i)^--?(api[-_]?key|access[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret)$`)
+var argFlag = regexp.MustCompile(`(?i)^--?(api[-_]?key|access[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret|key)$`)
 
 // argFlagValue matches --name=VALUE for such a flag and captures VALUE.
-var argFlagValue = regexp.MustCompile(`(?i)^--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret)=(.+)$`)
+var argFlagValue = regexp.MustCompile(`(?i)^--?(?:api[-_]?key|access[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret|key)=(.+)$`)
 
 // argumentSecret reports whether a value passed to a credential-named command-line flag is a secret: at least
 // 8 characters, not a reference, not an environment variable name and not a placeholder.
@@ -555,11 +553,12 @@ func argumentSecret(value string) bool {
 	return len(value) >= 8 && !isReference(value) && !envName(value) && !isPlaceholder(value)
 }
 
-// walkStringArray reports credential-named command-line arguments: the value after a flag (--token VALUE) and
-// the value of --token=VALUE. The finding's key path is the array element holding the value (…args.#3). One
-// finding per key path: when the element holding the value is itself classified as a secret (its own kind,
-// e.g. an API key or a signed web token), the argument rule adds nothing for it.
-func walkStringArray(path []string, items []string, out *[]finding) {
+// walkArgs reports credential-named command-line arguments in an array of any element types: the value after
+// a flag (--token VALUE, --key VALUE) and the value of --token=VALUE. A non-string in a flag's value position
+// (or in the flag's position) yields nothing. The finding's key path is the array element holding the value
+// (…args.#3). One finding per key path: when the element holding the value is itself classified as a secret
+// (its own kind, e.g. an API key or a signed web token), the argument rule adds nothing for it.
+func walkArgs(path []string, items []any, out *[]finding) {
 	classified := func(v string) bool {
 		_, ok := classify("", strings.TrimSpace(v))
 		return ok
@@ -567,15 +566,22 @@ func walkStringArray(path []string, items []string, out *[]finding) {
 	add := func(i int) {
 		*out = append(*out, finding{keyPath: joinKeyPath(append(append([]string(nil), path...), "#"+strconv.Itoa(i))), kind: KindArgument})
 	}
-	for i, item := range items {
+	for i, raw := range items {
+		item, ok := raw.(string)
+		if !ok {
+			continue
+		}
 		if m := argFlagValue.FindStringSubmatch(item); m != nil {
 			if argumentSecret(m[1]) && !classified(item) && !classified(m[1]) {
 				add(i)
 			}
 			continue
 		}
-		if argFlag.MatchString(item) && i+1 < len(items) && argumentSecret(items[i+1]) && !classified(items[i+1]) {
-			add(i + 1)
+		if argFlag.MatchString(item) && i+1 < len(items) {
+			next, ok := items[i+1].(string)
+			if ok && argumentSecret(next) && !classified(next) {
+				add(i + 1)
+			}
 		}
 	}
 }
