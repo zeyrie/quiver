@@ -345,7 +345,8 @@ Phase 1 checks, in this order:
    touches config files with secrets. **Known gaps:** secrets in comments, in key names (beyond a redacted key
    path), split across several fields, in files not listed above, values that are base32-only random text
    under the entropy rule (fewer than two character classes) or shorter than 20 characters in a secret-looking
-   field, and credential-named arguments outside an array.
+   field, credential-named arguments outside an array, and a real token that happens to contain a placeholder
+   word (`xxxx`, `your`, … in any case: about 1 in 40,000 random tokens), which is taken for a placeholder.
 9. **`lock`** — a sync holds `sync.lock` now: warning ("a sync is running now; results may change"). Without a
    sync running it's ok. The lock is an `flock`, which goes away with its process, so there is never a stale lock
    to remove; doctor without `--fix` doesn't create `sync.lock`. Checking it takes the lock for an instant

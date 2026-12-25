@@ -253,16 +253,19 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 		if n <= len(suffix) {
 			return suffix[len(suffix)-n:]
 		}
-		return randText(n-len(suffix)) + suffix
+		return nonPlaceholder(func() string { return randText(n-len(suffix)) + suffix })
 	}
 	pemLine := randPart(64)
-	qToken := randBase32(52-len(suffix)) + suffix
+	qToken := nonPlaceholder(func() string { return randBase32(52-len(suffix)) + suffix })
 	// Every value is built from one randPart, so the random part the leak check looks for is the one in the file.
 	sk1, sk2, gh, ghp, xox, glp := randPart(40), randPart(35), randPart(36), randPart(40), randPart(30), randPart(30)
 	ak := strings.ToUpper(randPart(16))
-	bearer, basic, urlPass, hi, query, jwtA, jwtB, jwtC := randPart(32), randPart(24), randPart(20), randPart(32), randPart(24), randPart(16), randPart(16), randPart(24)
+	bearer, basic, urlPass, query, jwtA, jwtB, jwtC := randPart(32), randPart(24), randPart(20), randPart(24), randPart(16), randPart(16), randPart(24)
+	// Lower-case first letter, like arg1 and arg2: the value never reads as an environment variable name.
+	hi := nonPlaceholder(func() string { return "h" + randPart(31) })
 	// Lower-case first letter so neither is all-caps (an environment variable name to the argument rule).
-	arg1, arg2 := "a"+randText(15)+suffix, "b"+randText(15)+suffix
+	arg1 := nonPlaceholder(func() string { return "a" + randText(15) + suffix })
+	arg2 := nonPlaceholder(func() string { return "b" + randText(15) + suffix })
 	secrets := []secretValue{
 		{"qv_dev_" + qToken, qToken},
 		{"sk-proj-" + sk1, sk1},
@@ -321,7 +324,7 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 func TestSecretsNeverLeak(t *testing.T) {
 	sb := clienttest.New(t)
 	tp := targetkit.For(sb.Paths)
-	fx := writeSecretFixture(t, sb, tp, strings.ToUpper(randBase32(24)))
+	fx := writeSecretFixture(t, sb, tp, leakSuffix())
 	found, problems := ScanSecrets(ConfigFiles(tp))
 	if len(problems) != 0 {
 		t.Fatalf("problems = %+v, want none", problems)
@@ -351,7 +354,7 @@ func TestSecretsNeverLeak(t *testing.T) {
 	// Baseline: the same fixture with different random values, so a window that also occurs there (a common
 	// 4-character run of base62) isn't evidence of a leak.
 	sb2 := clienttest.New(t)
-	fx2 := writeSecretFixture(t, sb2, targetkit.For(sb2.Paths), strings.ToUpper(randBase32(24)))
+	fx2 := writeSecretFixture(t, sb2, targetkit.For(sb2.Paths), leakSuffix())
 	found2, _ := ScanSecrets(ConfigFiles(targetkit.For(sb2.Paths)))
 	c2 := SecretsCheck(sb2.Paths.Home, found2, nil)
 	b2, err := json.Marshal(c2)
@@ -541,6 +544,31 @@ func TestClassifyFalsePositives(t *testing.T) {
 	}
 	if _, ok := classify("token", randText(32)); !ok {
 		t.Error("a random value under token was not reported")
+	}
+}
+
+// TestEnvNameRule: an all-caps value is an environment variable name (skipped) only with an underscore or under
+// 24 characters; a long all-caps random value is checked like any other, by the entropy and argument rules.
+func TestEnvNameRule(t *testing.T) {
+	// 40 upper-case base32 characters; the fixed "Q7" keeps two character classes whatever the random part.
+	upper40 := randBase32(38) + "Q7"
+	if kind, ok := classify("api_key", upper40); !ok || kind != KindHighEntropy {
+		t.Errorf("classify(api_key, 40 upper-case base32) = %q, %v; want %q", kind, ok, KindHighEntropy)
+	}
+	var out []finding
+	walk([]string{"command"}, []any{"srv", "--token", upper40}, &out)
+	if len(out) != 1 || out[0].kind != KindArgument || out[0].keyPath != "command.#2" {
+		t.Errorf("argument rule on a 40-character upper-case value = %+v, want one %q at command.#2", out, KindArgument)
+	}
+	for _, name := range []string{"MY_SERVICE_TOKEN", "API_KEY_FOR_THE_PRODUCTION_SERVICE", "SERVICETOKEN", "ABCDEFGHJKLMNPQRSTUVW23"} {
+		if kind, ok := classify("api_key", name); ok {
+			t.Errorf("classify(api_key, %q) = %q, want no finding (an environment variable name)", name, kind)
+		}
+		out = nil
+		walk([]string{"command"}, []any{"srv", "--token", name}, &out)
+		if len(out) != 0 {
+			t.Errorf("argument rule on %q = %+v, want no finding (an environment variable name)", name, out)
+		}
 	}
 }
 
@@ -783,5 +811,27 @@ func TestArgumentRuleMixedArraysAndKey(t *testing.T) {
 	fs, problem = scanTOML([]byte(tomlDoc))
 	if problem != "" || len(fs) != 1 || fs[0].keyPath != "a.args.#3" || fs[0].kind != KindArgument {
 		t.Errorf("TOML mixed array = %+v (%q), want a.args.#3 as %q", fs, problem, KindArgument)
+	}
+}
+
+// leakSuffix returns the distinctive 24-character upper-case base32 suffix the leak fixtures share. Every
+// generated value carries it, so a suffix that happens to hold a placeholder word ("YOUR", "XXXX", …) would make
+// every value a placeholder and the fixture meaningless: such a suffix is drawn again.
+func leakSuffix() string {
+	for {
+		if s := strings.ToUpper(randBase32(24)); !isPlaceholder(s) {
+			return s
+		}
+	}
+}
+
+// nonPlaceholder draws gen until its value isn't a placeholder to the scanner. A random part can contain a
+// placeholder word by chance ("xxxx" in any case, about 2.5 in 100,000 generated values here), and the scanner
+// then rightly skips it; such a draw would make a fixture miss a finding, so it's drawn again.
+func nonPlaceholder(gen func() string) string {
+	for {
+		if s := gen(); !isPlaceholder(s) {
+			return s
+		}
 	}
 }

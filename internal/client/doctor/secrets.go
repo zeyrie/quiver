@@ -376,6 +376,13 @@ func isPlaceholder(s string) bool {
 	return false
 }
 
+// likelyEnvName reports whether value reads as an environment variable name (MY_SERVICE_TOKEN) rather than a
+// value: envName's shape, and an underscore or fewer than 24 characters. A long all-caps value with no
+// underscore (40 characters of upper-case base32, say) is random text, not a name, and is still checked.
+func likelyEnvName(value string) bool {
+	return envName(value) && (strings.Contains(value, "_") || len(value) < 24)
+}
+
 // envName is an environment variable NAME (not a value): ^[A-Z][A-Z0-9_]*$.
 func envName(value string) bool {
 	if value == "" {
@@ -550,7 +557,7 @@ var argFlagValue = regexp.MustCompile(`(?i)^--?(?:api[-_]?key|access[-_]?token|a
 // 8 characters, not a reference, not an environment variable name and not a placeholder.
 func argumentSecret(value string) bool {
 	value = strings.TrimSpace(value)
-	return len(value) >= 8 && !isReference(value) && !envName(value) && !isPlaceholder(value)
+	return len(value) >= 8 && !isReference(value) && !likelyEnvName(value) && !isPlaceholder(value)
 }
 
 // walkArgs reports credential-named command-line arguments in an array of any element types: the value after
@@ -657,7 +664,7 @@ func highEntropyEntitled(key, value string) bool {
 	if strings.Contains(value, "://") || strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, "./") {
 		return false
 	}
-	if envName(value) || distinct(value) < 6 {
+	if likelyEnvName(value) || distinct(value) < 6 {
 		return false
 	}
 	lower := strings.ToLower(value)

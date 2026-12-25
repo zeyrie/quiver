@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -624,28 +625,28 @@ func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFinding
 	c := doctorAllTargets(t)
 	// Distinctive random tail of every value's random part: an upper-case base32 suffix, so a 4-character
 	// window of it can be looked for in the outputs.
-	suffix := strings.ToUpper(doctorRandBase32(24))
+	suffix := doctorLeakSuffix()
 	randPart := func(n int) string {
 		if n <= len(suffix) {
 			return suffix[len(suffix)-n:]
 		}
-		return doctorRand(n-len(suffix)) + suffix
+		return doctorNonPlaceholder(func() string { return doctorRand(n-len(suffix)) + suffix })
 	}
-	qToken := strings.ToUpper(doctorRandBase32(52 - len(suffix)))
-	qToken += suffix
+	qToken := doctorNonPlaceholder(func() string { return doctorRandBase32(52-len(suffix)) + suffix })
 	sk, pKey, ghp, fTok, glp := randPart(40), randPart(35), randPart(36), randPart(40), randPart(30)
 	cloud := strings.ToUpper(randPart(16))
 	pemLine := randPart(64)
 	bearer := randPart(32)
 	basic := randPart(24)
 	urlPass := randPart(20)
-	hi := randPart(32)
+	hi := doctorNonPlaceholder(func() string { return "h" + randPart(31) }) // lower-case first letter, like arg1 and arg2: never an environment variable name
 	query := randPart(24)
 	jwt := "eyJ" + randPart(16) + ".eyJ" + randPart(16) + "." + randPart(24)
 	xox := randPart(30)
 	// Command-line argument secrets: random values with the distinctive suffix, no known shape, lower-case
 	// first letter (an all-caps value would be an environment variable name to the argument rule).
-	arg1, arg2 := "a"+randPart(38), "b"+randPart(38)
+	arg1 := doctorNonPlaceholder(func() string { return "a" + randPart(38) })
+	arg2 := doctorNonPlaceholder(func() string { return "b" + randPart(38) })
 	secs = []leakSecret{
 		{"qv_dev_" + qToken, qToken},
 		{"sk-proj-" + sk, sk},
@@ -721,7 +722,7 @@ func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFinding
 	if rep, err := json.Marshal(c.srv.Reports()); err == nil {
 		blobs = append(blobs, string(rep))
 	}
-	return strings.Join(blobs, "\n\x00\n"), mainFindings, finalFindings, secs
+	return maskTimestamps(strings.Join(blobs, "\n\x00\n")), mainFindings, finalFindings, secs
 }
 
 // doctorRandBase32 returns n random upper-case base32 characters (A-Z, 2-7).
@@ -818,14 +819,14 @@ func TestDoctorSecretsLeak(t *testing.T) {
 		}
 		for i := 0; i+4 <= len(sv.random); i++ {
 			w := sv.random[i : i+4]
-			if strings.Contains(baseline, w) {
+			if allDigits(w) || strings.Contains(baseline, w) {
 				continue
 			}
 			if strings.Contains(text, w) {
 				t.Fatalf("a 4-byte window of a secret's random part leaked into the output, a report or the state directory")
 			}
 		}
-		if last := sv.value[len(sv.value)-4:]; !strings.Contains(baseline, last) && strings.Contains(text, last) {
+		if last := sv.value[len(sv.value)-4:]; !allDigits(last) && !strings.Contains(baseline, last) && strings.Contains(text, last) {
 			t.Fatalf("the last 4 characters of a secret leaked into the output, a report or the state directory")
 		}
 	}
@@ -907,6 +908,7 @@ func TestUnquotedSecretNeverLeaks(t *testing.T) {
 	})
 	blobs = append(blobs, errSync)
 	for _, blob := range blobs {
+		blob = maskTimestamps(blob)
 		if strings.Contains(blob, secret) {
 			t.Fatalf("the secret value leaked into the output, a report or the state directory")
 		}
@@ -915,7 +917,7 @@ func TestUnquotedSecretNeverLeaks(t *testing.T) {
 				t.Fatalf("an 8-byte window of the secret's random part leaked into the output, a report or the state directory")
 			}
 		}
-		if strings.Contains(blob, random[len(random)-4:]) {
+		if last := random[len(random)-4:]; !allDigits(last) && strings.Contains(blob, last) {
 			t.Fatalf("the last 4 characters of the secret leaked into the output, a report or the state directory")
 		}
 	}
@@ -954,4 +956,50 @@ func TestDoctorFixWithoutSyncLeavesNoState(t *testing.T) {
 	if _, err := os.Lstat(c.sb.Paths.StateFile()); !os.IsNotExist(err) {
 		t.Fatalf("state.json was created by doctor --fix before any sync: %v", err)
 	}
+}
+
+// timestampRE matches the RFC 3339 times quiver writes (state.json, the manifest cache, reports).
+var timestampRE = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
+
+// maskTimestamps replaces every RFC 3339 time with a fixed placeholder before the leak checks. Times differ
+// from run to run, so a baseline can't exclude them, and a 4-character window of a generated secret can match
+// one by chance ("725Z" in "…592725Z"): that's a coincidence in the test's own text, not a leak.
+func maskTimestamps(s string) string { return timestampRE.ReplaceAllString(s, "<time>") }
+
+// doctorLeakSuffix returns the distinctive 24-character upper-case base32 suffix the leak fixture's values
+// share, drawn again when it holds a placeholder word (which would make every value a placeholder).
+func doctorLeakSuffix() string {
+	return doctorNonPlaceholder(func() string { return doctorRandBase32(24) })
+}
+
+// doctorNonPlaceholder draws gen until its value holds none of the scanner's placeholder words ("your",
+// "example", "changeme", "placeholder", "xxxx", "replace", compared lower-case). A random part contains one by
+// chance about 2.5 times in 100,000, and the scanner then rightly skips the value; such a draw would make the
+// fixture miss a finding (the rare "16 findings, want 17"), so it's drawn again. The scanner side is covered by
+// doctor's TestClassifyProperty.
+func doctorNonPlaceholder(gen func() string) string {
+	for {
+		s := gen()
+		lower, clean := strings.ToLower(s), true
+		for _, w := range []string{"your", "example", "changeme", "placeholder", "xxxx", "replace"} {
+			if strings.Contains(lower, w) {
+				clean = false
+			}
+		}
+		if clean {
+			return s
+		}
+	}
+}
+
+// allDigits reports whether s is only digits. Such a window of a generated secret isn't distinctive: the test's
+// own text holds run-specific numbers (temp directory names in paths, server ports) that a baseline run can't
+// exclude, so a 4-digit window can match one by chance. Every window with a letter is still checked.
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
