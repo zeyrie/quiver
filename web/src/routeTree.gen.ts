@@ -16,6 +16,7 @@ import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AuthCheckEmailRouteImport } from './routes/auth/check-email'
 import { Route as AuthConfirmRouteImport } from './routes/auth/confirm'
 import { Route as AuthDeviceRouteImport } from './routes/auth/device'
+import { Route as AuthGrantRouteImport } from './routes/auth/grant'
 import { Route as AuthRecoveryRouteImport } from './routes/auth/recovery'
 import { Route as AuthSetupRouteImport } from './routes/auth/setup'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
@@ -56,6 +57,11 @@ const AuthDeviceRoute = AuthDeviceRouteImport.update({
   path: '/auth/device',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthGrantRoute = AuthGrantRouteImport.update({
+  id: '/auth/grant',
+  path: '/auth/grant',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRecoveryRoute = AuthRecoveryRouteImport.update({
   id: '/auth/recovery',
   path: '/auth/recovery',
@@ -89,6 +95,7 @@ export interface FileRoutesByFullPath {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirm': typeof AuthConfirmRoute
   '/auth/device': typeof AuthDeviceRoute
+  '/auth/grant': typeof AuthGrantRoute
   '/auth/recovery': typeof AuthRecoveryRoute
   '/auth/setup': typeof AuthSetupRoute
   '/auth/sign-in': typeof AuthSignInRoute
@@ -101,6 +108,7 @@ export interface FileRoutesByTo {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirm': typeof AuthConfirmRoute
   '/auth/device': typeof AuthDeviceRoute
+  '/auth/grant': typeof AuthGrantRoute
   '/auth/recovery': typeof AuthRecoveryRoute
   '/auth/setup': typeof AuthSetupRoute
   '/auth/sign-in': typeof AuthSignInRoute
@@ -116,6 +124,7 @@ export interface FileRoutesById {
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirm': typeof AuthConfirmRoute
   '/auth/device': typeof AuthDeviceRoute
+  '/auth/grant': typeof AuthGrantRoute
   '/auth/recovery': typeof AuthRecoveryRoute
   '/auth/setup': typeof AuthSetupRoute
   '/auth/sign-in': typeof AuthSignInRoute
@@ -132,6 +141,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirm'
     | '/auth/device'
+    | '/auth/grant'
     | '/auth/recovery'
     | '/auth/setup'
     | '/auth/sign-in'
@@ -144,6 +154,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirm'
     | '/auth/device'
+    | '/auth/grant'
     | '/auth/recovery'
     | '/auth/setup'
     | '/auth/sign-in'
@@ -158,6 +169,7 @@ export interface FileRouteTypes {
     | '/auth/check-email'
     | '/auth/confirm'
     | '/auth/device'
+    | '/auth/grant'
     | '/auth/recovery'
     | '/auth/setup'
     | '/auth/sign-in'
@@ -171,6 +183,7 @@ export interface RootRouteChildren {
   AuthCheckEmailRoute: typeof AuthCheckEmailRoute
   AuthConfirmRoute: typeof AuthConfirmRoute
   AuthDeviceRoute: typeof AuthDeviceRoute
+  AuthGrantRoute: typeof AuthGrantRoute
   AuthRecoveryRoute: typeof AuthRecoveryRoute
   AuthSetupRoute: typeof AuthSetupRoute
   AuthSignInRoute: typeof AuthSignInRoute
@@ -227,6 +240,13 @@ declare module '@tanstack/react-router' {
       path: '/auth/device'
       fullPath: '/auth/device'
       preLoaderRoute: typeof AuthDeviceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/grant': {
+      id: '/auth/grant'
+      path: '/auth/grant'
+      fullPath: '/auth/grant'
+      preLoaderRoute: typeof AuthGrantRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth/recovery': {
@@ -286,6 +306,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthCheckEmailRoute: AuthCheckEmailRoute,
   AuthConfirmRoute: AuthConfirmRoute,
   AuthDeviceRoute: AuthDeviceRoute,
+  AuthGrantRoute: AuthGrantRoute,
   AuthRecoveryRoute: AuthRecoveryRoute,
   AuthSetupRoute: AuthSetupRoute,
   AuthSignInRoute: AuthSignInRoute,

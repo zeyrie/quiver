@@ -76,6 +76,10 @@ func New(r chi.Router, deps Deps) huma.API {
 			Type: "http", Scheme: "bearer",
 			Description: "A machine token (qv_dev_…), issued once when the machine's enrollment is approved.",
 		},
+		tokenSecurityScheme: {
+			Type: "http", Scheme: "bearer",
+			Description: "A personal access token (qv_pat_…) with scopes. So far only machine grants issue them: short-lived, scope library:import (import-only), approved in the console.",
+		},
 	}
 	// Skill pushes can be multipart/form-data (a tar.gz upload) as well as JSON. Huma treats any registered
 	// format as a request body format; unmarshalMultipart fills the operation's body from the form.

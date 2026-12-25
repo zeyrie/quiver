@@ -326,8 +326,8 @@ func TestLibraryActorKinds(t *testing.T) {
 	expectProblem(t, do("", "PUT", "/blobs/"+h.String(), data, "application/octet-stream"), 401, auth.CodeSignInRequired)
 }
 
-// Every library operation declares user access for the guard (and documents the session cookie). Fetching a blob
-// also takes a machine token.
+// Every library operation declares user-or-token access for the guard (and documents the session cookie and
+// personal access tokens). Fetching a blob also takes a machine token.
 func TestLibraryOperationsDeclareAccess(t *testing.T) {
 	hapi := New(chi.NewRouter(), Deps{})
 	n := 0
@@ -337,7 +337,7 @@ func TestLibraryOperationsDeclareAccess(t *testing.T) {
 				continue
 			}
 			n++
-			want := AccessUser
+			want := AccessUserOrToken
 			if op.OperationID == "get-blob" {
 				want = AccessUserOrMachine
 			}

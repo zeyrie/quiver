@@ -31,20 +31,21 @@ func (q *Queries) BumpProfileRevisions(ctx context.Context, arg BumpProfileRevis
 }
 
 const createProfile = `-- name: CreateProfile :one
-INSERT INTO profiles (id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
-RETURNING id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at
+INSERT INTO profiles (id, owner_id, slug, name, parent_id, targets, revision, created_by_machine, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+RETURNING id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at, created_by_machine
 `
 
 type CreateProfileParams struct {
-	ID       uuid.UUID  `json:"id"`
-	OwnerID  uuid.UUID  `json:"owner_id"`
-	Slug     string     `json:"slug"`
-	Name     string     `json:"name"`
-	ParentID *uuid.UUID `json:"parent_id"`
-	Targets  []string   `json:"targets"`
-	Revision int64      `json:"revision"`
-	Now      time.Time  `json:"now"`
+	ID               uuid.UUID  `json:"id"`
+	OwnerID          uuid.UUID  `json:"owner_id"`
+	Slug             string     `json:"slug"`
+	Name             string     `json:"name"`
+	ParentID         *uuid.UUID `json:"parent_id"`
+	Targets          []string   `json:"targets"`
+	Revision         int64      `json:"revision"`
+	CreatedByMachine *uuid.UUID `json:"created_by_machine"`
+	Now              time.Time  `json:"now"`
 }
 
 func (q *Queries) CreateProfile(ctx context.Context, arg CreateProfileParams) (Profile, error) {
@@ -56,6 +57,7 @@ func (q *Queries) CreateProfile(ctx context.Context, arg CreateProfileParams) (P
 		arg.ParentID,
 		arg.Targets,
 		arg.Revision,
+		arg.CreatedByMachine,
 		arg.Now,
 	)
 	var i Profile
@@ -69,6 +71,7 @@ func (q *Queries) CreateProfile(ctx context.Context, arg CreateProfileParams) (P
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 	)
 	return i, err
 }
@@ -154,7 +157,7 @@ func (q *Queries) DeleteProfileItems(ctx context.Context, arg DeleteProfileItems
 }
 
 const getProfileByID = `-- name: GetProfileByID :one
-SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, parent.slug AS parent_slug
+SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, p.created_by_machine, parent.slug AS parent_slug
 FROM profiles p
 LEFT JOIN profiles parent ON parent.owner_id = p.owner_id AND parent.id = p.parent_id
 WHERE p.owner_id = $1 AND p.id = $2
@@ -166,16 +169,17 @@ type GetProfileByIDParams struct {
 }
 
 type GetProfileByIDRow struct {
-	ID         uuid.UUID  `json:"id"`
-	OwnerID    uuid.UUID  `json:"owner_id"`
-	Slug       string     `json:"slug"`
-	Name       string     `json:"name"`
-	ParentID   *uuid.UUID `json:"parent_id"`
-	Targets    []string   `json:"targets"`
-	Revision   int64      `json:"revision"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	ParentSlug *string    `json:"parent_slug"`
+	ID               uuid.UUID  `json:"id"`
+	OwnerID          uuid.UUID  `json:"owner_id"`
+	Slug             string     `json:"slug"`
+	Name             string     `json:"name"`
+	ParentID         *uuid.UUID `json:"parent_id"`
+	Targets          []string   `json:"targets"`
+	Revision         int64      `json:"revision"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	CreatedByMachine *uuid.UUID `json:"created_by_machine"`
+	ParentSlug       *string    `json:"parent_slug"`
 }
 
 func (q *Queries) GetProfileByID(ctx context.Context, arg GetProfileByIDParams) (GetProfileByIDRow, error) {
@@ -191,13 +195,14 @@ func (q *Queries) GetProfileByID(ctx context.Context, arg GetProfileByIDParams) 
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 		&i.ParentSlug,
 	)
 	return i, err
 }
 
 const getProfileBySlug = `-- name: GetProfileBySlug :one
-SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, parent.slug AS parent_slug
+SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, p.created_by_machine, parent.slug AS parent_slug
 FROM profiles p
 LEFT JOIN profiles parent ON parent.owner_id = p.owner_id AND parent.id = p.parent_id
 WHERE p.owner_id = $1 AND p.slug = $2
@@ -209,16 +214,17 @@ type GetProfileBySlugParams struct {
 }
 
 type GetProfileBySlugRow struct {
-	ID         uuid.UUID  `json:"id"`
-	OwnerID    uuid.UUID  `json:"owner_id"`
-	Slug       string     `json:"slug"`
-	Name       string     `json:"name"`
-	ParentID   *uuid.UUID `json:"parent_id"`
-	Targets    []string   `json:"targets"`
-	Revision   int64      `json:"revision"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	ParentSlug *string    `json:"parent_slug"`
+	ID               uuid.UUID  `json:"id"`
+	OwnerID          uuid.UUID  `json:"owner_id"`
+	Slug             string     `json:"slug"`
+	Name             string     `json:"name"`
+	ParentID         *uuid.UUID `json:"parent_id"`
+	Targets          []string   `json:"targets"`
+	Revision         int64      `json:"revision"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	CreatedByMachine *uuid.UUID `json:"created_by_machine"`
+	ParentSlug       *string    `json:"parent_slug"`
 }
 
 func (q *Queries) GetProfileBySlug(ctx context.Context, arg GetProfileBySlugParams) (GetProfileBySlugRow, error) {
@@ -234,6 +240,7 @@ func (q *Queries) GetProfileBySlug(ctx context.Context, arg GetProfileBySlugPara
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 		&i.ParentSlug,
 	)
 	return i, err
@@ -366,7 +373,7 @@ func (q *Queries) ListProfileItems(ctx context.Context, arg ListProfileItemsPara
 }
 
 const listProfiles = `-- name: ListProfiles :many
-SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, parent.slug AS parent_slug
+SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, p.created_by_machine, parent.slug AS parent_slug
 FROM profiles p
 LEFT JOIN profiles parent ON parent.owner_id = p.owner_id AND parent.id = p.parent_id
 WHERE p.owner_id = $1
@@ -374,16 +381,17 @@ ORDER BY p.slug
 `
 
 type ListProfilesRow struct {
-	ID         uuid.UUID  `json:"id"`
-	OwnerID    uuid.UUID  `json:"owner_id"`
-	Slug       string     `json:"slug"`
-	Name       string     `json:"name"`
-	ParentID   *uuid.UUID `json:"parent_id"`
-	Targets    []string   `json:"targets"`
-	Revision   int64      `json:"revision"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	ParentSlug *string    `json:"parent_slug"`
+	ID               uuid.UUID  `json:"id"`
+	OwnerID          uuid.UUID  `json:"owner_id"`
+	Slug             string     `json:"slug"`
+	Name             string     `json:"name"`
+	ParentID         *uuid.UUID `json:"parent_id"`
+	Targets          []string   `json:"targets"`
+	Revision         int64      `json:"revision"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	CreatedByMachine *uuid.UUID `json:"created_by_machine"`
+	ParentSlug       *string    `json:"parent_slug"`
 }
 
 func (q *Queries) ListProfiles(ctx context.Context, ownerID uuid.UUID) ([]ListProfilesRow, error) {
@@ -405,6 +413,7 @@ func (q *Queries) ListProfiles(ctx context.Context, ownerID uuid.UUID) ([]ListPr
 			&i.Revision,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CreatedByMachine,
 			&i.ParentSlug,
 		); err != nil {
 			return nil, err
@@ -482,7 +491,7 @@ func (q *Queries) ListProfilesWithSkill(ctx context.Context, arg ListProfilesWit
 }
 
 const lockProfileByID = `-- name: LockProfileByID :one
-SELECT id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at
+SELECT id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at, created_by_machine
 FROM profiles
 WHERE owner_id = $1 AND id = $2
 FOR UPDATE
@@ -506,12 +515,13 @@ func (q *Queries) LockProfileByID(ctx context.Context, arg LockProfileByIDParams
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 	)
 	return i, err
 }
 
 const lockProfileBySlug = `-- name: LockProfileBySlug :one
-SELECT id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at
+SELECT id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at, created_by_machine
 FROM profiles
 WHERE owner_id = $1 AND slug = $2
 FOR UPDATE
@@ -535,6 +545,7 @@ func (q *Queries) LockProfileBySlug(ctx context.Context, arg LockProfileBySlugPa
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 	)
 	return i, err
 }
@@ -573,11 +584,56 @@ func (q *Queries) LockProfilesByIDs(ctx context.Context, arg LockProfilesByIDsPa
 	return items, nil
 }
 
+const profilesIncludingSkill = `-- name: ProfilesIncludingSkill :many
+WITH RECURSIVE using_skill (id) AS (
+    SELECT pi.profile_id FROM profile_items pi WHERE pi.owner_id = $1 AND pi.skill_id = $2
+    UNION
+    SELECT c.id FROM profiles c JOIN using_skill u ON c.parent_id = u.id WHERE c.owner_id = $1
+)
+SELECT p.id, p.slug, p.created_by_machine
+FROM profiles p JOIN using_skill u ON p.id = u.id
+WHERE p.owner_id = $1
+ORDER BY p.slug
+`
+
+type ProfilesIncludingSkillParams struct {
+	OwnerID uuid.UUID  `json:"owner_id"`
+	SkillID *uuid.UUID `json:"skill_id"`
+}
+
+type ProfilesIncludingSkillRow struct {
+	ID               uuid.UUID  `json:"id"`
+	Slug             string     `json:"slug"`
+	CreatedByMachine *uuid.UUID `json:"created_by_machine"`
+}
+
+// The profiles with an item for the skill (included or excluded) and every profile inheriting from one of them, for
+// the import token's skill-version check. Profile chains are acyclic (a parent must exist before its child).
+func (q *Queries) ProfilesIncludingSkill(ctx context.Context, arg ProfilesIncludingSkillParams) ([]ProfilesIncludingSkillRow, error) {
+	rows, err := q.db.Query(ctx, profilesIncludingSkill, arg.OwnerID, arg.SkillID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProfilesIncludingSkillRow{}
+	for rows.Next() {
+		var i ProfilesIncludingSkillRow
+		if err := rows.Scan(&i.ID, &i.Slug, &i.CreatedByMachine); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateProfile = `-- name: UpdateProfile :one
 UPDATE profiles
 SET name = $1, parent_id = $2, targets = $3, revision = $4, updated_at = $5
 WHERE owner_id = $6 AND id = $7
-RETURNING id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at
+RETURNING id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at, created_by_machine
 `
 
 type UpdateProfileParams struct {
@@ -611,6 +667,7 @@ func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (P
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 	)
 	return i, err
 }

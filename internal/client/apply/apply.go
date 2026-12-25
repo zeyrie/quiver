@@ -29,6 +29,9 @@ type Options struct {
 	// The confirmation covers only the items that were adopts when it was given: an item that turns into an
 	// adopt while being applied (a file appeared after the prompt) is skipped and reported.
 	AdoptConfirmed bool
+	// AdoptOnly, when set, narrows AdoptConfirmed to the adopts whose path it accepts (`quiver import` confirms
+	// only the paths it took over); the others are skipped and reported as without confirmation.
+	AdoptOnly func(path string) bool
 
 	adoptListed bool // set per change: it was planned (and shown) as an adopt
 }
@@ -94,7 +97,11 @@ type dirMode struct {
 func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, error) {
 	st := plan.state
 	e.madeDirs = map[string]bool{}
-	bs := &backupSet{e: e}
+	bs := e.retired
+	if bs == nil {
+		bs = &backupSet{e: e}
+	}
+	e.retired = nil
 	res := &Result{}
 	failed := false
 	var dirs []dirMode
@@ -152,6 +159,9 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, 
 		return res, fmt.Errorf("saving state.json: %w", err)
 	}
 	res.BackupDir = bs.dir
+	if e.ShareBackups {
+		e.retired = bs
+	}
 	pruned, err := PruneBackups(e.BackupDir, e.Clock.Now())
 	if err != nil {
 		res.Outcomes = append(res.Outcomes, Outcome{Change: Change{Action: ActionError}, Err: fmt.Errorf("pruning old backups: %w", err)})
@@ -231,7 +241,7 @@ func (e *Engine) settle(st *State, c Change, rev int64) Outcome {
 }
 
 func blocked(c Change, opts Options) bool {
-	confirmed := opts.AdoptConfirmed && opts.adoptListed
+	confirmed := opts.AdoptConfirmed && opts.adoptListed && (opts.AdoptOnly == nil || opts.AdoptOnly(c.Item.Path))
 	return c.Action == ActionAdopt && c.NeedsConfirm && !confirmed
 }
 

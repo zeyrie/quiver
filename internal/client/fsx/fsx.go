@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -346,4 +349,126 @@ func copyTree(src, dst string) error {
 	default:
 		return fmt.Errorf("can't copy %s: not a file, directory or symlink", src)
 	}
+}
+
+// Perm is a permission recorded for a copy: written and read as an octal string ("0644") in JSON.
+type Perm fs.FileMode
+
+// MarshalText writes the permission bits in octal.
+func (p Perm) MarshalText() ([]byte, error) {
+	return fmt.Appendf(nil, "%04o", fs.FileMode(p).Perm()), nil
+}
+
+// UnmarshalText reads an octal permission.
+func (p *Perm) UnmarshalText(b []byte) error {
+	v, err := strconv.ParseUint(string(b), 8, 32)
+	if err != nil || v > 0o777 {
+		return fmt.Errorf("bad permission %q", b)
+	}
+	*p = Perm(v)
+	return nil
+}
+
+// Perms are the permissions of a copied tree, by slash-separated path relative to its root ("." for the root
+// itself). Symlinks have none.
+type Perms map[string]Perm
+
+// CopyTreePrivate copies src (a file, symlink or directory) to dst like CopyTree, but writes every file 0600 and
+// every directory 0700 whatever the source's permissions (backups and the restore record may hold other people's
+// readable config with secrets in it), and returns the source's permissions, for SetPerms on the way back.
+func CopyTreePrivate(src, dst string) (Perms, error) {
+	perms := Perms{}
+	if err := copyTreePrivate(src, dst, ".", perms); err != nil {
+		return nil, err
+	}
+	syncDir(filepath.Dir(dst))
+	return perms, nil
+}
+
+func copyTreePrivate(src, dst, rel string, perms Perms) error {
+	if err := Check(dst); err != nil {
+		return err
+	}
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		t, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(t, dst)
+	case info.IsDir():
+		perms[rel] = Perm(info.Mode().Perm())
+		if err := os.Mkdir(dst, 0o700); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := copyTreePrivate(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name()), path.Join(rel, e.Name()), perms); err != nil {
+				return err
+			}
+		}
+		syncDir(dst)
+		return nil
+	case info.Mode().IsRegular():
+		perms[rel] = Perm(info.Mode().Perm())
+		data, err := os.ReadFile(src) // #nosec G304 -- backing up a path quiver manages
+		if err != nil {
+			return err
+		}
+		f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 G703 -- private copy
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(data); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
+	default:
+		return fmt.Errorf("can't copy %s: not a file, directory or symlink", src)
+	}
+}
+
+// SetPerms gives a tree copied back to root the permissions CopyTreePrivate recorded, deepest first (so a
+// directory losing its write bit comes last). Entries without a record keep theirs.
+func SetPerms(root string, perms Perms) error {
+	rels := make([]string, 0, len(perms))
+	for rel := range perms {
+		rels = append(rels, rel)
+	}
+	depth := func(rel string) int {
+		if rel == "." {
+			return -1
+		}
+		return strings.Count(rel, "/")
+	}
+	sort.Slice(rels, func(i, j int) bool { return depth(rels[i]) > depth(rels[j]) })
+	for _, rel := range rels {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if !Within(root, p) {
+			return fmt.Errorf("permission record %q is outside the copy", rel)
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			continue
+		}
+		if err := os.Chmod(p, fs.FileMode(perms[rel]).Perm()); err != nil { // #nosec G302 -- the original's permissions
+			return err
+		}
+	}
+	return nil
 }

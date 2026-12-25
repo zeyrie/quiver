@@ -255,6 +255,9 @@ func RenderInstructions(env apply.Env, target string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// OpenCodePlaceholderLabel is the label of the placeholder's item in plans.
+const OpenCodePlaceholderLabel = "AGENTS.md placeholder"
+
 // OpenCodeAgentsPlaceholder is the whole content of the ~/.config/opencode/AGENTS.md placeholder. It's
 // fixed (no profile, no revision), so it never changes once written: a user's edits to it are drift that's
 // kept, never a conflict. Its first line is how the adapter recognises the file as quiver's.

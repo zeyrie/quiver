@@ -32,6 +32,7 @@ type env struct {
 	actor actor.Actor
 	// secrets collects every plain device code, user code and token the helpers produced, for leak checks.
 	secrets []string
+	mu      sync.Mutex // guards secrets in concurrent tests
 }
 
 func newEnv(t *testing.T) *env {

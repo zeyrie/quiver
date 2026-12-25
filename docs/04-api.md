@@ -26,10 +26,11 @@ prevent), the answer is **409 `conflict_retry`**: send the request again.
 | Console (browser) | Session cookie `__Host-quiver_session` (`HttpOnly`, `Secure`, `SameSite=Lax`); state-changing requests must be same-origin (`Sec-Fetch-Site` / `Origin`, else `403 cross_origin`) | Everything that user can do |
 | Machine (CLI, background agent) | `Authorization: Bearer qv_dev_…` | Only its own manifest, blobs, the ciphertext of secrets granted to it, its sealed vault key, the passphrase-wrapped vault key, sealing the vault key to another of the user's machines, and reporting its own status |
 | Scripts / agents | `Authorization: Bearer qv_pat_…` with scopes | As scoped (e.g. `library:write` lets an agent push a skill) |
+| Machine grant (`quiver import`) | `Authorization: Bearer qv_pat_…`, one hour, held in the CLI's memory | `library:import`: reading the library, adding to it (new versions only of skills no other profile uses), creating and filling the one profile its grant names, and moving the machine that asked to it ([machine grants](#machine-grants)) |
 
 A machine token can never change the library, profiles or secrets. Pushing a skill from a machine (`quiver
 skill push`) uses the owner's PAT, or a short-lived token issued to the CLI after the owner approves in the
-console. Machine tokens are read-only towards the library ([08](08-security.md)). A machine may only use the
+console: a machine grant, which `quiver import` uses so far. Machine tokens are read-only towards the library ([08](08-security.md)). A machine may only use the
 machine endpoints (`/machines/me…`) and `GET /blobs/{sha256}`; anything else answers 403 `forbidden`. It fetches
 only blobs reachable from its own manifest (skill trees, their files, instruction bodies); any other hash, its
 owner's or another user's, present or not, answers the same 404 `not_found`.
@@ -40,15 +41,21 @@ request goes on with its cookie. A token
 that isn't a well-formed `qv_dev_` token answers 401 `unauthorized`; a well-formed one that is unknown or revoked
 answers 401 `machine_revoked` (the CLI then wipes its credentials). A machine endpoint without a bearer token
 answers 401 `unauthorized`. Every authenticated machine request updates `last_seen_at` (at most every 5 minutes).
+A `qv_pat_` token that is malformed, unknown, expired or revoked answers 401 `token_expired`, never `machine_revoked`
+(which makes the CLI wipe itself). Personal access tokens may use the library, blob and profile endpoints and
+`PATCH /machines/{id}`; anything else answers 403 `forbidden`, and so does a machine token on those.
 
 Library scopes for personal access tokens: `library:read` allows every library, blob and profile read
 (including the manifest preview); `library:write` allows those reads and every change (skills, blobs,
-instructions, profiles). A token without either is 403 `forbidden` on these endpoints.
+instructions, profiles). A token without either is 403 `forbidden` on these endpoints. `library:import` is a
+machine grant's scope ([machine grants](#machine-grants)) and allows much less than `library:write`.
 
 Every operation declares its access level; one that doesn't needs a full session (fail-closed). The guard
 authenticates the request and hands the resulting actor to the handlers, which pass it to the domain; the domain
-decides what that kind of actor may do. Access levels: public, user (a session), machine (a machine token), and user
-or machine (`GET /blobs/{sha256}`). Machine tokens produce their actors in the same guard; PATs will too.
+decides what that kind of actor may do. Access levels: public, user (a session), machine (a machine token), user or
+token (a session or a personal access token: the library, blobs and profiles, and `PATCH /machines/{id}`), and user
+or machine (`GET /blobs/{sha256}`, which takes a personal access token too). Machine tokens and personal access
+tokens produce their actors in the same guard.
 
 **The server never sees secret values** (ADR-015). Every secret value and key in the API below is ciphertext or a
 wrapped key, produced and opened on a client. The server checks only shapes, sizes and generations.
@@ -122,9 +129,62 @@ POST   /api/v1/machines/me/vault/request   machine: ask for the vault key (shows
 GET    /api/v1/machines/me/vault/seal      machine: {generation, sealed_key} sealed to this machine; 404 until approved
 ```
 
+`PATCH /api/v1/machines/{id}` also takes a machine grant's token: it may only set `profile`, only for the machine
+that asked for the grant and only to the profile the grant names (anything else is 403 `forbidden`).
+
 `DELETE /api/v1/profiles/{slug}` answers 409 `profile_in_use` while active machines are on the profile. Rate limits
 (per network unless noted): enroll 10/hour, poll 120/minute, claim 30 per 15 minutes and 20 per 15 minutes per user.
 Machines unused for 90 days are revoked by a daily job (`machine.revoked` with reason `inactive`).
+
+#### Machine grants
+
+A machine token is read-only towards the library. When `quiver import` has something to upload
+([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)), the machine asks for a **grant**: a short-lived
+personal access token with the scope `library:import` that may also move this one machine to the one profile named
+in the request. That profile must be new, or one an earlier grant of **the same machine** created (a re-import):
+`profiles.created_by_machine` records the machine whose grant created a profile, and a request naming any other
+existing profile is 409 `profile_exists` ("choose another name"). The owner approves it in the console with TOTP step-up, using the code the terminal shows (RFC 8628
+style, like enrollment), so a stolen machine token alone can never write to the library.
+
+The token can do only what import needs, enforced by the server in the guard (an allow-list of operations) and again
+in the domain (the scope and the grant's profile are on the actor): every library read import needs (list and get skills, get blobs, list and get instruction fragments, get a profile and its items); `put-blob`, `create-skill`, `create-instruction`; `create-skill-version` only for a skill that no profile other than
+its grant's own includes or excludes, directly or by inheriting from a profile that does (else 403 `skill_in_use`,
+naming those profiles: skills can hold scripts, so one approved import must not change what other machines run);
+`create-profile` for the profile its grant names only (without a parent), recording its machine as the creator;
+`replace-profile-items` for that profile only, and only if a grant of the same machine created it; and
+`PATCH /machines/{id}` to move the machine that asked to that profile, on the same condition. Everything else is
+403 `forbidden`. So it can't rename, retarget, empty or delete any profile, fill a profile it didn't create (even
+one created in the console under the grant's name after the request), change a skill another profile uses, archive
+or restore skills, edit or version existing fragments, or touch another machine. Machines the owner has put on the
+import's own profile do get what a re-import from its machine sets there.
+
+```
+POST   /api/v1/machines/me/grants          machine: {purpose: import, profile (slug; new, or created by this
+                                           machine's earlier grant; else 409 profile_exists)} → 201
+                                           {grant, user_code (XXXX-XXXX), verification_uri (/auth/grant),
+                                            verification_uri_complete (…?code=XXXX-XXXX), expires_in: 600, interval: 5}.
+                                           The machine's earlier open grants end (grant.revoked)
+POST   /api/v1/machines/me/grants/{id}/token  machine: 200 {token (qv_pat_…), expires_in: 3600, scopes: [library:import]}
+                                           once, after approval. 428 authorization_pending, 410 expired_token,
+                                           403 access_denied, 400 invalid_grant (already picked up or revoked);
+                                           another machine's grant is 404
+DELETE /api/v1/machines/me/grants/{id}     machine: end the grant; its token stops at once (idempotent) → 204
+POST   /api/v1/grants/find                 console: {user_code} → {grant} (machine label, hostname, platform, profile,
+                                           expiry). A wrong, expired, decided or another user's code is 404
+POST   /api/v1/grants/approve              console: {user_code} (needs TOTP step-up) → {grant}
+POST   /api/v1/grants/deny                 console: {user_code} → {grant}
+```
+
+Find, approve and deny each count against the claim rate limits, per network and per user (30 and 20 per 15
+minutes), since each takes a user code.
+
+A grant is `pending` → `approved` → `issued` (token picked up) → `revoked`, or `denied`; past `expires_at` a pending
+or approved grant is `expired`, and an issued token stops working (one hour after pickup). Revoking the machine ends
+its token too. Answers never carry the user code or the token except the one that hands it out. Events:
+`grant.requested`, `grant.approved`, `grant.denied`, `grant.issued`, `grant.revoked`; changes made with the token are
+recorded with actor `token` (the grant's ID). The console page is `/auth/grant`. Like `/auth/device`, it keeps a
+code opened before signing in across the sign-in (in `localStorage`, for at most 10 minutes, removed as soon as the
+page takes it), then sends the person back to it.
 
 ### Vault
 

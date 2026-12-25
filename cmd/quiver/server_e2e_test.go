@@ -27,6 +27,7 @@ import (
 	"github.com/zeyrie/quiver/internal/api"
 	"github.com/zeyrie/quiver/internal/auth/authtest"
 	"github.com/zeyrie/quiver/internal/client/clienttest"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/keychain"
 	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/domain/library"
@@ -217,6 +218,9 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 		t.Fatalf("machines after sync = %+v", list)
 	}
 
+	// An import journal (S3: it belongs to this enrollment) goes with the credentials.
+	sb.WriteFile(t, filepath.Join(sb.Paths.StateDir, importer.JournalFile), `{"version":1,"profiles":[{"slug":"x","id":"y"}]}`+"\n")
+
 	// Revoked in the console (step-up still fresh): the next sync gets machine_revoked and wipes the credentials.
 	rs.console("POST", "/machines/"+list.Machines[0].ID+"/revoke", map[string]string{"reason": "test"})
 	o, code = run("sync", "--yes")
@@ -225,6 +229,9 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 	}
 	if _, err := kc.Get(keychain.AccountMachineToken); err == nil {
 		t.Error("the machine token survived revocation")
+	}
+	if _, err := os.Stat(filepath.Join(sb.Paths.StateDir, importer.JournalFile)); !os.IsNotExist(err) {
+		t.Errorf("import.json survived revocation: %v", err)
 	}
 	authtest.AssertNoLeak(t, "the CLI output", outputs.String(), string(token))
 	authtest.AssertNoLeak(t, "the server log", rs.f.Logs.String(), string(token))

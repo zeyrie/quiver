@@ -17,10 +17,12 @@ type MaintenanceResult struct {
 	Revoked int // machines unused for InactiveAfter
 	Expired int // enrollment requests that ran out unnoticed
 	Deleted int // finished enrollment requests older than keepFinishedEnrollments
+	// DeletedGrants are grant rows older than keepFinishedGrants that ended (denied, revoked or expired).
+	DeletedGrants int
 }
 
 // Maintain is the daily housekeeping job: it revokes machines unused for InactiveAfter (reason "inactive"),
-// marks requests past their expiry as expired, and deletes old finished requests. It is safe to run any number
+// marks requests past their expiry as expired, and deletes old finished requests and grants. It is safe to run any number
 // of times, and concurrently.
 func (s *Service) Maintain(ctx context.Context) (MaintenanceResult, error) {
 	var res MaintenanceResult
@@ -79,5 +81,10 @@ func (s *Service) Maintain(ctx context.Context) (MaintenanceResult, error) {
 		return res, fmt.Errorf("machines: delete old enrollment requests: %w", err)
 	}
 	res.Deleted = int(deleted)
+	grants, err := s.o.Store.Q.DeleteOldMachineGrants(ctx, s.now().Add(-keepFinishedGrants))
+	if err != nil {
+		return res, fmt.Errorf("machines: delete old grants: %w", err)
+	}
+	res.DeletedGrants = int(grants)
 	return res, nil
 }

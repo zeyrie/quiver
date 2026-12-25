@@ -90,6 +90,10 @@ func New(st *store.Store, recorder *events.Recorder, idSource ids.Source, c cloc
 const (
 	ScopeLibraryRead  = "library:read"
 	ScopeLibraryWrite = "library:write"
+	// ScopeLibraryImport is a machine grant's scope (`quiver import`, docs/04-api.md#machine-grants): every read,
+	// and only adding to the library (blobs, new skills and skill versions, new instruction fragments), creating
+	// the grant's one profile and replacing that profile's items. Nothing that changes or removes what exists.
+	ScopeLibraryImport = "library:import"
 )
 
 func requireActor(a actor.Actor) error {
@@ -114,7 +118,7 @@ func requireReader(a actor.Actor) error {
 	case actor.User, actor.System:
 		return nil
 	case actor.Token:
-		if hasScope(a, ScopeLibraryRead) || hasScope(a, ScopeLibraryWrite) {
+		if hasScope(a, ScopeLibraryRead) || hasScope(a, ScopeLibraryWrite) || hasScope(a, ScopeLibraryImport) {
 			return nil
 		}
 		return apperr.Forbidden("", "this token needs the library:read scope")
@@ -144,6 +148,40 @@ func requireWriter(a actor.Actor) error {
 	default:
 		return apperr.Unauthorized("sign in first")
 	}
+}
+
+// isImportToken reports whether a is a machine grant's token (scope library:import without library:write).
+func isImportToken(a actor.Actor) bool {
+	return a.Kind == actor.Token && hasScope(a, ScopeLibraryImport) && !hasScope(a, ScopeLibraryWrite)
+}
+
+// grantMade reports whether a profile was created by a grant of the machine behind import token a.
+func grantMade(a actor.Actor, createdBy *uuid.UUID) bool {
+	return createdBy != nil && a.GrantMachine != (uuid.UUID{}) && *createdBy == a.GrantMachine
+}
+
+// requireAdder allows the writers of requireWriter, and import grants: the changes that only add to the library
+// (a blob, a new skill or skill version, a new instruction fragment).
+func requireAdder(a actor.Actor) error {
+	if isImportToken(a) {
+		return requireActor(a)
+	}
+	return requireWriter(a)
+}
+
+// requireProfileWriter allows the writers of requireWriter on any profile, and an import grant only on the
+// profile it names (creating it and replacing its items).
+func requireProfileWriter(a actor.Actor, slug string) error {
+	if isImportToken(a) {
+		if err := requireActor(a); err != nil {
+			return err
+		}
+		if a.GrantProfile == "" || slug != a.GrantProfile {
+			return apperr.Forbidden("", fmt.Sprintf("this import token may only create and fill the profile %q", a.GrantProfile))
+		}
+		return nil
+	}
+	return requireWriter(a)
 }
 
 // authorizeBlob allows readers to fetch any of their owner's blobs, and machines only the blobs reachable from

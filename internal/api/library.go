@@ -42,7 +42,8 @@ func (h apiHandlers) fail(ctx context.Context, err error) error {
 }
 
 // libraryOp declares a library operation's access level for the guard. Every library operation needs a signed-in
-// actor; the domain then decides what that kind of actor may do (docs/04-api.md#authentication).
+// user or a personal access token; the domain then decides what that kind of actor may do
+// (docs/04-api.md#authentication).
 func libraryOp(op huma.Operation) huma.Operation {
-	return withAccess(op, AccessUser)
+	return withAccess(op, AccessUserOrToken)
 }

@@ -90,6 +90,7 @@ setup). Completing sign-in gives the session a **new token** (the pending one st
 | Session | (cookie) | Browser | Everything its user can do |
 | Machine | `qv_dev_` | One enrolled machine (Keychain) | Read its manifest and blobs, fetch the ciphertext granted to it, its sealed vault key and the passphrase-wrapped vault key, seal the vault key to another of the user's machines, report status. **Can't change** the library, profiles, grants or other machines |
 | Personal access token | `qv_pat_` | Scripts and agents | Scoped (`library:read`, `library:write`, `secrets:write`, …), expiring |
+| Machine grant | `qv_pat_` | The CLI's memory during `quiver import` | `library:import`: library reads; adding blobs, skills, skill versions and instruction fragments; creating the profile its grant names and replacing that profile's items; moving the machine that asked to it. Nothing else. One hour; the CLI revokes it when import ends |
 
 `qv_mcp_` is reserved for the deferred single-user gateway ([09](09-mcp-gateway.md)) and isn't issued.
 
@@ -100,8 +101,31 @@ Machine tokens are valid until the machine is revoked: in the console (step-up),
 machine has been unused for 90 days (`last_seen_at`, updated by any authenticated request at most every 5
 minutes). A revoked or unknown token answers `401 machine_revoked`; the CLI then deletes its keychain items.
 Enrollment device codes are 32 random bytes and user codes 8 consonants (about 34 bits); both are stored only as
-hashes, never logged or written to events. Guessing user codes is bounded by the claim rate limits (per user and
-per network) and the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
+hashes, never logged or written to events.
+
+**Machine grants** ([04](04-api.md#machine-grants)) are how a machine gets write access for `quiver import`: the
+machine asks with its own token, the owner approves in the console with TOTP step-up after checking the code, the
+machine and the profile, and the machine picks up a `qv_pat_` token once. The token is held only in the CLI's
+memory (never the Keychain, a file or a log), works for one hour at most, and is revoked by the CLI when import
+ends. Its scope is `library:import`, enforced by the server twice: the guard allows only its operations (the reads
+import needs, `put-blob`, `create-skill`, `create-skill-version`, `create-instruction`, `create-profile`,
+`replace-profile-items` and `PATCH /machines/{id}`), and the domain allows profile creation (without a parent)
+only for the profile the grant names, replacing items and the machine move only for that profile and only if a grant
+of the same machine created it (`profiles.created_by_machine`), the move only for its own machine, and a new skill
+version only for a skill no other profile uses, directly or by inheritance (skills can hold scripts: one approved
+grant must not change what other machines run). A grant naming an existing profile that this machine's grants
+didn't create is refused when it's requested (409 `profile_exists`). It can't change or remove anything that
+exists: no other profile, no profile settings, targets or deletion, no skill another profile uses, no archiving or
+restoring skills, no editing fragments, no other machine, no sign-in or console endpoint. Machines the owner put on
+the import's own profile do get what a re-import from its machine sets there; the approval page says so.
+A test calls every API operation with a grant token and expects exactly this set. An expired, revoked or unknown
+token answers `401 token_expired`. A machine has at
+most one open grant. Grant user codes and tokens are stored only as hashes, never logged or written to events;
+finished grants are deleted after 30 days (their events stay). The token can't do more than its owner could in the
+console, and nothing a stolen machine token couldn't already read, without the owner's TOTP. Guessing user codes is
+bounded by the claim rate limits, per user and per network, which every call taking a grant's code counts against
+(find, approve and deny), and by the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
+An approve counts against those limits before its step-up check, so a refused step-up still uses up an attempt.
 
 ## Secrets vault
 

@@ -107,12 +107,25 @@ type Engine struct {
 	// Only limits a plan to these targets (sync --target): other targets' items are neither planned nor
 	// removed. Empty means every target.
 	Only []string
+	// ShareBackups makes every Apply and Retire on this engine back up into one directory (import's
+	// switch-over: apply, retire, apply). Otherwise each Apply gets its own.
+	ShareBackups bool
+	// AfterRetireRename, for tests, runs right after Retire renamed a path aside: a panic there is a crash at
+	// the worst moment.
+	AfterRetireRename func(aside string)
+	// AfterRetireLeave, for tests, runs right after Retire wrote what Leave leaves at the path, before the renamed
+	// copy is removed.
+	AfterRetireLeave func(aside string)
 
 	editors map[string]ConfigEditor
 	roots   map[string][]string
 	blobs   BlobSource
 	// madeDirs are directories created implicitly (as parents) during this apply.
 	madeDirs map[string]bool
+	// retired is the backup directory the last Retire or Apply used; the next one keeps backing up into it.
+	retired *backupSet
+	// enabled are the targets the last Plan planned for (Retire only retires what a planned target replaces).
+	enabled map[string]bool
 
 	// afterItem runs after each applied item (tests use it to simulate an interrupted sync).
 	afterItem func(Change) error
@@ -176,6 +189,12 @@ func (e *Engine) Plan(ctx context.Context, env Env, all []Target, enabled []stri
 		isEnabled[n] = true
 	}
 	inScope := func(target string) bool { return len(e.Only) == 0 || slices.Contains(e.Only, target) }
+	e.enabled = map[string]bool{}
+	for n := range isEnabled {
+		if inScope(n) {
+			e.enabled[n] = true
+		}
+	}
 
 	plan := &Plan{state: st}
 	if env.Manifest != nil {

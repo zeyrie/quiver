@@ -83,8 +83,12 @@ type ItemInput struct {
 // CreateProfile creates a profile at revision 1. The parent, if any, is locked before it is checked, so a
 // concurrent change can't give it a parent of its own in the meantime (inheritance is one level deep).
 func (s *Service) CreateProfile(ctx context.Context, a actor.Actor, in CreateProfileInput) (Profile, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireProfileWriter(a, in.Slug); err != nil {
 		return Profile{}, err
+	}
+	if a.GrantProfile != "" && in.ParentSlug != "" {
+		// An import grant creates a plain profile; inheriting from another is the owner's choice.
+		return Profile{}, apperr.Forbidden("", "an import token can't create a profile with a parent")
 	}
 	if err := validateSlug("slug", in.Slug); err != nil {
 		return Profile{}, err
@@ -130,15 +134,22 @@ func (s *Service) CreateProfile(ctx context.Context, a actor.Actor, in CreatePro
 			return Profile{}, err
 		}
 		id := s.ids.New()
+		var createdBy *uuid.UUID
+		if isImportToken(a) {
+			// Only this machine's grants may fill or move to it (ReplaceProfileItems, machines.Update).
+			m := a.GrantMachine
+			createdBy = &m
+		}
 		if _, err := q.CreateProfile(ctx, db.CreateProfileParams{
-			ID:       id,
-			OwnerID:  a.OwnerID,
-			Slug:     in.Slug,
-			Name:     in.Name,
-			ParentID: parentID,
-			Targets:  canonical,
-			Revision: 1,
-			Now:      now,
+			ID:               id,
+			OwnerID:          a.OwnerID,
+			Slug:             in.Slug,
+			Name:             in.Name,
+			ParentID:         parentID,
+			Targets:          canonical,
+			Revision:         1,
+			CreatedByMachine: createdBy,
+			Now:              now,
 		}); err != nil {
 			if isUniqueViolation(err) {
 				return Profile{}, apperr.Conflict("slug_taken", fmt.Sprintf("a profile with slug %q already exists", in.Slug))
@@ -382,7 +393,7 @@ func (s *Service) GetProfileItems(ctx context.Context, a actor.Actor, slug strin
 // kind, then ID order; the same order changes to them use before they lock profiles), then the profile and its
 // children together in ID order.
 func (s *Service) ReplaceProfileItems(ctx context.Context, a actor.Actor, slug string, baseRevision int64, items []ItemInput) (ProfileItems, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireProfileWriter(a, slug); err != nil {
 		return ProfileItems{}, err
 	}
 	type prepared struct {
@@ -427,6 +438,10 @@ func (s *Service) ReplaceProfileItems(ctx context.Context, a actor.Actor, slug s
 				return ProfileItems{}, apperr.NotFound("no such profile")
 			}
 			return ProfileItems{}, apperr.Internal(err)
+		}
+		if isImportToken(a) && !grantMade(a, current.CreatedByMachine) {
+			// The grant names an existing profile: other machines may be on it.
+			return ProfileItems{}, apperr.Forbidden("", fmt.Sprintf("an import token may only fill a profile that an import from this machine created; %q wasn't", slug))
 		}
 		refs := make([]ItemInput, 0, len(items))
 		refs = append(refs, items...)

@@ -29,6 +29,9 @@ type BackupEntry struct {
 	Reason Action    `json:"reason"` // conflict, adopt, update, remove
 	Target string    `json:"target"`
 	Time   time.Time `json:"time"`
+	// Perms are the original's permissions: the copy is stored 0600 (directories 0700) whatever they were, and
+	// RestoreBackup gives them back.
+	Perms fsx.Perms `json:"perms,omitempty"`
 }
 
 // backupSet is the backup directory of one apply, created on first use.
@@ -69,7 +72,12 @@ func (b *backupSet) ensure() error {
 // save copies path (file, symlink or directory tree) into the backup directory, keeping its path relative to
 // home (or the absolute path under "root/" for paths outside home).
 func (b *backupSet) save(path string, reason Action, target string) error {
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	return b.saveAs(path, path, reason, target)
+}
+
+// saveAs backs up src as if it were at path (a retirement backs up the file it renamed aside).
+func (b *backupSet) saveAs(src, path string, reason Action, target string) error {
+	if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err := b.ensure(); err != nil {
@@ -87,7 +95,8 @@ func (b *backupSet) save(path string, reason Action, target string) error {
 	if err := fsx.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	if err := fsx.CopyTree(path, dst); err != nil {
+	perms, err := fsx.CopyTreePrivate(src, dst)
+	if err != nil {
 		return fmt.Errorf("backing up %s: %w", path, err)
 	}
 	// Make the new directory entries durable up to the backup directory before the original is touched.
@@ -97,12 +106,31 @@ func (b *backupSet) save(path string, reason Action, target string) error {
 			break
 		}
 	}
-	b.entries = append(b.entries, BackupEntry{Path: path, Stored: rel, Reason: reason, Target: target, Time: b.e.Clock.Now()})
+	b.entries = append(b.entries, BackupEntry{Path: path, Stored: rel, Reason: reason, Target: target, Time: b.e.Clock.Now(), Perms: perms})
 	data, err := json.MarshalIndent(b.entries, "", "  ")
 	if err != nil {
 		return err
 	}
 	return fsx.WriteFileAtomic(filepath.Join(b.dir, "index.json"), append(data, '\n'), 0o600, true)
+}
+
+// RestoreBackup copies a backed-up entry of the backup directory dir to its original path, which must be free, with
+// the original's permissions.
+func RestoreBackup(dir string, e BackupEntry) error {
+	src := filepath.Join(dir, e.Stored)
+	if !fsx.Within(dir, src) {
+		return errors.New("the backup's copy isn't inside its backup directory")
+	}
+	if _, err := os.Lstat(e.Path); err == nil {
+		return fmt.Errorf("%s exists; left alone", e.Path)
+	}
+	if err := fsx.MkdirAll(filepath.Dir(e.Path), 0o755); err != nil {
+		return err
+	}
+	if err := fsx.CopyTree(src, e.Path); err != nil {
+		return err
+	}
+	return fsx.SetPerms(e.Path, e.Perms)
 }
 
 // PruneBackups removes backup directories that are both older than 30 days and not among the newest 20.

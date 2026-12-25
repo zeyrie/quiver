@@ -310,3 +310,54 @@ look first.
 **Trade-off:** four directories to find instead of one (`quiver status` lists them), and they may be on
 different filesystems, so nothing may rename across them (atomic writes stage in the destination directory;
 backups are copies).
+
+### ADR-017 — `quiver import` writes through a machine grant and retires what it imported
+
+**Status:** accepted (QVR-10, owner decisions of 2026-12-25).
+**Context:** `quiver import` uploads a machine's skills and instructions to the library and moves the machine to a
+new profile. Machine tokens are read-only towards the library ([08](08-security.md#tokens)), and personal access
+tokens didn't exist yet. After the upload, the original instruction files (`~/.claude/CLAUDE.md`, OpenCode's own
+`AGENTS.md`, Codex's `AGENTS.md`) would be read next to quiver's rendered copies, so each tool would see its
+instructions twice; the adapters never touch those files.
+**Decision:**
+- **Machine grants** ([04](04-api.md#machine-grants)): the machine asks with its own token; the owner approves in
+  the console with TOTP step-up after checking the code, machine and profile (as with enrollment); the machine picks
+  up a `qv_pat_` token once. Scope `library:import` (import-only, enforced in the guard and the domain): library
+  reads; adding blobs, skills and instruction fragments; new versions only of skills no other profile uses (directly
+  or by inheritance); creating the named profile (no parent) and replacing **its** items; moving **only that machine
+  to only that profile**. The profile must be new or created by an earlier grant of the same machine
+  (`profiles.created_by_machine`, migration 00007; a grant for any other existing profile is 409 `profile_exists`).
+  Nothing that changes or removes what exists, or what machines on other profiles get (owner decisions after review,
+  2026-12-25: `library:write` let a grant rename or empty other profiles; then a grant naming an existing profile
+  could empty it, and a new version of a shared skill reached every machine using it). One
+  hour; held in the CLI's memory only; revoked by the CLI when import ends; `401 token_expired` afterwards (never
+  `machine_revoked`). A machine has at most one open grant. This is the "short-lived token issued to the CLI after
+  the owner approves" docs/04 anticipated, and the first personal access token the guard accepts.
+- **ADR-015 holds:** the server only stores. The CLI reads the machine, splits and compares locally and sends
+  content through the public library API; the grant adds no server-side fetching or running. Moving the machine is
+  the existing `PATCH /machines/{id}`, narrowed for the token (QVR-5's machine endpoints stay read-only: a machine
+  token still can't move itself).
+- **Retirement** (kept after review, owner decision 2026-12-25, over a one-line pointer file): the switch-over after
+  import backs up and removes the instruction files and skill copies (in directories quiver doesn't link into)
+  that import took over (Codex's `AGENTS.md` keeps only quiver's block). Order: apply quiver's files first; retire
+  only entries whose replacing target applied without errors; then plan and apply again (the OpenCode
+  placeholder). Each path is checked (unchanged since the import, and for instructions, **quiver's rendering for
+  that tool is exactly the file** below the header), copied into the backups and the restore record, then renamed
+  aside, checked again and removed; otherwise it's put back. A crash after the rename is finished (or undone) by the
+  next sync, which looks for renamed copies whatever is at the path (its apply may already have written Codex's
+  block-only `AGENTS.md`). Backups and restore-record copies are private (600, directories 700), with the
+  originals' permissions recorded and restored. Only with the
+  adopt confirmation, which import gives only for its own paths. Kept ones are reported once with a duplicates
+  warning and leave the pending takeover. Every original retired or adopted is kept in a lasting **restore
+  record** (`originals.json` in the state directory) that `quiver unenroll --restore` puts back. The adapters
+  themselves still never touch those files.
+- **Re-import** into a profile import created replaces the fragments an earlier run put there for the tools it
+  imports again (copies limited to the other tools keep their text), so each tool's fragments are its file again.
+  The journal (`import.json`) is bound to the server, account and machine.
+- **Byte-identical instructions:** each tool reads quiver's header line, a blank line and exactly its old file
+  ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)); splits are made only where the renderer can
+  reproduce the file.
+**Why:** a stolen machine token alone still can't write; the owner sees exactly what's asked; import loses nothing
+(every original is backed up) and changes nothing a tool reads beyond the header.
+**Trade-off:** one more approval step during import; one more table (`machine_grants`); the switch-over removes files
+the adapters don't own, which the docs call out ([06](06-agent-targets.md#instructions)).

@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/fsx"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/machine"
 	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
@@ -53,6 +56,14 @@ func (a *app) enrollCmd() *cobra.Command {
 			}
 			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind(), apply.Tilde(d.Paths.Home, d.Paths.Keyring())))
 			a.say("Wrote the server URL and machine ID to %s.", apply.Tilde(d.Paths.Home, d.Paths.ConfigFile()))
+			// Enrollment step 7 (docs/05): a machine that already has skills or instructions gets import's dry run.
+			if plan, err := d.ImportPlan(); err == nil && !plan.Empty() {
+				a.say("")
+				a.say("This machine already has skills or instructions. quiver import would adopt them:")
+				a.printImportPlan(plan, nil, importer.SuggestProfile(host))
+				a.say("Dry run: nothing was uploaded or changed. Run `quiver import` to adopt them, or `quiver sync --dry-run` to see what syncing your profile would change instead.")
+				return nil
+			}
 			a.say("Next: run `quiver sync --dry-run` to see what quiver would change, then `quiver sync`.")
 			return nil
 		},
@@ -130,16 +141,31 @@ func (a *app) syncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// An import that hasn't switched over yet: its originals are retired with the adopt confirmation.
+			pending, err := a.pendingImport(d, f, target)
+			if err != nil {
+				return err
+			}
 			if dryRun {
 				if a.jsonOut {
-					a.printJSON(map[string]any{"dry_run": true, "revision": p.Revision, "source": f.Source, "changes": planJSON(p)})
+					out := map[string]any{"dry_run": true, "revision": p.Revision, "source": f.Source, "changes": planJSON(p)}
+					if pending != nil {
+						out["retire"] = pending.Retire
+					}
+					a.printJSON(out)
 					return nil
 				}
-				a.printPlan(p)
+				a.printPlan(machine.WithoutDeferred(p, pending))
+				if pending != nil {
+					a.printRetire(pending)
+				}
 				a.say("Dry run: nothing was changed.")
 				return nil
 			}
-			a.printPlan(p)
+			a.printPlan(machine.WithoutDeferred(p, pending))
+			if pending != nil {
+				a.printRetire(pending)
+			}
 
 			opts := apply.Options{AdoptConfirmed: adopt}
 			writes := false
@@ -148,6 +174,9 @@ func (a *app) syncCmd() *cobra.Command {
 				if c.Action.Writes() && !needsAdopt {
 					writes = true
 				}
+			}
+			if pending != nil && len(pending.Retire) > 0 {
+				writes = true
 			}
 			if writes && !yes {
 				ok, err := a.confirm("Apply these changes?")
@@ -159,7 +188,11 @@ func (a *app) syncCmd() *cobra.Command {
 					return nil
 				}
 			}
-			if n := len(p.NeedsConfirmation()); n > 0 && !adopt && !yes {
+			n := len(p.NeedsConfirmation())
+			if pending != nil {
+				n += len(pending.Retire)
+			}
+			if n > 0 && !adopt && !yes {
 				if !a.isTTY() {
 					return fmt.Errorf("%d existing items aren't managed by quiver yet and quiver can't ask here (not a terminal); "+
 						"run again with --adopt to replace them (they're backed up first), or with --yes to leave them alone", n)
@@ -171,6 +204,13 @@ func (a *app) syncCmd() *cobra.Command {
 				opts.AdoptConfirmed = ok
 			}
 
+			if pending != nil && opts.AdoptConfirmed {
+				sw, err := d.SwitchOver(ctx, f, e, p, pending, opts)
+				if err != nil {
+					return err
+				}
+				return a.reportSwitchOver(sw, map[string]any{"source": f.Source, "reported": sw.Sync.Reported})
+			}
 			sr, err := d.Apply(ctx, f, e, p, opts)
 			if err != nil {
 				return err
@@ -188,6 +228,9 @@ func (a *app) syncCmd() *cobra.Command {
 				case sr.ReportErr != nil:
 					a.warn("Couldn't report the result to the server: %v", sr.ReportErr)
 				}
+			}
+			if pending != nil {
+				a.warn("The files quiver import took over were left in place; until they're replaced, your tools may read the same instructions twice. Run quiver sync --adopt to replace them.")
 			}
 			if n := len(sr.Result.Errors()); n > 0 {
 				return fmt.Errorf("%d items failed; fix them and run quiver sync again", n)
@@ -294,6 +337,7 @@ func (a *app) statusCmd() *cobra.Command {
 				if s.TargetsErr != nil {
 					out["targets_error"] = s.TargetsErr.Error()
 				}
+				out["restorable_originals"] = s.Restorable
 				if s.Targets != nil {
 					ts := make([]map[string]any, 0, len(s.Targets))
 					for _, t := range s.Targets {
@@ -349,6 +393,9 @@ func (a *app) statusCmd() *cobra.Command {
 					}
 				}
 			}
+			if s.Restorable > 0 {
+				a.say("Originals: %d files and skills quiver import replaced are kept; quiver unenroll can put them back.", s.Restorable)
+			}
 			a.printLocations(d.Paths)
 			return nil
 		},
@@ -356,7 +403,7 @@ func (a *app) statusCmd() *cobra.Command {
 }
 
 func (a *app) unenrollCmd() *cobra.Command {
-	var keepFiles, yes, dryRun bool
+	var keepFiles, yes, dryRun, restore, noRestore bool
 	cmd := &cobra.Command{
 		Use:   "unenroll",
 		Short: "Remove the machine token, the keychain items and (by default) everything quiver wrote",
@@ -372,6 +419,13 @@ func (a *app) unenrollCmd() *cobra.Command {
 				return err
 			}
 			defer unlock()
+			if restore && noRestore {
+				return errors.New("use --restore or --no-restore, not both")
+			}
+			originals, err := d.Originals()
+			if err != nil {
+				return err
+			}
 			if dryRun {
 				st, err := apply.LoadState(d.Paths.StateFile())
 				if err != nil {
@@ -385,6 +439,9 @@ func (a *app) unenrollCmd() *cobra.Command {
 					a.say("Would back up and remove the %d items quiver wrote.", len(st.Items))
 				}
 				a.say("Would delete quiver's keychain items, %s, config.toml and the cached manifest.", apply.Tilde(d.Paths.Home, d.Paths.Secrets()))
+				if n := len(originals.Items); n > 0 && !noRestore {
+					a.say("Would offer to put back %s that quiver import replaced.", plural(n, "original"))
+				}
 				a.say("Dry run: nothing was changed.")
 				return nil
 			}
@@ -402,6 +459,20 @@ func (a *app) unenrollCmd() *cobra.Command {
 					return nil
 				}
 			}
+			// Asked before anything changes, so the answer can't be lost to a failed removal.
+			doRestore := restore
+			if n := len(originals.Items); n > 0 && !restore && !noRestore {
+				if !a.isTTY() || a.jsonOut {
+					return fmt.Errorf("quiver import replaced %s on this machine; run again with --restore to put them back or --no-restore to keep quiver's copies", plural(n, "original"))
+				}
+				a.say("quiver import replaced these with quiver's managed files:")
+				for _, it := range originals.Items {
+					a.say("  %s", apply.Tilde(d.Paths.Home, it.Path))
+				}
+				if doRestore, err = a.confirm("Put the originals back (where nothing else is there now)?"); err != nil {
+					return err
+				}
+			}
 			res, err := d.Unenroll(cmd.Context(), keepFiles)
 			if res != nil && res.Removed != nil && !a.jsonOut {
 				a.printResult(res.Removed)
@@ -409,22 +480,77 @@ func (a *app) unenrollCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var restored []importer.Restored
+			if doRestore {
+				if restored, err = d.RestoreOriginals(); err != nil {
+					return fmt.Errorf("unenrolled, but putting the originals back failed: %w", err)
+				}
+			}
+			left := 0
+			for _, r := range restored {
+				if !r.Done {
+					left++
+				}
+			}
 			if a.jsonOut {
 				out := map[string]any{"unenrolled": true}
 				if res.Removed != nil {
 					out["removed"] = resultJSON(res.Removed)
 				}
+				rs := make([]map[string]any, 0, len(restored))
+				for _, r := range restored {
+					rs = append(rs, map[string]any{"path": r.Path, "restored": r.Done, "already": r.Already, "reason": r.Reason})
+				}
+				out["restored"] = rs
 				a.printJSON(out)
-				return nil
+			} else {
+				for _, r := range restored {
+					switch {
+					case r.Already:
+						a.say("  restored %s (it was already there)", apply.Tilde(d.Paths.Home, r.Path))
+					case r.Done:
+						a.say("  restored %s", apply.Tilde(d.Paths.Home, r.Path))
+					default:
+						a.say("  kept     %s: %s", apply.Tilde(d.Paths.Home, r.Path), r.Reason)
+					}
+				}
+				if left > 0 {
+					a.say("The originals not put back are in %s.", apply.Tilde(d.Paths.Home, filepath.Join(d.Paths.StateDir, importer.OriginalsDir)))
+				}
+				a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
 			}
-			a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
+			if left > 0 {
+				return fmt.Errorf("%s couldn't be put back", plural(left, "original"))
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&keepFiles, "keep-files", false, "leave the files quiver wrote in place")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask for confirmation")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed without changing anything")
+	cmd.Flags().BoolVar(&restore, "restore", false, "put back the originals quiver import replaced (where the path is free or holds only quiver's file)")
+	cmd.Flags().BoolVar(&noRestore, "no-restore", false, "don't put back the originals quiver import replaced (they stay in quiver's state directory)")
 	return cmd
+}
+
+// pendingImport returns the takeover of an import that hasn't switched over yet, when this sync is for its
+// profile and every target (with --target, the switch-over waits for a full sync).
+func (a *app) pendingImport(d *machine.Deps, f *machine.Fetched, target string) (*importer.Takeover, error) {
+	j, err := d.Journal()
+	if err != nil {
+		return nil, err
+	}
+	t := j.Pending
+	switch {
+	case t == nil:
+		return nil, nil
+	case f.Manifest == nil || f.Manifest.Profile != t.Profile:
+		a.warn("An earlier quiver import is waiting to switch over to profile %s, but this machine is on another profile now; its files are left alone.", t.Profile)
+		return nil, nil
+	case target != "":
+		return nil, nil
+	}
+	return t, nil
 }
 
 // keychainName describes a keychain kind in a sentence; keyring is the file fallback's directory.

@@ -11,6 +11,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/identity"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/keychain"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
@@ -187,6 +188,10 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 			errs = append(errs, err)
 		}
 	}
+	// The import journal belongs to this enrollment; the restore record (originals) stays for RestoreOriginals.
+	if err := importer.RemoveJournal(d.Paths.StateDir); err != nil {
+		errs = append(errs, err)
+	}
 	return out, errors.Join(errs...)
 }
 
@@ -209,6 +214,7 @@ type Status struct {
 	PlanErr         error
 	Targets         []targets.Decision // which targets run on this machine, and why
 	TargetsErr      error
+	Restorable      int // originals quiver import took over that unenroll can put back
 }
 
 // Status reads config, state and the cached manifest and plans against it. It doesn't contact the server.
@@ -228,6 +234,9 @@ func (d *Deps) Status(ctx context.Context) (*Status, error) {
 		return nil, err
 	}
 	s.AppliedRevision, s.LastSync, s.Syncs, s.ManagedItems = st.AppliedRevision, st.LastSync, st.Syncs, len(st.Items)
+	if o, err := d.Originals(); err == nil {
+		s.Restorable = len(o.Items)
+	}
 	f, err := d.CachedManifest()
 	if err != nil {
 		if !errors.Is(err, manifest.ErrNoManifest) {
