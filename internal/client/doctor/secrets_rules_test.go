@@ -553,7 +553,7 @@ func TestExclusionsByLastWord(t *testing.T) {
 	}()
 	// Findings.
 	for _, tc := range []struct{ name, key, value string }{
-		{"hex under DD_API_KEY", "DD_API_KEY", hex32},
+		{"hex under METRICS_API_KEY", "METRICS_API_KEY", hex32},
 		{"hex under api_key", "api_key", hex32},
 		{"uuid under X_API_KEY", "X_API_KEY", uuid},
 		{"uuid under token", "token", uuid},
