@@ -111,9 +111,7 @@ func (a *app) syncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if dir := openCodeOutsideHome(d.Paths); dir != "" {
-				a.warn("Warning: OpenCode's config directory %s is outside your home directory (XDG_CONFIG_HOME); quiver writes OpenCode's files there.", dir)
-			}
+			a.warnOpenCodeOutsideHome(d.Paths)
 			unlock, err := d.Lock()
 			if err != nil {
 				return err
@@ -368,6 +366,7 @@ func (a *app) unenrollCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			a.warnOpenCodeOutsideHome(d.Paths)
 			unlock, err := d.Lock()
 			if err != nil {
 				return err
@@ -449,6 +448,14 @@ func openCodeOutsideHome(p paths.Paths) string {
 		return ""
 	}
 	return dir
+}
+
+// warnOpenCodeOutsideHome prints one line on stderr (human output only, never in --json) when OpenCode's
+// config directory resolves outside $HOME, before a command that writes or removes OpenCode's files.
+func (a *app) warnOpenCodeOutsideHome(p paths.Paths) {
+	if dir := openCodeOutsideHome(p); dir != "" {
+		a.warn("Warning: OpenCode's config directory %s is outside your home directory (XDG_CONFIG_HOME); quiver writes OpenCode's files there.", dir)
+	}
 }
 
 // printLocations prints where quiver keeps its files, whether QUIVER_HOME put them all in one place, and a

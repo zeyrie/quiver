@@ -16,12 +16,13 @@
 package paths
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
+	"regexp"
 	"strings"
 
 	"github.com/zeyrie/quiver/internal/client/fsx"
@@ -259,45 +260,55 @@ const markerContent = "quiver-home 1: quiver owns this directory (QUIVER_HOME) a
 // ErrNotQuiverHome means QUIVER_HOME points at an existing directory quiver didn't make.
 var ErrNotQuiverHome = errors.New("QUIVER_HOME is a directory quiver didn't make")
 
-// validMarker reports whether data is a marker quiver wrote: the current content, any version of the
-// "quiver-home N:" line, or a prefix of the current content (a concurrent run is still writing it, or a crash
-// interrupted the write; quiver created it with O_EXCL in an empty directory either way).
-func validMarker(data string) bool {
-	if strings.HasPrefix(markerContent, data) {
-		return true
-	}
-	var v int
-	_, err := fmt.Sscanf(data, "quiver-home %d:", &v)
-	return err == nil && v > 0
-}
+// markerTmpPrefix starts the names of the temp files the marker is written through. They don't make a
+// directory non-empty, and stale ones are removed once a claim succeeds.
+const markerTmpPrefix = MarkerFile + ".tmp-"
+
+// markerMaxSize caps how much of a marker file is read.
+const markerMaxSize = 4096
+
+// markerLine is a complete marker: "quiver-home N: …" with N > 0 on one line ending in a newline.
+var markerLine = regexp.MustCompile(`^quiver-home [1-9][0-9]*:[^\n]*\n$`)
+
+// validMarker reports whether data is a complete marker line. There is no partial or legacy acceptance:
+// quiver writes the marker atomically (a temp file, fsynced, then hard-linked into place), so a marker is
+// either complete or not quiver's.
+func validMarker(data string) bool { return markerLine.MatchString(data) }
+
+// errIncompleteMarker is the reason given for a marker that exists but isn't a complete one.
+const errIncompleteMarker = "the " + MarkerFile + " marker is incomplete or not quiver's; if quiver made this " +
+	"directory, delete the marker or the directory"
 
 // claimQuiverHome makes sure dir is a QUIVER_HOME quiver owns, before anything else is created in it: it
-// creates dir (700) if missing, writes the marker into an empty dir, accepts a dir holding a valid marker, and
-// refuses anything else (a directory with other files, a marker that's a symlink or not quiver's). The marker
-// is created with O_EXCL, so concurrent runs agree: one writes it, the others find it.
+// creates dir (700) if missing, writes the marker into an empty dir, accepts a dir holding a complete marker
+// (a regular file), and refuses anything else, changing nothing. Concurrent runs agree: the marker is linked
+// into place, so exactly one run creates it, complete, and the others find it.
 func claimQuiverHome(dir string) error {
 	if err := ensureDir(dir, 0o700); err != nil {
 		return err
 	}
 	marker := filepath.Join(dir, MarkerFile)
 	refuse := func(why string) error {
-		return fmt.Errorf("%w: %s %s. Set QUIVER_HOME to a new or empty directory, or unset it to use the XDG "+
+		return fmt.Errorf("%w: %s: %s. Set QUIVER_HOME to a new or empty directory, or unset it to use the XDG "+
 			"directories", ErrNotQuiverHome, dir, why)
 	}
-	for attempt := 0; ; attempt++ {
+	for attempt := 0; attempt < 5; attempt++ {
 		switch fi, err := os.Lstat(marker); {
 		case err == nil:
 			if !fi.Mode().IsRegular() {
-				return refuse("has a " + MarkerFile + " that isn't a regular file")
+				return refuse("its " + MarkerFile + " isn't a regular file")
+			}
+			if fi.Size() > markerMaxSize {
+				return refuse(errIncompleteMarker)
 			}
 			data, err := os.ReadFile(marker) // #nosec G304 -- quiver's marker
 			if err != nil {
 				return err
 			}
 			if !validMarker(string(data)) {
-				return refuse("has a " + MarkerFile + " quiver didn't write")
+				return refuse(errIncompleteMarker)
 			}
-			return nil
+			return removeStaleMarkerTemps(dir)
 		case !errors.Is(err, fs.ErrNotExist):
 			return err
 		}
@@ -305,21 +316,65 @@ func claimQuiverHome(dir string) error {
 		if err != nil {
 			return err
 		}
-		if len(entries) > 0 {
-			if attempt < 2 && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == MarkerFile }) {
-				continue // another run wrote the marker after our Lstat: check it
+		markerAppeared := false
+		for _, e := range entries {
+			switch {
+			case e.Name() == MarkerFile:
+				markerAppeared = true // another run linked it after our Lstat
+			case strings.HasPrefix(e.Name(), markerTmpPrefix):
+				// a marker being written (or left by a crash): doesn't count
+			default:
+				return refuse("it isn't empty and has no " + MarkerFile + " marker, so quiver didn't make it")
 			}
-			return refuse("isn't empty and has no " + MarkerFile + " marker, so quiver didn't make it")
 		}
-		err = fsx.CreateExclusive(marker, []byte(markerContent), 0o600)
+		if markerAppeared {
+			continue
+		}
+		err = writeMarker(marker)
 		if err == nil {
-			return nil
+			return removeStaleMarkerTemps(dir)
 		}
-		if !errors.Is(err, fs.ErrExist) || attempt >= 2 {
+		if !errors.Is(err, fs.ErrExist) && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		// Another run created it between our checks: look at what's there now.
+		// ErrExist: another run linked its marker first. ErrNotExist: our temp file was removed as stale by a
+		// run that had just succeeded. Either way, look at the marker now there.
 	}
+	return refuse("couldn't settle on a " + MarkerFile + " marker with other quiver runs")
+}
+
+// writeMarker writes the complete marker to a temp file next to it (600, fsynced) and hard-links it into
+// place, so the marker never exists partially written. Link fails with ErrExist when a marker is already
+// there. The temp file is always removed.
+func writeMarker(marker string) error {
+	tmp := marker + ".tmp-" + rand.Text()[:16]
+	if err := fsx.CreateExclusive(tmp, []byte(markerContent), 0o600); err != nil {
+		return err
+	}
+	defer func() { _ = fsx.Remove(tmp) }()
+	if err := fsx.Link(tmp, marker); err != nil {
+		return err
+	}
+	fsx.SyncDir(filepath.Dir(marker))
+	return nil
+}
+
+// removeStaleMarkerTemps removes leftover marker temp files (regular files only) from an owned QUIVER_HOME.
+// One that vanishes meanwhile (another run removing its own) is fine.
+func removeStaleMarkerTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), markerTmpPrefix) || !e.Type().IsRegular() {
+			continue
+		}
+		if err := fsx.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Ensure creates the layout with the right permissions. It's safe to run repeatedly. The XDG base

@@ -333,6 +333,16 @@ func TestEnsureRefusesDirectoriesQuiverDidntMake(t *testing.T) {
 		"only a state.json":                       {"state.json": `{"x":1}`},
 		"someone else's files":                    {"notes.txt": "hi\n", "Photos/a.jpg": "jpg"},
 		"a marker quiver didn't write":            {MarkerFile: "not quiver's\n"},
+		// The review's repros: a partial or empty marker proves nothing.
+		"empty marker and another file":      {MarkerFile: "", "notes.txt": "hi\n"},
+		"partial marker and secrets/":        {MarkerFile: "q", "secrets/mine": "s3cret\n"},
+		"marker cut short and secrets/":      {MarkerFile: "quiver-home 1: quiver ow", "secrets/mine": "s3cret\n"},
+		"lone empty marker":                  {MarkerFile: ""},
+		"marker without its newline":         {MarkerFile: strings.TrimSuffix(markerContent, "\n")},
+		"marker with version 0":              {MarkerFile: "quiver-home 0: x\n"},
+		"marker with a second line":          {MarkerFile: markerContent + "more\n"},
+		"marker too large":                   {MarkerFile: "quiver-home 1: " + strings.Repeat("x", 5000) + "\n"},
+		"only a temp marker and a user file": {markerTmpPrefix + "abc": markerContent, "notes.txt": "hi\n"},
 	}
 	for name, files := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -346,6 +356,10 @@ func TestEnsureRefusesDirectoriesQuiverDidntMake(t *testing.T) {
 			err := InOne(root, qh).Ensure()
 			if !errors.Is(err, ErrNotQuiverHome) || !strings.Contains(err.Error(), "new or empty directory") {
 				t.Fatalf("Ensure = %v, want ErrNotQuiverHome", err)
+			}
+			if _, hasMarker := files[MarkerFile]; hasMarker && !strings.Contains(err.Error(),
+				"the .quiver-home marker is incomplete or not quiver's; if quiver made this directory, delete the marker or the directory") {
+				t.Errorf("error doesn't explain the marker: %v", err)
 			}
 			if after := dirState(t, qh); after != before {
 				t.Fatalf("the directory changed:\nbefore:\n%s\nafter:\n%s", before, after)
@@ -381,14 +395,42 @@ func TestEnsureWritesMarkerAndAcceptsIt(t *testing.T) {
 			t.Fatalf("existing=%v: second Ensure: %v", existing, err)
 		}
 	}
-	// A partial marker (a crash or a concurrent writer) and another format version are quiver's.
-	for _, content := range []string{"", "quiver-home 1: quiver ow", "quiver-home 2: newer\n"} {
-		root := t.TempDir()
-		qh := mkdir(t, filepath.Join(root, "qh"))
-		writeFiles(t, qh, map[string]string{MarkerFile: content, "state.json": "{}"})
-		if err := InOne(root, qh).Ensure(); err != nil {
-			t.Errorf("marker %q refused: %v", content, err)
-		}
+	// Another format version's complete line is quiver's.
+	root := t.TempDir()
+	qh := mkdir(t, filepath.Join(root, "qh"))
+	writeFiles(t, qh, map[string]string{MarkerFile: "quiver-home 2: newer\n", "state.json": "{}"})
+	if err := InOne(root, qh).Ensure(); err != nil {
+		t.Errorf("version 2 marker refused: %v", err)
+	}
+}
+
+// A leftover marker temp file (a crash while claiming) doesn't make the directory non-empty; the claim
+// succeeds and removes it. Temp files that aren't regular files are left alone.
+func TestEnsureIgnoresAndRemovesStaleMarkerTemps(t *testing.T) {
+	root := t.TempDir()
+	qh := mkdir(t, filepath.Join(root, "qh"))
+	stale := filepath.Join(qh, markerTmpPrefix+"leftover")
+	writeFiles(t, qh, map[string]string{markerTmpPrefix + "leftover": "quiver-ho"})
+	if err := InOne(root, qh).Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale temp file left: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(qh, MarkerFile)); string(data) != markerContent {
+		t.Fatalf("marker %q", data)
+	}
+	// Later: a stale temp file next to a valid marker is removed too; a directory with that name isn't touched.
+	writeFiles(t, qh, map[string]string{markerTmpPrefix + "again": "x"})
+	mkdir(t, filepath.Join(qh, markerTmpPrefix+"dir"))
+	if err := InOne(root, qh).Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(qh, markerTmpPrefix+"again")); !os.IsNotExist(err) {
+		t.Fatal("stale temp file next to the marker left")
+	}
+	if _, err := os.Lstat(filepath.Join(qh, markerTmpPrefix+"dir")); err != nil {
+		t.Fatal("removed a directory named like a temp file")
 	}
 }
 
@@ -427,11 +469,32 @@ func TestEnsureConcurrentClaims(t *testing.T) {
 				errs <- InOne(root, qh).Ensure()
 			}()
 		}
+		// A watcher reads the marker the whole time: whenever it exists, it's complete.
+		done := make(chan struct{})
+		seen := make(chan string, 1)
+		go func() {
+			defer close(seen)
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if data, err := os.ReadFile(filepath.Join(qh, MarkerFile)); err == nil && string(data) != markerContent {
+					seen <- string(data)
+					return
+				}
+			}
+		}()
 		start.Done()
 		for range n {
 			if err := <-errs; err != nil {
 				t.Fatalf("concurrent Ensure: %v", err)
 			}
+		}
+		close(done)
+		if bad, ok := <-seen; ok {
+			t.Fatalf("saw an incomplete marker during the claims: %q", bad)
 		}
 		entries, err := os.ReadDir(qh)
 		if err != nil {
@@ -440,7 +503,7 @@ func TestEnsureConcurrentClaims(t *testing.T) {
 		markers := 0
 		for _, e := range entries {
 			if strings.HasPrefix(e.Name(), MarkerFile) {
-				markers++
+				markers++ // the marker, or a temp file left behind (there must be none)
 			}
 		}
 		if markers != 1 {

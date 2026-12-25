@@ -253,6 +253,15 @@ func SymlinkAtomic(target, newname string) error {
 	return nil
 }
 
+// Link creates newname as a hard link to oldname. It fails (matching fs.ErrExist) when anything is at
+// newname, so it publishes a complete file atomically and exclusively.
+func Link(oldname, newname string) error {
+	if err := Check(newname); err != nil {
+		return err
+	}
+	return os.Link(oldname, newname)
+}
+
 // Rename moves oldpath to newpath.
 func Rename(oldpath, newpath string) error {
 	if err := Check(newpath); err != nil {

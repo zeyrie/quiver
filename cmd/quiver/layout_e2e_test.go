@@ -317,6 +317,9 @@ func TestQuiverHomeNotTakenOver(t *testing.T) {
 	}{
 		{"lookalike names", map[string]string{"config.toml": "server_url = \"https://mine\"\nmachine_id = \"x\"\n", "secrets/mine": "s3cret\n"}, []string{"unenroll", "--yes"}},
 		{"someone's state.json", map[string]string{"state.json": `{"x":1}`, "notes.txt": "hi\n"}, []string{"sync", "--yes"}},
+		// A partial marker proves nothing: unenroll must not delete the user's secrets/.
+		{"partial marker", map[string]string{".quiver-home": "q", "secrets/mine": "s3cret\n"}, []string{"unenroll", "--yes"}},
+		{"empty marker", map[string]string{".quiver-home": "", "notes.txt": "hi\n"}, []string{"unenroll", "--yes"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -333,6 +336,9 @@ func TestQuiverHomeNotTakenOver(t *testing.T) {
 				_, errOut, code := c.run(args...)
 				if code == 0 || !strings.Contains(errOut, "didn't make") || !strings.Contains(errOut, "new or empty directory") {
 					t.Errorf("quiver %v: exit %d, %s", args, code, errOut)
+				}
+				if _, marker := tc.files[".quiver-home"]; marker && !strings.Contains(errOut, "marker is incomplete or not quiver's") {
+					t.Errorf("quiver %v doesn't explain the marker: %s", args, errOut)
 				}
 			}
 			// enroll fails too (with the lookalike config.toml it reads it and says the machine is enrolled;
@@ -377,6 +383,20 @@ func TestOpenCodeOutsideHomeBackstop(t *testing.T) {
 		t.Errorf("sync --json: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 
+	// unenroll warns the same way (it removes OpenCode's files there), and not with --json.
+	stdout, stderr, code = c.run("unenroll", "--dry-run")
+	if code != 0 || strings.Count(stderr, "Warning: OpenCode's config directory "+oc) != 1 || strings.Contains(stdout, "Warning") {
+		t.Errorf("unenroll --dry-run: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = c.run("unenroll", "--dry-run", "--json")
+	if code != 0 || strings.Contains(stdout, "Warning") || strings.Contains(stderr, "Warning") {
+		t.Errorf("unenroll --dry-run --json: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	stdout, stderr, code = c.run("unenroll", "--yes")
+	if code != 0 || strings.Count(stderr, "Warning: OpenCode's config directory "+oc) != 1 || strings.Contains(stdout, "Warning") {
+		t.Errorf("unenroll --yes: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+
 	// The usual case, OpenCode's config under HOME: no note, no warning.
 	d := newCLI(t)
 	d.profile(1, "Be kind.\n")
@@ -386,5 +406,8 @@ func TestOpenCodeOutsideHomeBackstop(t *testing.T) {
 	}
 	if _, stderr, _ := d.run("sync", "--yes"); strings.Contains(stderr, "OpenCode's config directory") {
 		t.Errorf("warning with OpenCode's config under HOME:\n%s", stderr)
+	}
+	if _, stderr, _ := d.run("unenroll", "--yes"); strings.Contains(stderr, "OpenCode's config directory") {
+		t.Errorf("unenroll warning with OpenCode's config under HOME:\n%s", stderr)
 	}
 }
