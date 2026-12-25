@@ -69,7 +69,8 @@ function readOnlyExtension(readOnly: boolean): Extension {
 const crlfInputFilter = EditorState.transactionFilter.of((tr: Transaction): Transaction | readonly TransactionSpec[] => {
   // Only what the user types, presses Enter for, pastes or drops. `isUserEvent` checks the `userEvent` annotation.
   if (!tr.docChanged || !tr.isUserEvent('input')) return tr
-  if (lineBreakStyle(tr.startState.doc.toString()) !== 'crlf') return tr
+  // Collect what was inserted first: most keystrokes add no line break, and then the document's line-break style
+  // never has to be read (a scan over the whole text, on files up to 5 MB).
   const oldDoc = tr.startState.doc
   const parts: InsertedPart[] = []
   tr.changes.iterChanges((_fromA, toA, fromB, _toB, inserted) => {
@@ -88,6 +89,8 @@ const crlfInputFilter = EditorState.transactionFilter.of((tr: Transaction): Tran
     parts.push({ from: fromB, text, afterCR, splitsCRLFAfter: splitsCRLF })
   })
   if (parts.length === 0) return tr
+  // Something inserted has a line break (or split a CRLF pair): only now decide whether the document is CRLF.
+  if (lineBreakStyle(tr.startState.doc.toString()) !== 'crlf') return tr
   const fixes = crlfFixes(parts, 'crlf')
   if (fixes.length === 0) return tr
   // A sequential follow-up applies after `tr`, so its positions are those of the document `tr` produced. The
