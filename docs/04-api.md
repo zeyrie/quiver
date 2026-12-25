@@ -122,7 +122,10 @@ POST   /api/v1/machines/{id}/revoke        {reason?} (needs TOTP step-up) → th
 GET    /api/v1/machines/me                 machine: {machine, account:{username, display_name}}
 GET    /api/v1/machines/me/manifest        machine: resolved manifest; supports If-None-Match (ETag = revision, 304)
 POST   /api/v1/machines/me/report          machine: {applied_revision, cli_version, doctor:{drift, conflicts, skipped,
-                                           errors}, local_skills:[…]} → 204. At most 200 items per list, body ≤ 512 KiB
+                                           errors, plain_text_secrets}, local_skills:[…]} → 204. At most 200 items per
+                                           list, body ≤ 512 KiB. `quiver doctor` sends this too: `plain_text_secrets` is
+                                           how many plain-text secrets it found in agent config files (a count only, never
+                                           locations or values); a sync leaves it out (null)
 GET    /api/v1/machines/me/secrets         machine: ciphertext of the secrets granted to it and referenced by its manifest:
                                            [{name, version, ciphertext, wrapped_dek, vault_generation}]. Recorded in secret_deliveries
 POST   /api/v1/machines/me/vault/request   machine: ask for the vault key (shows up in GET /vault/requests)

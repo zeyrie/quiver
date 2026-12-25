@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -12,8 +11,10 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/tailscale/hujson"
 
+	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
+	"github.com/zeyrie/quiver/internal/client/tomlguard"
 )
 
 // MCP servers aren't imported in phase 1: they need the vault for their secrets (docs/05, import step 4). Import
@@ -89,15 +90,16 @@ func (c *MCPCount) add(f *MCPFile) {
 
 // countJSON parses a JSON or JSONC file and counts the servers servers() finds in it. A missing file is nil.
 func countJSON(tool, path string, servers func(map[string]any) []any) *MCPFile {
-	data, err := os.ReadFile(path) // #nosec G304 -- an agent tool's config file; values are never kept
+	data, err := fsx.ReadRegular(path, mcpConfigLimit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	f := &MCPFile{Tool: tool, Path: path}
-	if err != nil {
-		f.Problem = "can't read it"
+	if problem := readProblem(err); problem != "" {
+		f.Problem = problem
 		return f
 	}
+	// Fixed messages only: hujson's and encoding/json's errors can quote the input, so they are discarded.
 	std, err := hujson.Standardize(data)
 	if err != nil {
 		f.Problem = "isn't valid JSON"
@@ -123,13 +125,17 @@ func countJSON(tool, path string, servers func(map[string]any) []any) *MCPFile {
 
 // countTOML counts Codex's [mcp_servers.<name>] tables.
 func countTOML(tool, path string) *MCPFile {
-	data, err := os.ReadFile(path) // #nosec G304 -- Codex's config file; values are never kept
+	data, err := fsx.ReadRegular(path, mcpConfigLimit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	f := &MCPFile{Tool: tool, Path: path}
-	if err != nil {
-		f.Problem = "can't read it"
+	if problem := readProblem(err); problem != "" {
+		f.Problem = problem
+		return f
+	}
+	if tomlguard.TooDeep(data) {
+		f.Problem = "is too deeply nested"
 		return f
 	}
 	var doc struct {
@@ -146,6 +152,22 @@ func countTOML(tool, path string) *MCPFile {
 		}
 	}
 	return f
+}
+
+// mcpConfigLimit caps the MCP config files import reads (an agent tool's config, scanned, never kept).
+const mcpConfigLimit = 16 << 20
+
+// readProblem names why a config file couldn't be read, with fixed text ("" when err is nil).
+func readProblem(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, fsx.ErrNotRegular):
+		return "isn't a regular file"
+	case errors.Is(err, fsx.ErrTooLarge):
+		return "is larger than 16 MiB"
+	}
+	return "can't read it"
 }
 
 // hasInlineSecrets decides from key names and value kinds only, never from a value's text.

@@ -9,7 +9,8 @@ writes to a machine. The background agent is the same binary running `quiver age
 quiver enroll <server-url> [--label L] [--profile P]   enroll this machine (device approval in the console)
 quiver sync [--dry-run] [--target T] [--yes] [--adopt] fetch the manifest and apply it
 quiver status                                          server, account, profile, revision, last sync, pending changes
-quiver doctor [--json] [--fix]                         find drift and problems (see below); exit code 0 = clean, 1 = drift, 2 = error
+quiver doctor [--json] [--fix] [--no-report]           check the machine and report (see below); exit code 0 = clean
+                                                       (warnings allowed), 1 = problems found, 2 = couldn't check
 quiver diff                                            what sync would change, as a unified diff
 quiver import [--dry-run] [--profile P] [--prefer D]… [--yes] [--no-sync] [--no-browser]
                                                        first run: adopt what's already on this machine (see below)
@@ -217,8 +218,18 @@ skills found on disk that quiver doesn't manage. The console uses it for the mac
 skills on this machine: import?".
 
 The report's `doctor` object carries `drift`, `conflicts`, `skipped` (adopt not confirmed) and `errors`, each a
-list of `{target, kind, path, key_path, message}` with paths shortened to `~/…`. `local_skills` stays empty until
-the agent adapters (QVR-9) scan for unmanaged skills.
+list of `{target, kind, path, key_path, message}` with paths shortened to `~/…`. `local_skills` lists the skill
+IDs found in the tools' skill directories that quiver doesn't manage; both `sync` and `doctor` fill it (a scan
+error sends `[]`), so a sync after a doctor doesn't wipe them.
+
+`quiver doctor` sends the same report with its checks mapped: managed `drift` → `drift`, managed `conflict` →
+`conflicts`, managed `adopt` → `skipped`, and every other `problem` finding except `plain_text_secret`
+(managed `missing` and `error`, duplicates, pending switch-over, retire leftovers, permissions) → `errors`. For
+plan items `kind` is the item kind (as sync sends); for the others the finding kind. `plain_text_secrets` is
+the number of plain-text secrets doctor found in agent config files: a count only, never a path, key path or
+value. `sync` never sends it (null on the server: not checked). The CLI caps the report to what the server
+accepts: at most 200 items per list (the first 200 in order), 500 local skills, byte limits on the fields on a
+rune boundary, and control and format characters replaced in the fields that must be printable.
 
 **Revoked machine.** When any machine request gets `401` with code `machine_revoked`, the CLI deletes every
 keychain item under service `quiver`, the secrets directory, the cached manifest and the machine ID in
@@ -261,22 +272,134 @@ people who let agents improve skills in place.
 
 ## Doctor
 
-`quiver doctor` checks, and with `--fix` repairs where it safely can:
+`quiver doctor` checks the machine and reports. It never writes any of the user's files or changes a permission
+unless `--fix` is given (the fetch's own cache files, `manifest.json` and the blob cache, are the only writes).
+Exit code: **0** clean (warnings and notes allowed), **1** at least one problem, **2** it couldn't check (not
+enrolled, server unreachable with no cached manifest, revoked, a damaged `state.json`, a lock that can't be
+taken). Every error prints like other commands' errors (`{"error": …}` with `--json`, `Error: …` on stderr) and
+exits 2.
 
-- Server reachable, machine token valid, machine not revoked, CLI version supported.
-- Every managed file and link matches the manifest. Lists local drift and conflicts.
-- No **duplicate skill IDs** across the directories each tool reads (e.g. the same ID both in
-  `~/.claude/skills` and `~/.config/opencode/skills`, with different content).
-- Unmanaged skills, and whether they match a known source (then suggests adopting them).
-- Secrets: present in the Keychain, files at 600 permissions, the referenced files exist, and no plain-text
-  secret found in any agent config file (pattern scan for known token prefixes and high-entropy values in key
-  or token fields).
-- Vault: this machine holds the vault key at the current generation, and every secret its manifest needs
-  decrypts.
-- MCP: local stdio commands exist on PATH; remote servers answer (no credentials are sent for the check);
-  OAuth servers are signed in, where the tool can tell us (e.g. `claude mcp list`).
-- Sources: the last check for each source in the profile succeeded.
-- Tool versions (OpenCode, Claude Code, Codex) and known compatibility notes from the manifest.
+Phase 1 checks, in this order:
+
+1. **`server`** — the server answered and accepted the machine token (200 or 304). Offline with a cached manifest:
+   a warning and the checks run against the cached manifest, revision and time named, with nothing reported.
+   Offline with no cached manifest: exit 2. A revoked machine is wiped and exits 2. The CLI version is noted as
+   not checked: the server doesn't announce a minimum CLI version yet (QVR-14).
+2. **`managed`** — the plan for the manifest (the same read-only plan `sync` uses): drift (problem; the fix text
+   says how to discard the edit for each item kind: remove the file, delete quiver's block, delete the key), a
+   conflict (problem, `quiver sync` backs up and replaces), a missing item deleted outside quiver (problem;
+   `quiver doctor --fix` puts back exactly what quiver wrote, otherwise `quiver sync`), an adopt not managed yet
+   (problem, `quiver sync --adopt`), a target error (problem), pending changes `sync` would make (warning), and
+   items recorded for a target this CLI doesn't know (note, left alone). Items that match the manifest are
+   counted in the summary. Pushing or ignoring a local edit comes in a later phase; phase 1 lists the discard and
+   keep steps.
+3. **`duplicate_skills`** — for each tool detected as installed: Codex lists a skill ID twice when it is in both
+   `~/.agents/skills` and `~/.codex/skills` (problem); OpenCode reads a skill ID from two or more of
+   `~/.agents/skills`, `~/.claude/skills` and its own `skills/` at different real paths with different content
+   (problem; identical copies are fine). Claude Code reads one directory.
+4. **`unmanaged_skills`** — info per skill ID in the tools' skill directories that quiver doesn't manage (a copy,
+   a link from another tool's directory, a link from elsewhere, or the user's own `.git` checkout); the fix is
+   `quiver import`. These IDs are the report's `local_skills`. Matching them to a known source comes later.
+5. **`codex_override`** — `~/.codex/AGENTS.override.md` exists: warning, since Codex reads it instead of
+   `~/.codex/AGENTS.md` (and ignores quiver's block there when the codex target runs).
+6. **`import`** — leftovers of `quiver import` (see step 6 below): a journal of another enrollment (warning,
+   `--fix` removes it), a pending switch-over (problem per path, `quiver sync --adopt`), kept retirements whose
+   path still exists (warning; the file still duplicate-read or a skill copy still there), retire leftovers
+   `.<name>.quiver-retire-*` (problem; `--fix` finishes one that belongs to a pending takeover whose replacing
+   target has nothing left to write in the plan, otherwise the fix says how to put it back or delete it), and
+   originals kept in the restore record (info, `quiver unenroll --restore`).
+7. **`permissions`** — quiver's own files and directories are private: the state directory, `secrets/`,
+   `backups/`, `logs/`, `keyring/`, `originals/` and `QUIVER_HOME` at 0700; `state.json`, `import.json`,
+   `originals.json`, `sync.lock` and the `QUIVER_HOME` marker with no group or other bits; everything under
+   `backups/`, `originals/`, `keyring/` and `secrets/` recursively (symlinks skipped, never followed). Problem
+   per offending entry, fixed by `--fix` (directories 0700, files keep only their owner bits). Not checked, by
+   design: `config.toml` and `manifest.json` (0644; they hold no secrets), the skill store, `rendered/`, `work/`
+   and the cache.
+8. **`secrets`** — a plain-text secret scan of the agent config files ([06](06-agent-targets.md#editing-config-files)):
+   OpenCode's `opencode.json` and `opencode.jsonc`, `~/.claude.json`, `~/.claude/settings.json` and
+   `~/.codex/config.toml`. References are never secrets (`{file:…}`, `{env:…}`, `${…}`, `$NAME`, also inside a
+   bearer token); known token shapes are matched generically (quiver tokens, common provider key prefixes,
+   common token prefixes, cloud access key IDs, private key headers, a bearer or basic-auth header value, a
+   password in a URL, a signed web token (JWT), a secret in a URL query parameter) and placeholders are skipped
+   (`your`, `example`, `changeme`, `placeholder`, `replace`, `xxxx`, `<…>`, fewer than 6 distinct characters).
+   A high-entropy value (20+ characters, no whitespace, at least two of lower/upper/digit, entropy ≥ 3.5
+   bits/character) is reported in a secret-looking field: a key named like a token, secret, password, API key,
+   authorization or credential, or whose words include `key`. A key whose last word names a hash, id or
+   revision (`hash`, `digest`, `commit`, `checksum`, `sha*`, `id`, `uuid`, `etag`, `rev`, `revision`), or a
+   public key, is not a secret-looking field; a UUID or lower-case-hex value is a finding only under a
+   secret-looking key (a UUID directly, hex with entropy ≥ 2.5: random hex measures about 3.66). A
+   command-line argument array is checked too, whatever its element types: the value after `--token`,
+   `--api-key`, `--password`, `--key`, … or `--token=VALUE` is a secret when it is at least 8 characters and isn't a reference, an environment variable
+   name or a placeholder (a non-string there yields nothing). Each finding is a problem naming the file and key
+   path and the kind of value, never the value, a prefix, a suffix or its length; a key path segment that is
+   itself a secret or a high-entropy value becomes `<redacted>`; the fix says to remove it and rotate it. A file
+   that can't be read or parsed (not a regular file, invalid, too deeply nested, or over 16 MiB) is a warning
+   with a fixed message and never the parser's error (which can quote the line). "Too deeply nested" means more
+   than 1,000 open brackets, a key with more than 100 dots, or nested inline tables whose keys have more than 150
+   dots in total; those files are refused before parsing. Within those limits a hostile file can still slow the
+   TOML parser down: the worst case for a 16 MiB agent config (keys of 99 dots each under a dotted table header
+   of 99 dots) is a minute or two. Only the user's own file can do this, and it ends with a result, never a hang.
+   quiver's own `config.toml` is capped at 1 MiB (worst case about 3 s). An all-caps value (an environment variable name to the
+   reference rules) counts as a name only when it has an underscore or is shorter than 24 characters, so a long
+   all-caps random value is still checked. The summary counts secrets and
+   files; only the count (`plain_text_secrets`) goes to the server, never a path or key path. `--fix` never
+   touches config files with secrets. **Known gaps:** secrets in comments, in key names (beyond a redacted key
+   path), split across several fields, in files not listed above, values that are base32-only random text
+   under the entropy rule (fewer than two character classes) or shorter than 20 characters in a secret-looking
+   field, credential-named arguments outside an array, and a real token that happens to contain a placeholder
+   word (`xxxx`, `your`, … in any case: about 1 in 40,000 random tokens), which is taken for a placeholder,
+   and a short (about 32-character) random value that happens to measure under 3.5 bits per character (a few
+   in a million for mostly upper-case base32 text).
+9. **`lock`** — a sync holds `sync.lock` now: warning ("a sync is running now; results may change"). Without a
+   sync running it's ok. The lock is an `flock`, which goes away with its process, so there is never a stale lock
+   to remove; doctor without `--fix` doesn't create `sync.lock`. Checking it takes the lock for an instant
+   (`LockHeld`), so a sync starting at that exact moment may report "another quiver sync is running".
+
+**`--fix`** takes the sync lock (without `Ensure`, so it doesn't hide a permission finding), then: plans again;
+puts back items deleted outside quiver that quiver wrote exactly as they are now (`Repair`: files, symlinks and
+directories, never drift, conflicts, adopts, updates, removals, blocks or config keys); tightens the permissions
+of quiver's own files and directories; finishes an interrupted retire of a pending import whose replacing target
+has nothing left to write in the plan; drops kept retirements whose path is gone; removes a journal of another
+enrollment. Then it runs every check again and reports the second result, with the list of what it fixed (and
+what failed). If a sync holds the lock it changes nothing and says to run it again when the sync is done. `--fix`
+never touches drift, conflicts, adopts, user files, keys and blocks in user files, duplicate skills, unmanaged
+skills, `AGENTS.override.md` or config files with secrets.
+
+**Later phases** (not in phase 1): secrets present in the Keychain and referenced files existing, the vault key
+at the current generation and every needed secret decrypting (QVR-16), MCP servers on PATH and remote servers
+answering with OAuth signed in (QVR-17), sources' last checks (QVR-15), and tool versions with compatibility
+notes from the manifest.
+
+**`--json`** prints one object (stable):
+
+```json
+{
+  "version": 1,
+  "status": "problem",            // ok | warn | problem (the worst finding; info never raises it)
+  "exit_code": 1,                 // 0 | 1 (errors print {"error": "…"} and exit 2)
+  "source": "server",             // server | not-modified | cache
+  "profile": "personal",
+  "revision": 7,                  // the manifest checked against
+  "applied_revision": 7,          // from state.json
+  "checks": [
+    {"name": "managed", "status": "problem", "summary": "…",
+     "findings": [{"status": "problem", "kind": "drift", "target": "claude-code", "item_kind": "file",
+                   "path": "~/.claude/rules/quiver.md", "message": "…", "fix": "…", "fixable": false}]}
+  ],
+  "fixed": [{"path": "~/.agents/skills/demo", "message": "recreated"}],
+  "fix_errors": [],
+  "reported": true,
+  "report_error": ""
+}
+```
+
+`findings`, `fixed` and `fix_errors` are `[]`, never null. Empty `target`, `item_kind`, `path`, `key_path` and
+`fix` are omitted; `fixable` is omitted when false; `report_error` is omitted when empty. Check names are
+`server`, `managed`, `duplicate_skills`, `unmanaged_skills`, `codex_override`, `import`, `permissions`,
+`secrets`, `lock`. Finding kinds: `cli_version_unchecked`, `drift`, `conflict`, `missing`, `adopt`, `error`,
+`pending`, `left_alone`, `duplicate_id`, `different_content`, `local_skill`, `codex_override`, `stale_journal`,
+`pending_switch_over`, `kept_retirement`, `retire_leftover`, `originals`, `permissions`, `plain_text_secret`,
+`unreadable_config`, `sync_running`, `offline`.
 
 ## Import (first run on an existing machine)
 
@@ -502,9 +625,10 @@ is retired.
 tool quiver doesn't sync here) is reported once, with a warning when it's an instructions file: "Claude Code
 now reads these instructions twice: quiver's and ~/.claude/CLAUDE.md. Delete ~/.claude/CLAUDE.md, or run quiver
 import again after undoing your edit." It then leaves the pending takeover, so later syncs don't ask about it
-again or fail; only real errors stay pending for the next sync. Running `quiver import` again picks the kept
-file up: its new content replaces the earlier fragments (step 5), and that switch-over retires it once the
-rendering matches.
+again or fail; only real errors stay pending for the next sync. Kept retirements are recorded in `import.json`
+(`kept`), and `quiver doctor` warns about each whose path still exists until the file is gone; `doctor --fix`
+drops the entries whose path is gone. Running `quiver import` again picks the kept file up: its new content
+replaces the earlier fragments (step 5), and that switch-over retires it once the rendering matches.
 
 **Restore record.** Every original the switch-over retired or replaced with a managed file (adopts included) is
 also copied to `originals/` in the state directory and listed in `originals.json` (path, kind, what it held,

@@ -30,6 +30,7 @@ func LoadCache(path string) (*Cached, *Manifest, error) {
 	}
 	var c Cached
 	if err := json.Unmarshal(data, &c); err != nil {
+		// Quiver's own cache file: the message is fixed anyway.
 		return nil, nil, errors.New("the cached manifest.json is damaged; run sync while online")
 	}
 	m, err := Parse(c.Manifest)

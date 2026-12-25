@@ -238,6 +238,10 @@ type Journal struct {
 	// Fragments are, per profile ID, the instruction fragments import put in that profile.
 	Fragments map[string][]string `json:"fragments,omitempty"`
 	Pending   *Takeover           `json:"pending,omitempty"`
+	// Kept are retirements a switch-over left in place (their path changed since the import, or quiver's
+	// rendering differs): doctor warns about them until their path is gone, and a re-import takes them over
+	// again.
+	Kept []RetireEntry `json:"kept,omitempty"`
 }
 
 // Binding is the enrollment a journal belongs to.
@@ -253,6 +257,40 @@ type CreatedProfile struct {
 	ID   string `json:"id"`
 }
 
+// PutKept records a retirement left in place, replacing an entry for the same (cleaned) path.
+func (j *Journal) PutKept(e RetireEntry) {
+	e.Path = filepath.Clean(e.Path)
+	for i := range j.Kept {
+		if filepath.Clean(j.Kept[i].Path) == e.Path {
+			j.Kept[i] = e
+			return
+		}
+	}
+	j.Kept = append(j.Kept, e)
+}
+
+// DropKept removes the kept retirements for these paths (a re-import takes them over again).
+func (j *Journal) DropKept(paths []string) {
+	if len(j.Kept) == 0 || len(paths) == 0 {
+		return
+	}
+	drop := map[string]bool{}
+	for _, p := range paths {
+		drop[filepath.Clean(p)] = true
+	}
+	left := j.Kept[:0]
+	for _, e := range j.Kept {
+		if !drop[filepath.Clean(e.Path)] {
+			left = append(left, e)
+		}
+	}
+	if len(left) == 0 {
+		j.Kept = nil
+		return
+	}
+	j.Kept = left
+}
+
 // Created returns the ID of the profile import created under slug, if it did.
 func (j *Journal) Created(slug string) (string, bool) {
 	for _, p := range j.Profiles {
@@ -264,7 +302,7 @@ func (j *Journal) Created(slug string) (string, bool) {
 }
 
 func (j *Journal) empty() bool {
-	return len(j.Profiles) == 0 && len(j.Fragments) == 0 && j.Pending == nil
+	return len(j.Profiles) == 0 && len(j.Fragments) == 0 && j.Pending == nil && len(j.Kept) == 0
 }
 
 // JournalFile is the journal's name in the state directory.
@@ -282,6 +320,7 @@ func LoadJournal(stateDir string, b Binding) (j *Journal, cleared bool, err erro
 	}
 	var got Journal
 	if err := json.Unmarshal(data, &got); err != nil {
+		// Quiver's own journal: encoding/json's error quotes at most one character.
 		return nil, false, fmt.Errorf("%s is damaged (%w); move it aside to start over", JournalFile, err)
 	}
 	if got.Version > 1 {

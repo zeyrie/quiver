@@ -542,6 +542,9 @@ func TestReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Me: %v", err)
 	}
+	if me.LastDoctor.PlainTextSecrets != nil {
+		t.Errorf("PlainTextSecrets = %d, want nil when a report didn't check", *me.LastDoctor.PlainTextSecrets)
+	}
 	if me.LastAppliedRevision == nil || *me.LastAppliedRevision != 7 {
 		t.Errorf("LastAppliedRevision = %v, want 7", me.LastAppliedRevision)
 	}
@@ -559,6 +562,35 @@ func TestReport(t *testing.T) {
 	}
 	if strings.Join(me.LastDoctor.LocalSkills, ",") != "local-one,local-two" {
 		t.Errorf("LocalSkills = %v", me.LastDoctor.LocalSkills)
+	}
+
+	// A plain-text secret count round-trips; absent leaves it nil.
+	n := 3
+	doctor.PlainTextSecrets = &n
+	err = e.svc.Report(ctx, mActor, machines.ReportInput{AppliedRevision: 7, CLIVersion: "1.2.3", Doctor: doctor})
+	if err != nil {
+		t.Fatalf("Report with plain_text_secrets: %v", err)
+	}
+	me, err = e.svc.Me(ctx, mActor)
+	if err != nil {
+		t.Fatalf("Me: %v", err)
+	}
+	if me.LastDoctor.PlainTextSecrets == nil || *me.LastDoctor.PlainTextSecrets != 3 {
+		t.Errorf("PlainTextSecrets = %v, want 3", me.LastDoctor.PlainTextSecrets)
+	}
+	var payload string
+	if err := e.f.Store.Pool.QueryRow(ctx, `SELECT data::text FROM events WHERE kind = $1 ORDER BY id DESC LIMIT 1`, machines.EventMachineReported).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, `"plain_text_secrets": 3`) {
+		t.Errorf("report event payload = %s, want the plain_text_secrets count", payload)
+	}
+
+	// Out of range values are invalid.
+	for _, bad := range []int{-1, machines.MaxPlainTextSecrets + 1} {
+		d := machines.DoctorSummary{PlainTextSecrets: &bad}
+		err = e.svc.Report(ctx, mActor, machines.ReportInput{AppliedRevision: 8, Doctor: d})
+		wantKind(t, err, apperr.KindInvalid)
 	}
 
 	// Too many drift items is invalid.

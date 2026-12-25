@@ -661,8 +661,35 @@ func TestMachineReport(t *testing.T) {
 	if strings.Contains(data, "CLAUDE.md") || !strings.Contains(data, `"drift": 1`) {
 		t.Errorf("report event holds more than counts: %s", data)
 	}
+	// The plain-text secret count is optional: absent leaves it null.
+	if m.Doctor.PlainTextSecrets != nil {
+		t.Errorf("doctor.plain_text_secrets = %d, want null when absent", *m.Doctor.PlainTextSecrets)
+	}
+
+	// A count round-trips to GET /machines/{id}, also when it is zero.
+	for _, n := range []int{2, 0} {
+		rep := map[string]any{
+			"applied_revision": 2, "cli_version": "1.2.3",
+			"doctor": map[string]any{"drift": []any{item}, "plain_text_secrets": n},
+		}
+		if rec := e.cli("POST", "/machines/me/report", body(rep), tok.Token); rec.Code != 204 {
+			t.Fatalf("report with plain_text_secrets %d = %d %s", n, rec.Code, rec.Body)
+		}
+		m = expect[machineBody](t, b.do("GET", "/machines/"+tok.MachineID.String(), ""), 200).Machine
+		if m.Doctor == nil || m.Doctor.PlainTextSecrets == nil || *m.Doctor.PlainTextSecrets != n {
+			t.Fatalf("doctor.plain_text_secrets after reporting %d = %+v", n, m.Doctor)
+		}
+	}
+	if err := e.f.Store.Pool.QueryRow(context.Background(), `SELECT data::text FROM events WHERE kind = $1 ORDER BY id DESC LIMIT 1`, machines.EventMachineReported).Scan(&data); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(data, `"plain_text_secrets": 0`) {
+		t.Errorf("report event payload = %s, want the plain_text_secrets count", data)
+	}
 
 	// Bounds.
+	expectProblem(t, e.cli("POST", "/machines/me/report", body(map[string]any{"applied_revision": 1, "cli_version": "x", "doctor": map[string]any{"plain_text_secrets": -1}}), tok.Token), 422, "invalid")
+	expectProblem(t, e.cli("POST", "/machines/me/report", body(map[string]any{"applied_revision": 1, "cli_version": "x", "doctor": map[string]any{"plain_text_secrets": 1000001}}), tok.Token), 422, "invalid")
 	many := make([]any, machines.MaxReportItems+1)
 	for i := range many {
 		many[i] = item

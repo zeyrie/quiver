@@ -163,6 +163,22 @@ func (d *Deps) Lock() (func(), error) {
 	return unlock, err
 }
 
+// lockOnly takes the sync lock without Paths.Ensure: doctor --fix may write, but it runs before the permission
+// check and must not tighten quiver's directories behind its back. It creates sync.lock (0600) if missing.
+func (d *Deps) lockOnly() (func(), error) {
+	unlock, err := fsx.Lock(d.Paths.Lock())
+	if errors.Is(err, fsx.ErrLocked) {
+		return nil, fmt.Errorf("another quiver sync is running on this machine; try again when it's done: %w", err)
+	}
+	return unlock, err
+}
+
+// lockHeld reports whether another process holds the sync lock now, without creating sync.lock (doctor
+// without --fix writes nothing).
+func (d *Deps) lockHeld() (bool, error) {
+	return fsx.LockHeld(d.Paths.Lock())
+}
+
 // fileExists reports whether path exists.
 func fileExists(path string) bool {
 	_, err := os.Lstat(path)

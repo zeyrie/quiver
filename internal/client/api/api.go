@@ -309,6 +309,8 @@ func decodeError(resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	p := &Problem{Status: resp.StatusCode}
 	if strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		// The error is discarded and only the problem's own code and detail are shown (never echoed beyond
+		// them): a server's error body can't make us print a value from this machine.
 		_ = json.Unmarshal(body, p)
 		p.Status = resp.StatusCode
 	}
@@ -534,6 +536,9 @@ type ReportDoctor struct {
 	Conflicts []ReportItem `json:"conflicts"` // local edits backed up and replaced
 	Skipped   []ReportItem `json:"skipped"`   // existing files not adopted (needs confirmation)
 	Errors    []ReportItem `json:"errors"`
+	// PlainTextSecrets is how many plain-text secrets doctor found in agent config files (a count only, never
+	// locations or values). Nil = not checked (a sync).
+	PlainTextSecrets *int `json:"plain_text_secrets,omitempty"`
 }
 
 // ReportItem is one item in the drift summary.

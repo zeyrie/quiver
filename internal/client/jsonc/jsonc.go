@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -65,6 +66,8 @@ func (Editor) Canonical(value []byte) ([]byte, error) {
 func canonicalBytes(data []byte) ([]byte, error) {
 	var v any
 	if err := json.Unmarshal(data, &v); err != nil {
+		// Quiver's own value (a desired config value from the manifest), not user input: encoding/json's
+		// error quotes at most the one bad character, never a value from a user file.
 		return nil, fmt.Errorf("value isn't JSON: %w", err)
 	}
 	return json.Marshal(v)
@@ -136,6 +139,19 @@ func parsePath(keyPath string) ([]step, error) {
 
 // parse parses a JSONC document. An empty document stands for a missing file: it's treated as an empty
 // object, and returned as "{}" so offsets match. The top-level value must be an object.
+// hujsonPosition matches the position prefix of hujson's errors: only the line and column numbers are used,
+// never the rest of the error text, which can quote up to 100 bytes of the file (and so a secret in it).
+var hujsonPosition = regexp.MustCompile(`^hujson: line (\d+), column (\d+):`)
+
+// syntaxError describes a hujson parse failure with what failed and its position only: never hujson's error
+// text, which can quote the offending input (a leaked token, say). Without a position only what is fixed.
+func syntaxError(what string, err error) error {
+	if m := hujsonPosition.FindStringSubmatch(err.Error()); m != nil {
+		return fmt.Errorf("%s (line %s, column %s)", what, m[1], m[2])
+	}
+	return errors.New(what)
+}
+
 func parse(doc []byte) ([]byte, hujson.Value, error) {
 	if len(bytes.TrimSpace(doc)) == 0 {
 		doc = []byte("{}\n")
@@ -144,7 +160,7 @@ func parse(doc []byte) ([]byte, hujson.Value, error) {
 	}
 	v, err := hujson.Parse(doc)
 	if err != nil {
-		return doc, v, fmt.Errorf("the file isn't valid JSON or JSONC: %w", err)
+		return doc, v, syntaxError("the file isn't valid JSON or JSONC", err)
 	}
 	if _, ok := v.Value.(*hujson.Object); !ok {
 		return doc, v, fmt.Errorf("the file's top-level value isn't a JSON object")
@@ -330,7 +346,7 @@ func (e Editor) set(doc []byte, keyPath string, value []byte) ([]byte, error) {
 	raw := bytes.TrimSpace(value)
 	parsed, err := hujson.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s: the value isn't JSON: %w", keyPath, err)
+		return nil, fmt.Errorf("%s: %w", keyPath, syntaxError("the value isn't JSON", err))
 	}
 	last := steps[len(steps)-1]
 	if last.list {
@@ -492,8 +508,11 @@ func (Editor) Empty(doc []byte) bool {
 	return ok && len(obj.Members) == 0 && blank(obj.AfterExtra) && blank(v.BeforeExtra) && blank(v.AfterExtra)
 }
 
+// errTopLevelNotObject is the edit's result parsing but not as an object: quiver's own reason, not hujson's.
+var errTopLevelNotObject = errors.New("the top-level value isn't an object")
+
 // checked is the safety net for every edit: the result must parse as JSONC with an object at the top, or
-// nothing is returned (and nothing written).
+// nothing is returned (and nothing written). A hujson error is only ever described by its position.
 func checked(keyPath string, out []byte) ([]byte, error) {
 	if blank(out) {
 		return out, nil
@@ -503,9 +522,15 @@ func checked(keyPath string, out []byte) ([]byte, error) {
 		if _, ok := v.Value.(*hujson.Object); ok {
 			return out, nil
 		}
-		err = errors.New("the top-level value isn't an object")
+		err = errTopLevelNotObject
 	}
-	return nil, fmt.Errorf("%s: editing the file would make it invalid (%w); nothing was written. This is a bug in quiver: please report it", keyPath, err)
+	var msg string
+	if errors.Is(err, errTopLevelNotObject) {
+		msg = "editing the file would make it invalid: the top-level value isn't an object"
+	} else {
+		msg = syntaxError("editing the file would make it invalid", err).Error()
+	}
+	return nil, fmt.Errorf("%s: %s; nothing was written. This is a bug in quiver: please report it", keyPath, msg)
 }
 
 // --- removing -----------------------------------------------------------------------------------------------

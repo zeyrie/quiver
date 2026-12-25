@@ -251,18 +251,7 @@ func (d *Deps) SwitchOver(ctx context.Context, f *Fetched, e *apply.Engine, p *a
 		todo = append(todo, re)
 	}
 	env := apply.Env{Paths: d.Paths, Manifest: f.Manifest, Blobs: d.blobs()}
-	render := func(target string) ([]byte, error) { return targetkit.RenderInstructions(env, target) }
-	preserve := func(re importer.RetireEntry, src string, original []byte) error {
-		o := importer.Original{Path: re.Path, Kind: re.Kind, Action: "retire", Target: re.Target, Hash: re.Hash}
-		if original != nil {
-			mode := os.FileMode(0o644)
-			if fi, err := os.Stat(src); err == nil {
-				mode = fi.Mode()
-			}
-			return originals.KeepBytes(o, original, mode)
-		}
-		return originals.Keep(o, src)
-	}
+	render, preserve := d.retirementFuncs(env, originals)
 	sub := &importer.Takeover{Profile: t.Profile, Retire: todo}
 	retired, err := e.Retire(ctx, sub.Retirements(render, preserve))
 	out.Retired = append(out.Retired, retired...)
@@ -289,6 +278,7 @@ func (d *Deps) SwitchOver(ctx context.Context, f *Fetched, e *apply.Engine, p *a
 	}
 
 	// What's left for the next sync: only what failed.
+	kept := []importer.RetireEntry{}
 	left := &importer.Takeover{Profile: t.Profile, Adopt: []string{}, Retire: []importer.RetireEntry{}}
 	for _, path := range t.Adopt {
 		if adoptFailed[filepath.Clean(path)] {
@@ -301,7 +291,9 @@ func (d *Deps) SwitchOver(ctx context.Context, f *Fetched, e *apply.Engine, p *a
 			left.Retire = append(left.Retire, retireEntryFor(t, o.Change.Item.Path))
 		case !o.Done:
 			out.Kept = append(out.Kept, out.Retired[i])
-			if re := retireEntryFor(t, o.Change.Item.Path); re.Kind == "file" {
+			re := retireEntryFor(t, o.Change.Item.Path)
+			kept = append(kept, re)
+			if re.Kind == "file" {
 				out.Duplicates = append(out.Duplicates, re.Path)
 			}
 		}
@@ -314,10 +306,33 @@ func (d *Deps) SwitchOver(ctx context.Context, f *Fetched, e *apply.Engine, p *a
 	if len(left.Adopt)+len(left.Retire) > 0 {
 		j.Pending, out.Pending = left, true
 	}
+	// Retirements left in place are recorded too: doctor warns about them until their path is gone.
+	for _, re := range kept {
+		j.PutKept(re)
+	}
 	if err := d.SaveJournal(j); err != nil {
 		return out, fmt.Errorf("the switch-over went through, but import.json couldn't be updated: %w", err)
 	}
 	return out, nil
+}
+
+// retirementFuncs are the render and preserve closures a switch-over's (and doctor's) retirements use:
+// render renders a tool's instructions from env; preserve keeps each original in the restore record before
+// it goes (src is the path renamed aside; original is Codex's AGENTS.md without quiver's block, nil otherwise).
+func (d *Deps) retirementFuncs(env apply.Env, originals *importer.Originals) (render func(target string) ([]byte, error), preserve func(re importer.RetireEntry, src string, original []byte) error) {
+	render = func(target string) ([]byte, error) { return targetkit.RenderInstructions(env, target) }
+	preserve = func(re importer.RetireEntry, src string, original []byte) error {
+		o := importer.Original{Path: re.Path, Kind: re.Kind, Action: "retire", Target: re.Target, Hash: re.Hash}
+		if original != nil {
+			mode := os.FileMode(0o644)
+			if fi, err := os.Stat(src); err == nil {
+				mode = fi.Mode()
+			}
+			return originals.KeepBytes(o, original, mode)
+		}
+		return originals.Keep(o, src)
+	}
+	return render, preserve
 }
 
 // originalKind names what's at path as the restore record does: file, skill (a directory) or link.

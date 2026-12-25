@@ -55,6 +55,8 @@ func LoadState(path string) (*State, error) {
 	}
 	var s State
 	if err := json.Unmarshal(data, &s); err != nil {
+		// Quiver's own file (not user-editable by another tool): encoding/json's error quotes at most one
+		// character, never a value from a user's config.
 		return nil, fmt.Errorf("state.json is damaged (%w); move it aside to start over (quiver then treats existing files as unmanaged)", err)
 	}
 	if s.Version > StateVersion {

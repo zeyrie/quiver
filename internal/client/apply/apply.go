@@ -91,10 +91,82 @@ type dirMode struct {
 	roots []string
 }
 
+// Repair applies only the changes keep accepts, for `quiver doctor --fix`: it does what Apply does (re-read
+// before write, backups, state.json after every item, directory permissions at the end), but it isn't a sync.
+// The applied revision, the sync count, the last sync time and AdoptAllowed stay as they were, and old backups
+// aren't pruned. Changes keep rejects get no outcome and aren't settled (drift, conflicts, adopts, updates,
+// removals, blocks and config keys are never touched). Options are Options{}: nothing is adopted.
+func (e *Engine) Repair(ctx context.Context, plan *Plan, keep func(Change) bool) (*Result, error) {
+	e.ensureRoots()
+	res, _, err := e.applyChanges(ctx, plan, Options{}, keep)
+	if err != nil {
+		return res, err
+	}
+	st := plan.state
+	res.AppliedRevision = st.AppliedRevision
+	// state.json is written only when something was repaired: a run with nothing to do (or only errors) leaves
+	// it as it was, and doesn't create it on a machine that never synced.
+	done := false
+	for _, o := range res.Outcomes {
+		if o.Done {
+			done = true
+			break
+		}
+	}
+	if done {
+		if err := st.Save(e.StatePath, true); err != nil {
+			return res, fmt.Errorf("saving state.json: %w", err)
+		}
+	}
+	return res, nil
+}
+
 // Apply carries out the plan. state.json is saved after every item, so an interrupted apply can run again.
 // Item failures are collected in the result; the returned error is for failures that stop the whole apply
 // (state.json can't be written, the context was cancelled).
 func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, error) {
+	st := plan.state
+	res, failed, err := e.applyChanges(ctx, plan, opts, nil)
+	if err != nil {
+		return res, err
+	}
+
+	st.LastSync = e.Clock.Now()
+	st.Syncs++
+	if !failed {
+		st.AppliedRevision = plan.Revision
+		st.AdoptAllowed = false
+	}
+	res.AppliedRevision = st.AppliedRevision
+	if err := st.Save(e.StatePath, true); err != nil {
+		return res, fmt.Errorf("saving state.json: %w", err)
+	}
+	if e.ShareBackups {
+		e.retired = e.lastBackupSet
+	}
+	pruned, err := PruneBackups(e.BackupDir, e.Clock.Now())
+	if err != nil {
+		res.Outcomes = append(res.Outcomes, Outcome{Change: Change{Action: ActionError}, Err: fmt.Errorf("pruning old backups: %w", err)})
+	}
+	res.PrunedBackups = pruned
+	return res, nil
+}
+
+// ensureRoots makes sure Plan ran on this engine (roots and editors are known); a plan from another engine
+// would have none.
+func (e *Engine) ensureRoots() {
+	if e.roots == nil {
+		e.roots = map[string][]string{}
+	}
+	if e.editors == nil {
+		e.editors = map[string]ConfigEditor{}
+	}
+}
+
+// applyChanges is the per-change loop of Apply and Repair: each change keep accepts (all of them when keep is
+// nil) is applied, state.json saved after every item, and directory permissions set at the end. The caller
+// does the rest of the bookkeeping. The returned error stops the whole apply.
+func (e *Engine) applyChanges(ctx context.Context, plan *Plan, opts Options, keep func(Change) bool) (res *Result, failed bool, err error) {
 	st := plan.state
 	e.madeDirs = map[string]bool{}
 	bs := e.retired
@@ -102,13 +174,16 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, 
 		bs = &backupSet{e: e}
 	}
 	e.retired = nil
-	res := &Result{}
-	failed := false
+	e.lastBackupSet = bs
+	res = &Result{}
 	var dirs []dirMode
 
 	for i := range plan.Changes {
 		if err := ctx.Err(); err != nil {
-			return res, err
+			return res, failed, err
+		}
+		if keep != nil && !keep(plan.Changes[i]) {
+			continue
 		}
 		out := e.applyChange(st, bs, plan.Changes[i], plan.Revision, opts)
 		if out.Err != nil {
@@ -117,7 +192,7 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, 
 		c := out.Change
 		if out.Done && c.Action != ActionNone {
 			if err := st.Save(e.StatePath, false); err != nil {
-				return res, fmt.Errorf("saving state.json: %w", err)
+				return res, failed, fmt.Errorf("saving state.json: %w", err)
 			}
 		}
 		// Only directories quiver created, whose change went through, get their permissions set.
@@ -129,7 +204,7 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, 
 		res.Outcomes = append(res.Outcomes, out)
 		if e.afterItem != nil {
 			if err := e.afterItem(c); err != nil {
-				return res, err
+				return res, failed, err
 			}
 		}
 	}
@@ -147,27 +222,8 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, 
 			failed = true
 		}
 	}
-
-	st.LastSync = e.Clock.Now()
-	st.Syncs++
-	if !failed {
-		st.AppliedRevision = plan.Revision
-		st.AdoptAllowed = false
-	}
-	res.AppliedRevision = st.AppliedRevision
-	if err := st.Save(e.StatePath, true); err != nil {
-		return res, fmt.Errorf("saving state.json: %w", err)
-	}
 	res.BackupDir = bs.dir
-	if e.ShareBackups {
-		e.retired = bs
-	}
-	pruned, err := PruneBackups(e.BackupDir, e.Clock.Now())
-	if err != nil {
-		res.Outcomes = append(res.Outcomes, Outcome{Change: Change{Action: ActionError}, Err: fmt.Errorf("pruning old backups: %w", err)})
-	}
-	res.PrunedBackups = pruned
-	return res, nil
+	return res, failed, nil
 }
 
 // needsBackup: everything outside quiver's own rebuildable areas that is replaced, modified or removed is

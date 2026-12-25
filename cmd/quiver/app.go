@@ -82,7 +82,7 @@ func (a *app) rootCmd() *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.PersistentFlags().BoolVar(&a.jsonOut, "json", false, "print machine-readable JSON instead of sentences")
-	root.AddCommand(a.enrollCmd(), a.syncCmd(), a.diffCmd(), a.statusCmd(), a.importCmd(), a.unenrollCmd())
+	root.AddCommand(a.enrollCmd(), a.syncCmd(), a.diffCmd(), a.statusCmd(), a.doctorCmd(), a.importCmd(), a.unenrollCmd())
 	return root
 }
 

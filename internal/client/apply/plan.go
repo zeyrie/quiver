@@ -124,6 +124,8 @@ type Engine struct {
 	madeDirs map[string]bool
 	// retired is the backup directory the last Retire or Apply used; the next one keeps backing up into it.
 	retired *backupSet
+	// lastBackupSet is the backup set of the last applyChanges (shared with the next apply when ShareBackups).
+	lastBackupSet *backupSet
 	// enabled are the targets the last Plan planned for (Retire only retires what a planned target replaces).
 	enabled map[string]bool
 

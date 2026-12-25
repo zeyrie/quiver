@@ -61,6 +61,7 @@ func LoadOriginals(stateDir string) (*Originals, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(data, o); err != nil {
+		// Quiver's own record: encoding/json's error quotes at most one character.
 		return nil, fmt.Errorf("%s is damaged (%w); the originals are still in %s", OriginalsFile, err, filepath.Join(stateDir, OriginalsDir))
 	}
 	if o.Version > 1 {

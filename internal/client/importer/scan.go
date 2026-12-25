@@ -105,6 +105,25 @@ type SkillScan struct {
 	Ignored []string // files left out of skills (.DS_Store): never uploaded
 }
 
+// SkillTree hashes the skill directory dir the way ScanSkills does (its files with the server's limits, .DS_Store
+// left out). reason is set when it can't be read or isn't a skill, e.g. "kept: has a .git directory".
+func SkillTree(dir string) (content.Hash, string) {
+	var ignored []string
+	files, _, reason := readSkill(dir, &ignored)
+	if reason != "" {
+		return content.Hash{}, reason
+	}
+	tree, err := content.BuildTree(files)
+	if err != nil {
+		return content.Hash{}, reasonOf(err)
+	}
+	h, err := tree.Hash()
+	if err != nil {
+		return content.Hash{}, reasonOf(err)
+	}
+	return h, ""
+}
+
 // ignoredNames are left out of an imported skill: Finder metadata.
 var ignoredNames = map[string]bool{".DS_Store": true}
 

@@ -160,6 +160,84 @@ func (e *Engine) retire(bs *backupSet, r Retirement) Outcome {
 	return noted(e.finish(bs, r, c, path, aside, fi.Mode().Perm()))
 }
 
+// RetireLeftover parses a name an interrupted retire left in a path's directory (.<base>.quiver-retire-<suffix>,
+// the inverse of asidePrefix) into the base name of the original. The first ".quiver-retire-" after the leading
+// dot splits it; the suffix must be non-empty and contain no "/". ok is false for any other name.
+func RetireLeftover(name string) (original string, ok bool) {
+	if !strings.HasPrefix(name, ".") {
+		return "", false
+	}
+	const marker = ".quiver-retire-"
+	i := strings.Index(name[1:], marker)
+	if i <= 0 {
+		return "", false
+	}
+	base, suffix := name[1:1+i], name[1+i+len(marker):]
+	if suffix == "" || strings.Contains(suffix, "/") {
+		return "", false
+	}
+	return base, true
+}
+
+// RecoverRetires finishes interrupted retires for rs that left renamed copies aside (.<name>.quiver-retire-*):
+// the same checks as Retire, then the same recovery of the copies (recoverAside). A retirement with no renamed
+// copy is skipped (no outcome). It never starts an ordinary retire: when nothing finished it, the outcome's
+// Done is false and its note says the rest is left for quiver sync. It needs the target roots from a Plan made
+// with this engine first. Failures are per item; the returned error is for a cancelled context.
+func (e *Engine) RecoverRetires(ctx context.Context, rs []Retirement) ([]Outcome, error) {
+	if e.retired == nil {
+		e.retired = &backupSet{e: e}
+	}
+	bs := e.retired
+	var out []Outcome
+	for _, r := range rs {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		path := filepath.Clean(r.Path)
+		c := Change{Action: ActionRetire, Target: r.Target, Item: Item{Path: path, Label: r.Label}}
+		fail := func(err error) Outcome {
+			return Outcome{Change: c, Err: fmt.Errorf("%s: %w", c.Item.Describe(e.Paths.Home), err)}
+		}
+		roots, ok := e.roots[r.Target]
+		if !ok {
+			out = append(out, fail(fmt.Errorf("no target %q to retire it for", r.Target)))
+			continue
+		}
+		if err := checkSafe(path, roots); err != nil {
+			out = append(out, fail(err))
+			continue
+		}
+		// No renamed copy aside: nothing an interrupted retire left, so no outcome (and never an ordinary
+		// retire here), whatever the retirement's other checks would say.
+		asides, err := asidesOf(path)
+		if err != nil {
+			out = append(out, fail(err))
+			continue
+		}
+		if len(asides) == 0 {
+			continue
+		}
+		if r.ReplacedBy != "" && !e.enabled[r.ReplacedBy] {
+			out = append(out, Outcome{Change: c, Note: fmt.Sprintf("left in place: quiver doesn't sync %s on this machine, so nothing would replace it", r.ReplacedBy)})
+			continue
+		}
+		if r.Verify == nil {
+			out = append(out, fail(errors.New("nothing to check it against")))
+			continue
+		}
+		o, more := e.recoverAside(bs, r, c, path, asides)
+		if more {
+			if o.Err == nil {
+				o.Done = false
+				o.Note = strings.TrimPrefix(o.Note+"; the rest is left for quiver sync", "; ")
+			}
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
 // asidesOf lists the renamed-aside copies of path that interrupted retires left in its directory.
 func asidesOf(path string) ([]string, error) {
 	entries, err := os.ReadDir(filepath.Dir(path))

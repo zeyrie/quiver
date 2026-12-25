@@ -104,18 +104,20 @@ type ReportItem struct {
 
 // DoctorReport is the drift summary of a sync.
 type DoctorReport struct {
-	Drift     []ReportItem `json:"drift" nullable:"false" doc:"Local edits kept"`
-	Conflicts []ReportItem `json:"conflicts" nullable:"false" doc:"Local edits backed up and replaced"`
-	Skipped   []ReportItem `json:"skipped" nullable:"false" doc:"Existing files not adopted (needs confirmation)"`
-	Errors    []ReportItem `json:"errors" nullable:"false"`
+	Drift            []ReportItem `json:"drift" nullable:"false" doc:"Local edits kept"`
+	Conflicts        []ReportItem `json:"conflicts" nullable:"false" doc:"Local edits backed up and replaced"`
+	Skipped          []ReportItem `json:"skipped" nullable:"false" doc:"Existing files not adopted (needs confirmation)"`
+	Errors           []ReportItem `json:"errors" nullable:"false"`
+	PlainTextSecrets *int         `json:"plain_text_secrets" doc:"Plain-text secrets doctor found in agent config files (a count only); null when the latest report didn't check (a sync)"`
 }
 
 // doctorInput is the drift summary a machine sends; every list may be left out or null.
 type doctorInput struct {
-	Drift     []ReportItem `json:"drift,omitempty" maxItems:"200" doc:"Local edits kept"`
-	Conflicts []ReportItem `json:"conflicts,omitempty" maxItems:"200" doc:"Local edits backed up and replaced"`
-	Skipped   []ReportItem `json:"skipped,omitempty" maxItems:"200" doc:"Existing files not adopted (needs confirmation)"`
-	Errors    []ReportItem `json:"errors,omitempty" maxItems:"200"`
+	Drift            []ReportItem `json:"drift,omitempty" maxItems:"200" doc:"Local edits kept"`
+	Conflicts        []ReportItem `json:"conflicts,omitempty" maxItems:"200" doc:"Local edits backed up and replaced"`
+	Skipped          []ReportItem `json:"skipped,omitempty" maxItems:"200" doc:"Existing files not adopted (needs confirmation)"`
+	Errors           []ReportItem `json:"errors,omitempty" maxItems:"200"`
+	PlainTextSecrets *int         `json:"plain_text_secrets,omitempty" minimum:"0" maximum:"1000000" doc:"Plain-text secrets doctor found in agent config files (a count only; never locations or values)"`
 }
 
 // MachineInfo is an enrolled machine.
@@ -175,6 +177,7 @@ func machineInfoOf(m machines.Machine) MachineInfo {
 		out.Doctor = &DoctorReport{
 			Drift: reportItemsOf(d.Drift), Conflicts: reportItemsOf(d.Conflicts),
 			Skipped: reportItemsOf(d.Skipped), Errors: reportItemsOf(d.Errors),
+			PlainTextSecrets: d.PlainTextSecrets,
 		}
 		if d.LocalSkills != nil {
 			out.LocalSkills = d.LocalSkills
@@ -277,7 +280,7 @@ func (h machineHandlers) register(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/machines/me/report",
 		Summary:       "Report a sync (machine token)",
-		Description:   "Stores the applied revision, CLI version and drift summary on the machine. At most 200 items per list and 500 local skills.",
+		Description:   "Stores the applied revision, CLI version and drift summary on the machine. `quiver doctor` sends the same report with its checks; `doctor.plain_text_secrets` is how many plain-text secrets it found in agent config files (a count only, never locations or values; null from a sync). At most 200 items per list and 500 local skills.",
 		Tags:          tags,
 		DefaultStatus: http.StatusNoContent,
 		MaxBodyBytes:  maxReportBodyBytes,
@@ -694,7 +697,7 @@ func (h machineHandlers) report(ctx context.Context, in *reportInput) (*struct{}
 		CLIVersion:      in.Body.CLIVersion,
 		Doctor: machines.DoctorSummary{
 			Drift: reportItemsIn(d.Drift), Conflicts: reportItemsIn(d.Conflicts), Skipped: reportItemsIn(d.Skipped),
-			Errors: reportItemsIn(d.Errors), LocalSkills: in.Body.LocalSkills,
+			Errors: reportItemsIn(d.Errors), LocalSkills: in.Body.LocalSkills, PlainTextSecrets: d.PlainTextSecrets,
 		},
 	}); err != nil {
 		return nil, h.fail(ctx, err)
