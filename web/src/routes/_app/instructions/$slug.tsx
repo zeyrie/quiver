@@ -1,7 +1,7 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useBlocker } from '@tanstack/react-router'
 import { History, Pencil, RotateCcw, Settings, TriangleAlert } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { blobQuery } from '@/api/blobs'
 import {
@@ -59,6 +59,12 @@ export const Route = createFileRoute('/_app/instructions/$slug')({
   component: InstructionDetailPage,
 })
 
+/** The route changes only its params between fragments, so the page keys its state (draft, note, conflict) by slug. */
+function InstructionDetailPage() {
+  const { slug } = Route.useParams()
+  return <InstructionDetail key={slug} slug={slug} />
+}
+
 interface Draft {
   text: string
   baseVersion: number
@@ -74,8 +80,7 @@ function isApiCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === code
 }
 
-function InstructionDetailPage() {
-  const { slug } = Route.useParams()
+function InstructionDetail({ slug }: { slug: string }) {
   const { tab = 'edit' } = Route.useSearch()
   const navigate = Route.useNavigate()
   const queryClient = useQueryClient()
@@ -87,6 +92,8 @@ function InstructionDetailPage() {
   const [savedText, setSavedText] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [conflict, setConflict] = useState<Conflict | null>(null)
+  // The refetch after 409 stale_version failed: the error to show, next to a line that the draft is kept.
+  const [conflictRefreshError, setConflictRefreshError] = useState<unknown>(null)
 
   const instruction = detail.data?.instruction
   const archived = !!instruction?.archived_at
@@ -113,17 +120,23 @@ function InstructionDetailPage() {
       setSavedText(base.text)
       setNote('')
       setConflict(null)
+      setConflictRefreshError(null)
       status.announce(`Saved version ${version.version}.`)
       await invalidateLibrary(queryClient)
     },
     onError: async (err, base) => {
       if (!isApiCode(err, 'stale_version')) return
       // Keep my draft; fetch theirs so the conflict panel can diff them. The GET answers with the new current.
-      const fresh = await detail.refetch()
-      const data = fresh.data
-      if (data) {
+      setConflictRefreshError(null)
+      try {
+        const fresh = await detail.refetch()
+        const data = fresh.data
+        if (fresh.isError || !data) throw fresh.error ?? new Error('The current version could not be loaded.')
         setConflict({ theirVersion: data.current.version, theirTime: data.current.created_at, theirBody: data.body })
         setDraft({ text: base.text, baseVersion: base.baseVersion })
+      } catch (refreshError) {
+        // The panel can't show theirs, but the draft stays and the person is told: never fail silently.
+        setConflictRefreshError(refreshError)
       }
     },
   })
@@ -146,10 +159,12 @@ function InstructionDetailPage() {
       </div>
     )
   }
-  if (detail.isError || !detail.data || !instruction || !draft || savedText === null) {
+  // Show the fetch error only when there is nothing to show yet; a failed refetch (after a conflict) keeps the
+  // page and the draft, and its error is shown next to the conflict.
+  if (!detail.data || !instruction || !draft || savedText === null) {
     return (
       <div className="mx-auto max-w-4xl p-6 md:p-8">
-        <ErrorMessage error={detail.error} />
+        <ErrorMessage error={detail.error ?? new Error('The fragment could not be loaded.')} />
       </div>
     )
   }
@@ -264,7 +279,15 @@ function InstructionDetailPage() {
               </span>
             )}
           </div>
-          {!conflict && <ErrorMessage error={isApiCode(save.error, 'stale_version') ? null : save.error} />}
+          {conflictRefreshError != null && (
+            <div role="alert" className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+              <p>Someone else saved a newer version while you were editing. Your text is still here.</p>
+              <ErrorMessage error={conflictRefreshError} />
+            </div>
+          )}
+          {!conflict && !conflictRefreshError && (
+            <ErrorMessage error={isApiCode(save.error, 'stale_version') ? null : save.error} />
+          )}
         </TabsContent>
 
         <TabsContent value="preview" className="mt-4">
@@ -472,7 +495,7 @@ function PreviewCard({ profileSlug, target }: { profileSlug: string; target: str
       <div className="space-y-2">
         {level === 'near' && (
           <p role="alert" className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-            Close to Codex's 32 KiB limit ({size} of 32 KiB). The limit also counts your own text in
+            Close to Codex's 32 KiB limit ({formatBytes(size)} of 32 KiB). The limit also counts your own text in
             ~/.codex/AGENTS.md and project AGENTS.md files.
           </p>
         )}
@@ -491,11 +514,62 @@ function PreviewCard({ profileSlug, target }: { profileSlug: string; target: str
   )
 }
 
+/** The text of a version's body blob, fetched on demand. Throws if the bytes aren't UTF-8 text. */
+async function loadVersionText(queryClient: QueryClient, sha256: string): Promise<string> {
+  const data = await queryClient.fetchQuery(blobQuery(sha256))
+  const text = decodeText(data)
+  if (text === null) throw new Error('This version isn’t UTF-8 text')
+  return text
+}
+
+/** One side of the compare view: the version's text once loaded, an error if the blob or its text can't be read. */
+function VersionText({
+  sha256,
+  label,
+  onText,
+}: {
+  sha256: string | undefined
+  label: string
+  onText: (text: string | null) => void
+}) {
+  const queryClient = useQueryClient()
+  const [error, setError] = useState<unknown>(null)
+  const onTextRef = useRef(onText)
+  onTextRef.current = onText
+
+  useEffect(() => {
+    if (!sha256) return
+    let cancelled = false
+    setError(null)
+    onTextRef.current(null)
+    loadVersionText(queryClient, sha256).then(
+      (t) => {
+        if (!cancelled) onTextRef.current(t)
+      },
+      (err: unknown) => {
+        if (!cancelled) setError(err)
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [queryClient, sha256])
+
+  if (!error) return null
+  return (
+    <div role="alert" className="text-sm text-red-700 dark:text-red-300">
+      {label}: <ErrorMessage error={error} />
+    </div>
+  )
+}
+
 function HistoryTab({ slug, onLoad }: { slug: string; onLoad: (text: string, version: number) => void }) {
   const versions = useQuery(instructionVersionsQuery(slug))
   const list = versions.data ?? []
   const [from, setFrom] = useState<number | null>(null)
   const [to, setTo] = useState<number | null>(null)
+  const [fromText, setFromText] = useState<string | null>(null)
+  const [toText, setToText] = useState<string | null>(null)
 
   const latest = list[0]?.version ?? null
   const fromVersion = from ?? list[1]?.version ?? latest
@@ -503,11 +577,6 @@ function HistoryTab({ slug, onLoad }: { slug: string; onLoad: (text: string, ver
 
   const fromV = list.find((v) => v.version === fromVersion)
   const toV = list.find((v) => v.version === toVersion)
-  const zeroHash = `sha256:${'0'.repeat(64)}`
-  const fromBlob = useQuery({ ...blobQuery(fromV?.body_sha256 ?? zeroHash), enabled: !!fromV })
-  const toBlob = useQuery({ ...blobQuery(toV?.body_sha256 ?? zeroHash), enabled: !!toV })
-  const fromText = fromBlob.data ? (decodeText(fromBlob.data) ?? '') : ''
-  const toText = toBlob.data ? (decodeText(toBlob.data) ?? '') : ''
 
   if (versions.isPending) return <p className="text-sm text-muted-foreground">Loading…</p>
   if (versions.isError) return <ErrorMessage error={versions.error} />
@@ -566,9 +635,10 @@ function HistoryTab({ slug, onLoad }: { slug: string; onLoad: (text: string, ver
             </select>
           </div>
         </div>
-        <div className="mt-3">
-          {(fromBlob.isError || toBlob.isError) && <ErrorMessage error={fromBlob.error ?? toBlob.error} />}
-          {fromV && toV && fromBlob.data && toBlob.data && (
+        <div className="mt-3 space-y-2">
+          <VersionText sha256={fromV?.body_sha256} label={`Version ${fromVersion}`} onText={setFromText} />
+          <VersionText sha256={toV?.body_sha256} label={`Version ${toVersion}`} onText={setToText} />
+          {fromV && toV && fromText !== null && toText !== null && (
             <DiffView a={fromText} b={toText} aLabel={`Version ${fromVersion}`} bLabel={`Version ${toVersion}`} />
           )}
         </div>
@@ -586,34 +656,52 @@ function HistoryRow({
   isCurrent: boolean
   onLoad: (text: string, version: number) => void
 }) {
-  const blob = useQuery(blobQuery(version.body_sha256))
+  const queryClient = useQueryClient()
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+
+  // Fetch on click only: opening History doesn't download every version's body.
   const load = () => {
-    if (blob.data) {
-      onLoad(decodeText(blob.data) ?? '', version.version)
-      return
-    }
-    void blob.refetch().then((r) => {
-      if (r.data) onLoad(decodeText(r.data) ?? '', version.version)
-    })
+    setPending(true)
+    setError(null)
+    loadVersionText(queryClient, version.body_sha256).then(
+      (text) => {
+        setPending(false)
+        onLoad(text, version.version)
+      },
+      (err: unknown) => {
+        setPending(false)
+        setError(err)
+      },
+    )
   }
   return (
-    <tr className="border-b last:border-0">
-      <td className="p-2 whitespace-nowrap">
-        v{version.version}
-        {isCurrent && (
-          <Badge variant="secondary" className="ml-2">
-            current
-          </Badge>
-        )}
-      </td>
-      <td className="p-2">{version.message || <span className="text-muted-foreground">—</span>}</td>
-      <td className="p-2 whitespace-nowrap">{new Date(version.created_at).toLocaleString()}</td>
-      <td className="p-2 text-right">
-        <Button variant="outline" size="sm" onClick={load}>
-          Load into editor
-        </Button>
-      </td>
-    </tr>
+    <>
+      <tr className="border-b last:border-0">
+        <td className="p-2 whitespace-nowrap">
+          v{version.version}
+          {isCurrent && (
+            <Badge variant="secondary" className="ml-2">
+              current
+            </Badge>
+          )}
+        </td>
+        <td className="p-2">{version.message || <span className="text-muted-foreground">—</span>}</td>
+        <td className="p-2 whitespace-nowrap">{new Date(version.created_at).toLocaleString()}</td>
+        <td className="p-2 text-right">
+          <Button variant="outline" size="sm" onClick={load} disabled={pending}>
+            {pending ? 'Loading…' : 'Load into editor'}
+          </Button>
+        </td>
+      </tr>
+      {error != null && (
+        <tr>
+          <td colSpan={4} className="p-2">
+            <ErrorMessage error={error} />
+          </td>
+        </tr>
+      )}
+    </>
   )
 }
 
@@ -641,8 +729,17 @@ function SettingsTab({
     setTargets(initialTargets)
   }, [initialTitle, initialTargets])
 
+  // Send only what changed; normalise targets so null and [] both mean "all tools".
+  const targetsKey = (t: string[] | null) => JSON.stringify([...(t ?? [])].sort())
+  const titleChanged = title !== initialTitle
+  const targetsChanged = targetsKey(targets) !== targetsKey(initialTargets)
+  const changed = titleChanged || targetsChanged
+  const patch: { title?: string; targets?: string[] } = {}
+  if (titleChanged) patch.title = title
+  if (targetsChanged) patch.targets = targets ?? []
+
   const save = useMutation({
-    mutationFn: () => updateInstruction(slug, { title, targets: targets ?? [] }),
+    mutationFn: () => updateInstruction(slug, patch),
     onSuccess: async () => {
       announce('Saved')
       await invalidateLibrary(queryClient)
@@ -696,7 +793,7 @@ function SettingsTab({
           </div>
           <TargetPicker value={targets} onChange={setTargets} allowAll />
           <ErrorMessage error={save.error} />
-          <Button type="submit" disabled={archived || save.isPending}>
+          <Button type="submit" disabled={archived || save.isPending || !changed}>
             {save.isPending ? 'Saving…' : 'Save'}
           </Button>
         </form>

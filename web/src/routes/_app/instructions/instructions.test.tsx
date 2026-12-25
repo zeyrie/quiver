@@ -204,6 +204,69 @@ describe('edit and save', () => {
     // Nothing was saved on top of theirs.
     expect(mock.calls.filter((c) => c.method === 'POST')).toHaveLength(1)
   })
+
+  it('resets the draft when the slug changes, so a save goes to the new fragment with its own text and base', async () => {
+    const bodies: Record<string, { version: number; body: string; sha: string }> = {
+      a: { version: 2, body: 'alpha body', sha: HASH('1') },
+      b: { version: 5, body: 'beta body', sha: HASH('2') },
+    }
+    const mock = mockApi({
+      'GET /api/v1/instructions/:slug': ({ params }) => {
+        const cur = bodies[params.slug]
+        return detail(
+          fragment({ slug: params.slug, title: params.slug === 'a' ? 'Alpha' : 'Beta', current_version: cur.version }),
+          version({ version: cur.version, sha: cur.sha }),
+          cur.body,
+        )
+      },
+      'POST /api/v1/instructions/:slug/versions': ({ json: read }) =>
+        json({ version: version({ version: read().base_version + 1, sha: HASH('9') }) }, 201),
+    })
+    const { container, router, user } = renderApp('/instructions/a')
+    await screen.findByRole('heading', { name: /Alpha/ })
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    expect(editorView(container).state.doc.toString()).toBe('alpha body')
+
+    await router.navigate({ to: '/instructions/$slug', params: { slug: 'b' } })
+    await screen.findByRole('heading', { name: /Beta/ })
+    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe('beta body'))
+    expect(editorView(container).state.doc.toString()).toBe('beta body')
+
+    typeInto(editorView(container), '!')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Saved version 6.')).toBeTruthy()
+    const post = mock.calls.find((c) => c.method === 'POST')
+    expect(post!.path).toBe('/api/v1/instructions/b/versions')
+    expect(JSON.parse(post!.text)).toEqual({ body: 'beta body!', base_version: 5 })
+  })
+
+  it('on a 409 stale_version whose refetch fails, shows the refetch error and says the draft is kept', async () => {
+    let gets = 0
+    mockApi({
+      'GET /api/v1/instructions/:slug': () => {
+        gets++
+        if (gets > 1) return problem(500, 'internal', 'the database is unavailable')
+        return detail(fragment({ current_version: 2 }), version({ version: 2 }), 'mine')
+      },
+      'POST /api/v1/instructions/:slug/versions': () =>
+        problem(409, 'stale_version', 'base_version 2 is stale; the current version is 3'),
+    })
+    const { container, user } = renderApp('/instructions/rules')
+    await screen.findByRole('heading', { name: /House rules/ })
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    const view = editorView(container)
+    typeInto(view, ', edited')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert').map((n) => n.textContent)
+      expect(alerts.join('\n')).toContain('Someone else saved a newer version while you were editing. Your text is still here.')
+      expect(alerts.join('\n')).toContain('the database is unavailable')
+    })
+    // The draft is unchanged and can still be saved.
+    expect(view.state.doc.toString()).toBe('mine, edited')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy())
+  })
 })
 
 describe('preview', () => {
@@ -274,7 +337,9 @@ describe('preview', () => {
     // 29,000 bytes of body + the markers is under 32 KiB but past the 28 KiB warning line.
     previewMock('x'.repeat(29000))
     const first = renderApp('/instructions/rules?tab=preview')
-    expect(await screen.findByText(/Close to Codex's 32 KiB limit/)).toBeTruthy()
+    const warn = await screen.findByText(/Close to Codex's 32 KiB limit/)
+    // 29,000 bytes of body + the block markers and newlines = 29,042 bytes, in binary units: "28.4 KiB of 32 KiB".
+    expect(warn.textContent).toContain('(28.4 KiB of 32 KiB)')
     first.unmount()
     vi.unstubAllGlobals()
 
@@ -285,10 +350,16 @@ describe('preview', () => {
 })
 
 describe('history', () => {
-  it('compares two versions by fetching their blobs and renders a merge view', async () => {
-    const mock = mockApi({
+  const texts: Record<string, string> = {
+    a: 'one\ntwo\n',
+    b: 'one\ntwo\nthree\n',
+    c: 'three\n',
+  }
+
+  function versionsMock(blobHandler?: (hex: string) => Response) {
+    return mockApi({
       'GET /api/v1/instructions/:slug': () =>
-        detail(fragment({ current_version: 3 }), version({ version: 3 }), 'three'),
+        detail(fragment({ slug: 'rules', current_version: 3 }), version({ version: 3 }), 'three'),
       'GET /api/v1/instructions/:slug/versions': () =>
         json({
           versions: [
@@ -298,18 +369,83 @@ describe('history', () => {
           ],
         }),
       'GET /api/v1/blobs/:sha256': ({ params }) => {
-        const text = params.sha256 === 'a'.repeat(64) ? 'one\ntwo\n' : 'three\n'
-        return bytes(new TextEncoder().encode(text))
+        if (blobHandler) return blobHandler(params.sha256)
+        const letter = params.sha256[0]
+        return bytes(new TextEncoder().encode(texts[letter] ?? ''))
       },
     })
+  }
+
+  it('opening History fetches only the two compared blobs and renders a merge view', async () => {
+    const mock = versionsMock()
     const { container, user } = renderApp('/instructions/rules?tab=history')
     expect(await screen.findByText('first')).toBeTruthy()
+    // Defaults: v2 against v3 (the previous version and the current one).
+    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    expect(mock.calls.filter((c) => c.path.startsWith('/api/v1/blobs/')).map((c) => c.path).sort()).toEqual([
+      `/api/v1/blobs/${'b'.repeat(64)}`,
+      `/api/v1/blobs/${'c'.repeat(64)}`,
+    ])
     await user.selectOptions(screen.getByLabelText('Compare'), '1')
-    await user.selectOptions(screen.getByLabelText('with'), '3')
     await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
     const blobGets = mock.calls.filter((c) => c.path.startsWith('/api/v1/blobs/')).map((c) => c.path)
     expect(blobGets).toContain(`/api/v1/blobs/${'a'.repeat(64)}`)
     expect(blobGets).toContain(`/api/v1/blobs/${'c'.repeat(64)}`)
+    // v2 and v3 were already fetched; v1 is fetched by the compare, not by the list.
+    expect(blobGets.filter((p) => p === `/api/v1/blobs/${'a'.repeat(64)}`)).toHaveLength(1)
+  })
+
+  it('"Load into editor" fetches the version on click and puts its text in the editor', async () => {
+    const mock = versionsMock()
+    const { container, user, router } = renderApp('/instructions/rules?tab=history')
+    expect(await screen.findByText('first')).toBeTruthy()
+    // Let the compare fetch its two blobs first, then look at what "Load into editor" on v1 adds.
+    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    const before = mock.calls.filter((c) => c.path === `/api/v1/blobs/${'a'.repeat(64)}`).length
+    expect(before).toBe(0)
+
+    const row = screen.getByText('first').closest('tr')!
+    await user.click(within(row).getByRole('button', { name: 'Load into editor' }))
+    await waitFor(() =>
+      expect(mock.calls.filter((c) => c.path === `/api/v1/blobs/${'a'.repeat(64)}`).length).toBe(1),
+    )
+    await waitFor(() => expect(router.state.location.search).not.toEqual(expect.objectContaining({ tab: 'history' })))
+    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe(texts.a))
+  })
+
+  it('shows an error when a version\'s blob is missing', async () => {
+    versionsMock((hex) => (hex[0] === 'a' ? problem(404, 'not_found', 'no such blob') : bytes(new TextEncoder().encode('x\n'))))
+    const { user } = renderApp('/instructions/rules?tab=history')
+    expect(await screen.findByText('first')).toBeTruthy()
+    const row = screen.getByText('first').closest('tr')!
+    await user.click(within(row).getByRole('button', { name: 'Load into editor' }))
+    expect(await screen.findByText('no such blob')).toBeTruthy()
+  })
+
+  it('shows an error instead of loading a version that is not UTF-8 text', async () => {
+    // Only v1 is corrupt; the compare (v2 vs v3) still works, so the message comes from the row click alone.
+    versionsMock((hex) => {
+      if (hex[0] === 'a') return bytes(new Uint8Array([0xc3, 0x28]))
+      return bytes(new TextEncoder().encode(hex[0] === 'b' ? 'x\n' : 'x\ny\n'))
+    })
+    const { container, router, user } = renderApp('/instructions/rules?tab=history')
+    expect(await screen.findByText('first')).toBeTruthy()
+    await waitFor(() => expect(container.querySelector('.cm-mergeView')).toBeTruthy())
+    const row = screen.getByText('first').closest('tr')!
+    await user.click(within(row).getByRole('button', { name: 'Load into editor' }))
+    expect(await screen.findByText(/This version isn’t UTF-8 text/)).toBeTruthy()
+    // It stays on History and the draft was not replaced.
+    expect(router.state.location.search).toEqual(expect.objectContaining({ tab: 'history' }))
+    await user.click(screen.getByRole('tab', { name: /Edit/ }))
+    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe('three'))
+  })
+
+  it('shows an error in the compare view when a compared version is not UTF-8 text', async () => {
+    versionsMock((hex) => (hex[0] === 'c' ? bytes(new Uint8Array([0x00, 0x01])) : bytes(new TextEncoder().encode('x\n'))))
+    const { container } = renderApp('/instructions/rules?tab=history')
+    expect(await screen.findByText('first')).toBeTruthy()
+    expect(await screen.findByText(/This version isn’t UTF-8 text/)).toBeTruthy()
+    expect(container.querySelector('.cm-mergeView')).toBeNull()
   })
 })
 
@@ -372,6 +508,52 @@ describe('archive with step-up', () => {
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByText(/This fragment is archived/)).toBeNull()
     expect(mock.calls.filter((c) => c.method === 'DELETE')).toHaveLength(1)
+  })
+})
+
+describe('settings', () => {
+  function settingsMock(initial: { title?: string; targets?: string[] | null } = {}) {
+    let current = fragment({ title: initial.title ?? 'House rules', targets: initial.targets ?? null, current_version: 2 })
+    const mock = mockApi({
+      'GET /api/v1/instructions/:slug': () =>
+        detail(current, version({ version: 2 }), 'Be kind.'),
+      'PATCH /api/v1/instructions/:slug': ({ json: read }) => {
+        current = { ...current, ...read() }
+        return json({ instruction: current })
+      },
+    })
+    return mock
+  }
+
+  it('sends only the title when only the title changed', async () => {
+    const mock = settingsMock()
+    const { user } = renderApp('/instructions/rules?tab=settings')
+    await screen.findByRole('heading', { name: /House rules/ })
+    // Nothing changed: Save is disabled.
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+    await user.clear(screen.getByLabelText('Title'))
+    await user.type(screen.getByLabelText('Title'), 'New')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      const patch = mock.calls.find((c) => c.method === 'PATCH')
+      expect(patch).toBeTruthy()
+      expect(patch!.path).toBe('/api/v1/instructions/rules')
+      expect(JSON.parse(patch!.text)).toEqual({ title: 'New' })
+    })
+    expect(await screen.findByRole('status').then((n) => n.textContent)).toBe('Saved')
+  })
+
+  it('sends only the targets when only the scope changed', async () => {
+    const mock = settingsMock({ targets: ['opencode'] })
+    const { user } = renderApp('/instructions/rules?tab=settings')
+    await screen.findByRole('heading', { name: /House rules/ })
+    await user.click(screen.getByLabelText('Claude Code'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      const patch = mock.calls.find((c) => c.method === 'PATCH')
+      expect(patch).toBeTruthy()
+      expect(JSON.parse(patch!.text)).toEqual({ targets: ['opencode', 'claude-code'] })
+    })
   })
 })
 
