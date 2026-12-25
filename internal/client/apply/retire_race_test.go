@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,9 +22,9 @@ func asideEntries(t *testing.T, path string) []string {
 	return matches
 }
 
-// TestRetireVerifiesTheRenamedCopy: by the time Verify runs, the original path is gone and the check runs on a
-// hidden renamed copy in the same directory; a successful retire removes it, backs up the original path, and
-// leaves no aside entries behind.
+// TestRetireVerifiesTheRenamedCopy: Verify runs first on the path itself, before anything is touched, and then
+// again on a hidden renamed copy in the same directory (the original path gone); a successful retire removes it,
+// backs up the original path, and leaves no aside entries behind.
 func TestRetireVerifiesTheRenamedCopy(t *testing.T) {
 	h := newHarness(t)
 	path := h.p("old/notes.md")
@@ -31,16 +32,24 @@ func TestRetireVerifiesTheRenamedCopy(t *testing.T) {
 	h.sb.WriteFile(t, path, content)
 	h.plan()
 
-	var verified bool
+	var calls []string
+	verified := false
 	out := h.retire(apply.Retirement{
 		Target: applytest.FakeName, Path: path, Label: "instructions", ReplacedBy: applytest.FakeName,
 		Verify: func(src string) (bool, string, error) {
+			calls = append(calls, src)
+			if got := string(mustRead(t, src)); got != content {
+				t.Errorf("src content = %q, want %q", got, content)
+			}
+			if len(calls) == 1 {
+				if src != path {
+					t.Errorf("first Verify on %q, want the path itself", src)
+				}
+				return true, "", nil
+			}
 			verified = true
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
-				t.Errorf("during Verify the original path exists (err = %v), want it renamed away", err)
-			}
-			if src == path {
-				t.Errorf("src = original path %q, want the renamed copy", src)
+				t.Errorf("during the second Verify the original path exists (err = %v), want it renamed away", err)
 			}
 			if filepath.Dir(src) != filepath.Dir(path) {
 				t.Errorf("src dir = %q, want the same directory as the original %q", filepath.Dir(src), filepath.Dir(path))
@@ -49,17 +58,14 @@ func TestRetireVerifiesTheRenamedCopy(t *testing.T) {
 			if !strings.HasPrefix(base, ".") || !strings.Contains(base, ".quiver-retire-") {
 				t.Errorf("src base = %q, want a hidden .quiver-retire- name", base)
 			}
-			if got := string(mustRead(t, src)); got != content {
-				t.Errorf("src content = %q, want %q", got, content)
-			}
 			return true, "", nil
 		},
 	})
 	if len(out) != 1 {
 		t.Fatalf("outcomes = %+v, want 1", out)
 	}
-	if !verified {
-		t.Fatal("Verify wasn't called")
+	if !verified || len(calls) != 2 {
+		t.Fatalf("Verify calls = %v, want the path, then the renamed copy", calls)
 	}
 	if o := out[0]; o.Err != nil || !o.Done || o.Change.Action != apply.ActionRetire {
 		t.Fatalf("outcome = %+v, want done retire", o)
@@ -130,19 +136,30 @@ func TestRetireMismatchPutsItBack(t *testing.T) {
 	}
 }
 
-// TestRetireDoesNotClobberNewFile: if something new appears at the path while Verify runs and the check fails,
-// the new file stays untouched and the original remains in the aside copy (reported in the error).
+// TestRetireDoesNotClobberNewFile: if something new appears at the path while the renamed copy is checked and
+// the check fails, the new file stays untouched, and the renamed copy isn't left lying around: it goes into the
+// backup set under its own name, and the error says so.
 func TestRetireDoesNotClobberNewFile(t *testing.T) {
 	h := newHarness(t)
 	path := h.p("old/doc.md")
 	const original = "original content\n"
+	const changed = "changed after the first check\n"
 	h.sb.WriteFile(t, path, original)
 	h.plan()
 	const newContent = "new user file\n"
 
+	n := 0
 	out := h.retire(apply.Retirement{
 		Target: applytest.FakeName, Path: path, Label: "instructions", ReplacedBy: applytest.FakeName,
-		Verify: func(string) (bool, string, error) {
+		Verify: func(src string) (bool, string, error) {
+			n++
+			if n == 1 {
+				return true, "", nil
+			}
+			// The renamed copy: someone changed it and put a new file at the path.
+			if err := os.WriteFile(src, []byte(changed), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			h.sb.WriteFile(t, path, newContent)
 			return false, "changed", nil
 		},
@@ -151,18 +168,25 @@ func TestRetireDoesNotClobberNewFile(t *testing.T) {
 		t.Fatalf("outcomes = %+v, want 1", out)
 	}
 	o := out[0]
-	if o.Err == nil || !strings.Contains(o.Err.Error(), "appeared") || o.Done {
-		t.Errorf("outcome = %+v, want an error mentioning appeared", o)
+	if o.Err == nil || !strings.Contains(o.Err.Error(), "appeared") || !strings.Contains(o.Err.Error(), "backed up") || o.Done {
+		t.Errorf("outcome = %+v, want an error saying something appeared and what was there is backed up", o)
 	}
 	if got := h.sb.ReadFile(t, path); got != newContent {
 		t.Errorf("new file at the path = %q, want it untouched (%q)", got, newContent)
 	}
-	left := asideEntries(t, path)
-	if len(left) != 1 {
-		t.Fatalf("aside entries = %v, want exactly one holding the original", left)
+	if left := asideEntries(t, path); len(left) != 0 {
+		t.Fatalf("aside entries = %v, want none (no orphan)", left)
 	}
-	if got := string(mustRead(t, left[0])); got != original {
-		t.Errorf("aside content = %q, want the original %q", got, original)
+	dirs := h.backupDirs()
+	if len(dirs) != 1 {
+		t.Fatalf("backup directories = %v, want 1", dirs)
+	}
+	var stored []string
+	for _, e := range readBackupIndex(t, dirs[0]) {
+		stored = append(stored, string(mustRead(t, filepath.Join(dirs[0], e.Stored))))
+	}
+	if !slices.Contains(stored, original) || !slices.Contains(stored, changed) {
+		t.Errorf("backed up = %q, want the original (before the rename) and the changed renamed copy", stored)
 	}
 }
 
@@ -204,8 +228,8 @@ func TestRetireLeaveKeepsBlock(t *testing.T) {
 	}
 }
 
-// TestRetirePreserveFailurePutsBack: when Preserve fails after the backup, the path is renamed back and the
-// failure is reported.
+// TestRetirePreserveFailurePutsBack: when Preserve fails after the backup, the path is never renamed (Preserve
+// runs before the rename) and the failure is reported.
 func TestRetirePreserveFailurePutsBack(t *testing.T) {
 	h := newHarness(t)
 	path := h.p("old/preserve.md")

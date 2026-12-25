@@ -2,6 +2,8 @@ package importer
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,12 +29,14 @@ const (
 
 // Original is one original import took over.
 type Original struct {
-	Path   string    `json:"path"`   // where it was
-	Kind   string    `json:"kind"`   // file, skill (a directory) or link
-	Action string    `json:"action"` // retire or adopt
-	Target string    `json:"target"`
-	Stored string    `json:"stored"` // its copy, relative to the originals directory
-	Hash   string    `json:"hash"`   // what it held (as in RetireEntry.Hash), when known
+	Path   string `json:"path"`   // where it was
+	Kind   string `json:"kind"`   // file, skill (a directory) or link
+	Action string `json:"action"` // retire or adopt
+	Target string `json:"target"`
+	Stored string `json:"stored"` // its copy, relative to the originals directory
+	Hash   string `json:"hash"`   // what it held (as in RetireEntry.Hash), when known
+	// Digest is of the stored copy (digestOf), checked before it's put back.
+	Digest string    `json:"digest"`
 	Time   time.Time `json:"time"`
 }
 
@@ -76,9 +80,17 @@ func (o *Originals) Save() error {
 }
 
 // Keep copies src (the original, or where the switch-over renamed it) into the record as the original of e.Path,
-// and saves the index. A path kept again replaces its earlier entry's place in the list but keeps both copies'
-// order: the newest is restored.
+// checks the copy against e.Hash (a file or skill), and saves the index. Keeping the same original again (same
+// path, action and hash, its copy intact) does nothing, so a retire finished after a crash records it once.
+// Otherwise a path kept again gets a second entry: the newest is restored.
 func (o *Originals) Keep(e Original, src string) error {
+	if e.Hash != "" {
+		for _, it := range o.Items {
+			if it.Path == e.Path && it.Action == e.Action && it.Hash == e.Hash && o.intact(it) == nil {
+				return nil
+			}
+		}
+	}
 	if err := fsx.MkdirAll(filepath.Join(o.dir, OriginalsDir), 0o700); err != nil {
 		return err
 	}
@@ -91,7 +103,15 @@ func (o *Originals) Keep(e Original, src string) error {
 	if err := fsx.CopyTree(src, dst); err != nil {
 		return fmt.Errorf("keeping the original of %s: %w", e.Path, err)
 	}
-	e.Stored = stored
+	if err := matchesHash(e, dst); err != nil {
+		_ = fsx.RemoveAll(filepath.Dir(dst))
+		return fmt.Errorf("keeping the original of %s: %w", e.Path, err)
+	}
+	digest, err := digestOf(dst)
+	if err != nil {
+		return fmt.Errorf("keeping the original of %s: %w", e.Path, err)
+	}
+	e.Stored, e.Digest = stored, digest
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
@@ -156,8 +176,8 @@ func (o *Originals) restoreOne(it Original, occupiedByQuiver func(string) bool) 
 	if !fsx.Within(filepath.Join(o.dir, OriginalsDir), src) {
 		return errors.New("its copy isn't inside the originals directory")
 	}
-	if _, err := os.Lstat(src); err != nil {
-		return fmt.Errorf("its copy is missing: %w", err)
+	if err := o.intact(it); err != nil {
+		return err
 	}
 	fi, err := os.Lstat(it.Path)
 	switch {
@@ -175,4 +195,100 @@ func (o *Originals) restoreOne(it Original, occupiedByQuiver func(string) bool) 
 		return err
 	}
 	return fsx.CopyTree(src, it.Path)
+}
+
+// intact checks an entry's stored copy: it exists, still has the digest taken when it was kept, and (a file or
+// skill) holds what was imported.
+func (o *Originals) intact(it Original) error {
+	src := filepath.Join(o.dir, OriginalsDir, it.Stored)
+	if !fsx.Within(filepath.Join(o.dir, OriginalsDir), src) {
+		return errors.New("its copy isn't inside the originals directory")
+	}
+	if _, err := os.Lstat(src); err != nil {
+		return fmt.Errorf("its copy is missing: %w", err)
+	}
+	if it.Digest == "" {
+		return fmt.Errorf("its copy %s can't be checked (no digest recorded); left alone", src)
+	}
+	got, err := digestOf(src)
+	if err != nil {
+		return fmt.Errorf("checking its copy %s: %w", src, err)
+	}
+	if got != it.Digest {
+		return fmt.Errorf("its copy %s changed since it was kept; left alone", src)
+	}
+	if err := matchesHash(it, src); err != nil {
+		return fmt.Errorf("its copy %s: %w; left alone", src, err)
+	}
+	return nil
+}
+
+// matchesHash checks a copy of a file or skill against the hash import recorded for it (links and entries without
+// a hash have only the digest).
+func matchesHash(it Original, path string) error {
+	if it.Hash == "" || (it.Kind != "file" && it.Kind != "skill") {
+		return nil
+	}
+	ok, _, err := RetireEntry{Kind: it.Kind, Hash: it.Hash}.unchangedAt(path)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("it doesn't hold what was imported")
+	}
+	return nil
+}
+
+// digestOf is a SHA-256 over a file, symlink or directory tree as stored: every entry's relative path, type and
+// permissions, and its content (a file's bytes, a link's target), in lexical order, without following links. A
+// directory is read through a root opened on it, so nothing swapped in during the walk leads outside it.
+func digestOf(path string) (string, error) {
+	h := sha256.New()
+	entry := func(rel string, mode fs.FileMode, readlink func() (string, error), read func() ([]byte, error)) error {
+		_, _ = fmt.Fprintf(h, "%q %v\n", rel, mode) // a hash never fails to write
+		switch {
+		case mode&fs.ModeSymlink != 0:
+			t, err := readlink()
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(h, "-> %q\n", t)
+		case mode.IsRegular():
+			b, err := read()
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(h, "%d %x\n", len(b), sha256.Sum256(b))
+		}
+		return nil
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !fi.IsDir() {
+		err = entry(".", fi.Mode(), func() (string, error) { return os.Readlink(path) },
+			func() ([]byte, error) { return os.ReadFile(path) }) // #nosec G304 -- quiver's own copy
+	} else {
+		root, rerr := os.OpenRoot(path)
+		if rerr != nil {
+			return "", rerr
+		}
+		defer func() { _ = root.Close() }()
+		err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			return entry(rel, info.Mode(), func() (string, error) { return root.Readlink(rel) },
+				func() ([]byte, error) { return root.ReadFile(rel) })
+		})
+	}
+	if err != nil {
+		return "", err
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }

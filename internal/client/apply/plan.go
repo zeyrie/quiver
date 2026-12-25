@@ -110,6 +110,9 @@ type Engine struct {
 	// ShareBackups makes every Apply and Retire on this engine back up into one directory (import's
 	// switch-over: apply, retire, apply). Otherwise each Apply gets its own.
 	ShareBackups bool
+	// AfterRetireRename, for tests, runs right after Retire renamed a path aside: a panic there is a crash at
+	// the worst moment.
+	AfterRetireRename func(aside string)
 
 	editors map[string]ConfigEditor
 	roots   map[string][]string
