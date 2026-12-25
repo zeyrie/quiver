@@ -261,6 +261,8 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 	sk1, sk2, gh, ghp, xox, glp := randPart(40), randPart(35), randPart(36), randPart(40), randPart(30), randPart(30)
 	ak := strings.ToUpper(randPart(16))
 	bearer, basic, urlPass, hi, query, jwtA, jwtB, jwtC := randPart(32), randPart(24), randPart(20), randPart(32), randPart(24), randPart(16), randPart(16), randPart(24)
+	// Lower-case first letter so neither is all-caps (an environment variable name to the argument rule).
+	arg1, arg2 := "a"+randText(15)+suffix, "b"+randText(15)+suffix
 	secrets := []secretValue{
 		{"qv_dev_" + qToken, qToken},
 		{"sk-proj-" + sk1, sk1},
@@ -277,6 +279,8 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 		{hi, hi},
 		{"https://example.com/cb?token=" + query, query},
 		{"eyJ" + jwtA + ".eyJ" + jwtB + "." + jwtC, jwtC},
+		{arg1, arg1},
+		{arg2, arg2},
 	}
 	v := func(i int) string { return secrets[i].value }
 	ocJSON := filepath.Join(tp.OpenCodeConfigDir(), "opencode.json")
@@ -284,7 +288,7 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 	claudeJSON := tp.ClaudeJSON()
 	settings := filepath.Join(tp.ClaudeDir(), "settings.json")
 	codex := filepath.Join(tp.CodexDir(), "config.toml")
-	sb.WriteFile(t, ocJSON, `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"`+v(1)+`"}},"b":{"headers":{"Authorization":"`+v(9)+`"}}}}`)
+	sb.WriteFile(t, ocJSON, `{"command":["npx","-y","srv","--api-key","`+v(15)+`","--token=`+v(16)+`"],"mcp":{"a":{"environment":{"NOTES_TOKEN":"`+v(1)+`"}},"b":{"headers":{"Authorization":"`+v(9)+`"}}}}`)
 	sb.WriteFile(t, ocJSONC, `{"mcp":{"c":{"environment":{"TOKEN":"`+v(0)+`"}}},"k":"`+v(2)+`","u":"`+v(13)+`"}`)
 	sb.WriteFile(t, claudeJSON, `{"mcpServers":{"x":{"env":{"Y":"`+v(3)+`"},"Authorization":"`+v(12)+`"}}}`)
 	sb.WriteFile(t, settings, `{"env":{"Z":"`+v(4)+`","H":"`+v(10)+`"},"jwt":"`+v(14)+`"}`)
@@ -300,6 +304,8 @@ func writeSecretFixture(t *testing.T, sb *clienttest.Sandbox, tp targetkit.Paths
 		{codex, "a.k", KindPrivateKey},
 		{codex, "a.u", KindAccessToken},
 		{codex, "a.v", KindAccessToken},
+		{ocJSON, "command.#4", KindArgument},
+		{ocJSON, "command.#5", KindArgument},
 		{ocJSON, "mcp.a.environment.NOTES_TOKEN", KindAPIKey},
 		{ocJSON, "mcp.b.headers.Authorization", KindBearerHeader},
 		{ocJSONC, "k", KindAPIKey},
@@ -329,7 +335,7 @@ func TestSecretsNeverLeak(t *testing.T) {
 		}
 	}
 	c := SecretsCheck(sb.Paths.Home, found, problems)
-	if c.Status != StatusProblem || c.Summary != "15 plain-text secrets found in 5 files" {
+	if c.Status != StatusProblem || c.Summary != "17 plain-text secrets found in 5 files" {
 		t.Errorf("check = %s %q", c.Status, c.Summary)
 	}
 	kinds := map[string]bool{}
@@ -518,8 +524,6 @@ func TestClassifyFalsePositives(t *testing.T) {
 		{"hotkey", "hotkey", randText(32)},
 		{"keyboard", "keyboard", randText(32)},
 		{"keymap", "keymap", randText(32)},
-		{"uuid value", "token", "550e8400-e29b-41d4-a716-446655440000"},
-		{"lowercase hex value", "token", randHex(40)},
 		{"short argument value", "args", "--token"},
 	}
 	for _, tc := range neg {
@@ -533,10 +537,60 @@ func TestClassifyFalsePositives(t *testing.T) {
 			t.Errorf("classify(%q, random) = %q, %v; want %q", key, kind, ok, KindHighEntropy)
 		}
 	}
-	// A value that is a UUID or lowercase hex is not a secret even under a secret-looking key.
-	// (Covered above with "token"; here a random 32-char value under the same key still is.)
 	if _, ok := classify("token", randText(32)); !ok {
 		t.Error("a random value under token was not reported")
+	}
+}
+
+// TestExclusionsByLastWord (S2): the UUID and lower-case hex value skips, and the hash/id key skip, apply only
+// when the key's last word is a hash/id word; a UUID or hex value under a secret-looking key is a finding.
+func TestExclusionsByLastWord(t *testing.T) {
+	hex32 := randHex(40)
+	hex64 := randHex(64)
+	uuid := func() string {
+		h := randHex(32)
+		return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+	}()
+	// Findings.
+	for _, tc := range []struct{ name, key, value string }{
+		{"hex under DD_API_KEY", "DD_API_KEY", hex32},
+		{"hex under api_key", "api_key", hex32},
+		{"uuid under X_API_KEY", "X_API_KEY", uuid},
+		{"uuid under token", "token", uuid},
+		{"high entropy under token_valid", "token_valid", randText(32)},
+		{"high entropy under api_key_valid", "api_key_valid", randText(32)},
+		{"high entropy under apiKeyValid", "apiKeyValid", randText(32)},
+	} {
+		if kind, ok := classify(tc.key, tc.value); !ok || kind != KindHighEntropy {
+			t.Errorf("%s: classify(%q, …) = %q, %v; want %q", tc.name, tc.key, kind, ok, KindHighEntropy)
+		}
+	}
+	// Not findings: hash/id values under hash/id keys and keys ending in a hash/id word.
+	for _, tc := range []struct{ name, key, value string }{
+		{"commit_sha", "commit_sha", hex32},
+		{"request_id", "request_id", uuid},
+		{"token_id", "token_id", uuid},
+		{"checksum", "checksum", hex64},
+		{"tokenHash", "tokenHash", uuid},
+		{"api_key_sha256", "api_key_sha256", hex64},
+		{"revision_id", "revision_id", uuid},
+		{"digest", "digest", hex64},
+		{"etag", "etag", hex32},
+	} {
+		if kind, ok := classify(tc.key, tc.value); ok {
+			t.Errorf("%s: classify(%q, …) = %q, want no finding", tc.name, tc.key, kind)
+		}
+	}
+	// A high-entropy value under a hash/id key isn't a secret-looking field either.
+	for _, key := range []string{"token_id", "tokenHash", "api_key_sha256", "request_id"} {
+		if kind, ok := classify(key, randText(32)); ok {
+			t.Errorf("classify(%q, random) = %q, want no finding", key, kind)
+		}
+	}
+	// A UUID can't reach entropy 3.5 on its own; one under a secret-looking key is still reported.
+	allZeroUUID := "00000000-0000-0000-0000-000000000000"
+	if _, ok := classify("token", allZeroUUID); ok {
+		t.Error("a zero UUID was reported")
 	}
 }
 

@@ -400,14 +400,37 @@ func envName(value string) bool {
 // secretField matches normalised key names that usually hold a credential.
 var secretFieldWords = []string{"token", "secret", "password", "passwd", "passphrase", "apikey", "accesskey", "privatekey", "authorization", "credential", "bearer"}
 
+// hashKeyWords are last key words whose values name a hash, id or revision rather than a secret: values under
+// them are never reported by the entropy rule, and such a key doesn't make a value secret by itself. Only the
+// last word counts: token_id and tokenHash don't, token_valid and api_key_valid do.
+var hashKeyWords = map[string]bool{
+	"hash": true, "digest": true, "commit": true, "checksum": true, "sha": true, "sha1": true, "sha256": true,
+	"sha512": true, "id": true, "uuid": true, "etag": true, "rev": true, "revision": true,
+}
+
+// lastKeyWord is the lower-cased last word of key (keyWords), or "".
+func lastKeyWord(key string) string {
+	words := keyWords(key)
+	if len(words) == 0 {
+		return ""
+	}
+	return strings.ToLower(words[len(words)-1])
+}
+
+// hashKey reports whether key's last word is a hash/id word (hashKeyWords).
+func hashKey(key string) bool { return hashKeyWords[lastKeyWord(key)] }
+
 // secretKey reports whether key (the last object key the value is under) looks like it holds a credential:
 // lower-case, with "_", "-" and "." removed, it contains a secret word, or one of its words (split at
 // separators and camelCase boundaries) is "key" (key, apiKey, api_key, x-api-key, signingKey: not monkey,
-// hotkey, keyboard or keymap). Keys that name a hash, id, uuid or a public key never hold a private secret.
+// hotkey, keyboard or keymap). Keys whose last word is a hash/id word (token_id, tokenHash, api_key_sha256)
+// and keys naming a public key never hold a private secret.
 func secretKey(key string) bool {
 	k := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
-	if strings.HasSuffix(k, "hash") || strings.HasSuffix(k, "id") || strings.HasSuffix(k, "uuid") ||
-		k == "pubkey" || (strings.HasPrefix(k, "public") && strings.HasSuffix(k, "key")) {
+	if k == "pubkey" || (strings.HasPrefix(k, "public") && strings.HasSuffix(k, "key")) {
+		return false
+	}
+	if hashKey(key) {
 		return false
 	}
 	for _, w := range secretFieldWords {
@@ -469,7 +492,7 @@ func classify(key, value string) (kind string, ok bool) {
 		return KindURLQuery, true
 	}
 	// 3. High entropy in a secret-looking field.
-	if secretKey(key) && highEntropyEntitled(value) {
+	if secretKey(key) && highEntropyEntitled(key, value) {
 		return KindHighEntropy, true
 	}
 	return "", false
@@ -606,14 +629,18 @@ var (
 	hexValue  = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
-// highEntropyEntitled reports whether value could be a high-entropy secret in a secret-looking field: length ≥
-// 20, no whitespace, no "://", not a path, not an env var name, not a placeholder, not a UUID or lower-case
-// hex, at least 2 of lower/upper/digit, and Shannon entropy ≥ 3.5 bits per character.
-func highEntropyEntitled(value string) bool {
+// highEntropyEntitled reports whether value could be a high-entropy secret in a secret-looking field under
+// key. Every value needs: length ≥ 20, no whitespace, no "://", not a path ("/", "~/", "./"), not an env var
+// name, at least 6 distinct characters, not a placeholder, no angle brackets.
+//
+// A UUID or a pure lower-case hex value is a finding only under a secret-looking key whose last word isn't a
+// hash/id word (hashKey): under commit_sha, request_id or token_id it's a hash or id (not a finding), while
+// under api_key or token it is. A UUID then counts as a finding directly (its punctuation can keep the
+// character entropy below 3.5); lower-case hex counts as having its two character classes (lower, digit) and
+// still needs Shannon entropy ≥ 3.5 bits per character. Any other value needs at least 2 of lower/upper/digit
+// and Shannon entropy ≥ 3.5 bits per character.
+func highEntropyEntitled(key, value string) bool {
 	if len(value) < 20 {
-		return false
-	}
-	if uuidValue.MatchString(value) || hexValue.MatchString(value) {
 		return false
 	}
 	for _, r := range value {
@@ -637,6 +664,12 @@ func highEntropyEntitled(value string) bool {
 		if r == '<' || r == '>' {
 			return false
 		}
+	}
+	if uuidValue.MatchString(value) {
+		return !hashKey(key)
+	}
+	if hexValue.MatchString(value) {
+		return !hashKey(key) && entropy(value) >= 3.5
 	}
 	var hasLower, hasUpper, hasDigit bool
 	for _, r := range value {

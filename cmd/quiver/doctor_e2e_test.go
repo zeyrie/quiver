@@ -643,6 +643,9 @@ func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFinding
 	query := randPart(24)
 	jwt := "eyJ" + randPart(16) + ".eyJ" + randPart(16) + "." + randPart(24)
 	xox := randPart(30)
+	// Command-line argument secrets: random values with the distinctive suffix, no known shape, lower-case
+	// first letter (an all-caps value would be an environment variable name to the argument rule).
+	arg1, arg2 := "a"+randPart(38), "b"+randPart(38)
 	secs = []leakSecret{
 		{"qv_dev_" + qToken, qToken},
 		{"sk-proj-" + sk, sk},
@@ -659,9 +662,11 @@ func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFinding
 		{"https://example.com/cb?token=" + query, query},
 		{jwt, jwt},
 		{"xoxb-" + xox, xox},
+		{arg1, arg1},
+		{arg2, arg2},
 	}
 	v := func(i int) string { return secs[i].value }
-	ocJSON := `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"` + v(1) + `"}},"b":{"headers":{"Authorization":"` + v(8) + `"}}}}`
+	ocJSON := `{"command":["npx","-y","srv","--api-key","` + v(15) + `","--token=` + v(16) + `"],"mcp":{"a":{"environment":{"NOTES_TOKEN":"` + v(1) + `"}},"b":{"headers":{"Authorization":"` + v(8) + `"}}}}`
 	ocJSONC := `{"mcp":{"c":{"environment":{"TOKEN":"` + v(0) + `"}}},"k":"` + v(2) + `","u":"` + v(12) + `"}`
 	claudeJSON := `{"mcpServers":{"x":{"env":{"Y":"` + v(3) + `"},"Authorization":"` + v(11) + `"}}}`
 	settings := `{"env":{"H":"` + v(9) + `"},"jwt":"` + v(13) + `"}`
@@ -759,6 +764,8 @@ func TestDoctorSecretsLeak(t *testing.T) {
 		{"~/.codex/config.toml", "a.u", doctor.KindAccessToken},
 		{"~/.codex/config.toml", "a.v", doctor.KindAccessToken},
 		{"~/.codex/config.toml", "a.w", doctor.KindAccessToken},
+		{"~/.config/opencode/opencode.json", "command.#4", doctor.KindArgument},
+		{"~/.config/opencode/opencode.json", "command.#5", doctor.KindArgument},
 		{"~/.config/opencode/opencode.json", "mcp.a.environment.NOTES_TOKEN", doctor.KindAPIKey},
 		{"~/.config/opencode/opencode.json", "mcp.b.headers.Authorization", doctor.KindBearerHeader},
 		{"~/.config/opencode/opencode.jsonc", "k", doctor.KindAPIKey},
@@ -783,11 +790,11 @@ func TestDoctorSecretsLeak(t *testing.T) {
 	}
 
 	// The main document (doctor --json --fix, before the malformed config): the secrets check holds exactly the
-	// 15 plain_text_secret findings and nothing else.
+	// 17 plain_text_secret findings (including the two command-line arguments) and nothing else.
 	assertPlain("main", mainFindings, want)
 
 	// The final document: settings.json is now malformed, so its two findings are gone and one unreadable_config
-	// warning for it comes first; the other 13 plain_text_secret findings are unchanged, and nothing else.
+	// warning for it comes first; the other 15 plain_text_secret findings are unchanged, and nothing else.
 	expected := make([]wantFinding, 0, len(want))
 	for _, w := range want {
 		if w.path != "~/.claude/settings.json" {
