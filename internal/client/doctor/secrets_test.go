@@ -10,9 +10,9 @@ import (
 func randText(n int) string {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	var b strings.Builder
-	max := big.NewInt(int64(len(alphabet)))
+	maxN := big.NewInt(int64(len(alphabet)))
 	for range n {
-		v, err := rand.Int(rand.Reader, max)
+		v, err := rand.Int(rand.Reader, maxN)
 		if err != nil {
 			panic(err)
 		}
@@ -25,9 +25,9 @@ func randText(n int) string {
 func randBase32(n int) string {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 	var b strings.Builder
-	max := big.NewInt(int64(len(alphabet)))
+	maxN := big.NewInt(int64(len(alphabet)))
 	for range n {
-		v, err := rand.Int(rand.Reader, max)
+		v, err := rand.Int(rand.Reader, maxN)
 		if err != nil {
 			panic(err)
 		}
@@ -40,9 +40,9 @@ func randBase32(n int) string {
 func randBase64(n int) string {
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 	var b strings.Builder
-	max := big.NewInt(int64(len(alphabet)))
+	maxN := big.NewInt(int64(len(alphabet)))
 	for range n {
-		v, err := rand.Int(rand.Reader, max)
+		v, err := rand.Int(rand.Reader, maxN)
 		if err != nil {
 			panic(err)
 		}
@@ -55,22 +55,13 @@ func randBase64(n int) string {
 func randHex(n int) string {
 	const alphabet = "0123456789abcdef"
 	var b strings.Builder
-	max := big.NewInt(int64(len(alphabet)))
+	maxN := big.NewInt(int64(len(alphabet)))
 	for range n {
-		v, err := rand.Int(rand.Reader, max)
+		v, err := rand.Int(rand.Reader, maxN)
 		if err != nil {
 			panic(err)
 		}
 		b.WriteByte(alphabet[v.Int64()])
 	}
 	return b.String()
-}
-
-// randBytes returns n random bytes (a key-shaped value).
-func randBytes(n int) []byte {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	return b
 }

@@ -88,22 +88,11 @@ const (
 	KindRetireLeftover      = "retire_leftover"
 	KindOriginals           = "originals"
 	KindPermissions         = "permissions"
-	KindPlainTextSecret     = "plain_text_secret"
+	KindPlainTextSecret     = "plain_text_secret" // #nosec G101 -- a finding kind, not a credential
 	KindUnreadableConfig    = "unreadable_config"
 	KindSyncRunning         = "sync_running"
 	KindOffline             = "offline"
 )
-
-// worst is the worst status among findings: problem, then warn, else ok. info never raises a status.
-func worst(fs []Finding) Status {
-	st := StatusOK
-	for _, f := range fs {
-		if rank(f.Status) > rank(st) {
-			st = f.Status
-		}
-	}
-	return st
-}
 
 // newCheck returns a check with an empty, non-nil findings list (JSON `[]`, never null).
 func newCheck(name, summary string) Check {

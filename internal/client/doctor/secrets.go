@@ -64,9 +64,9 @@ const maxConfigSize = 16 << 20
 const maxKeyPathBytes = 512
 
 // Kind sentences: exported so tests and docs use the same text. No product or vendor names.
-const (
-	KindQuiverToken   = "looks like a quiver token"
-	KindAPIKey        = "looks like an API key"
+const ( // #nosec G101 -- these are messages about secrets, not credentials
+	KindQuiverToken   = "looks like a quiver token" // #nosec G101 -- a message about a leaked token, not a credential
+	KindAPIKey        = "looks like an API key"     // #nosec G101 -- a message about a leaked key, not a credential
 	KindAccessToken   = "looks like an access token"
 	KindCloudKey      = "looks like a cloud access key"
 	KindPrivateKey    = "looks like a private key"

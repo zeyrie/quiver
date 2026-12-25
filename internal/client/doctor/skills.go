@@ -46,8 +46,8 @@ type skillEntry struct {
 	id       string
 	tool     string // the directory's tool (agents, claude-code, opencode, codex)
 	path     string // the path as found (tilde for display)
-	real     string // path with symlinks resolved
-	identity string // tree hash, or "path:" + real when it can't be read
+	realPath string // path with symlinks resolved
+	identity string // tree hash, or "path:" + realPath when it can't be read
 }
 
 // Skills scans the skill directories once (importer.ScanSkills) and reports, per tool that installed[tool]
@@ -74,15 +74,15 @@ func Skills(tp targetkit.Paths, own paths.Paths, installed map[string]bool) (*Sk
 		if !manifest.ValidSkillID(id) {
 			return
 		}
-		real := path
+		resolved := path
 		if r, err := filepath.EvalSymlinks(path); err == nil {
-			real = r
+			resolved = r
 		}
-		idn := "path:" + real
-		if h, reason := importer.SkillTree(real); reason == "" {
+		idn := "path:" + resolved
+		if h, reason := importer.SkillTree(resolved); reason == "" {
 			idn = h.Prefixed()
 		}
-		entries = append(entries, skillEntry{id: id, tool: dirTool[filepath.Clean(dir)], path: Tilde(home, path), real: real, identity: idn})
+		entries = append(entries, skillEntry{id: id, tool: dirTool[filepath.Clean(dir)], path: Tilde(home, path), realPath: resolved, identity: idn})
 	}
 	for _, g := range scan.Groups {
 		for _, v := range g.Variants {
@@ -90,11 +90,11 @@ func Skills(tp targetkit.Paths, own paths.Paths, installed map[string]bool) (*Sk
 				if !manifest.ValidSkillID(g.ID) {
 					continue
 				}
-				real := c.Path
+				resolved := c.Path
 				if r, err := filepath.EvalSymlinks(c.Path); err == nil {
-					real = r
+					resolved = r
 				}
-				entries = append(entries, skillEntry{id: g.ID, tool: c.Dir.Tool, path: Tilde(home, c.Path), real: real, identity: v.Tree.Prefixed()})
+				entries = append(entries, skillEntry{id: g.ID, tool: c.Dir.Tool, path: Tilde(home, c.Path), realPath: resolved, identity: v.Tree.Prefixed()})
 			}
 		}
 	}
@@ -159,16 +159,16 @@ func Skills(tp targetkit.Paths, own paths.Paths, installed map[string]bool) (*Sk
 	if installed[manifest.TargetOpenCode] {
 		for id, list := range byToolID[manifest.TargetOpenCode] {
 			type copyAt struct {
-				real, path, identity string
+				path, identity string
 			}
 			var copies []copyAt
 			seenReal := map[string]bool{}
 			for _, e := range list {
-				if seenReal[e.real] {
+				if seenReal[e.realPath] {
 					continue
 				}
-				seenReal[e.real] = true
-				copies = append(copies, copyAt{real: e.real, path: e.path, identity: e.identity})
+				seenReal[e.realPath] = true
+				copies = append(copies, copyAt{path: e.path, identity: e.identity})
 			}
 			if len(copies) < 2 {
 				continue
@@ -281,7 +281,7 @@ func LocalSkillIDs(s *importer.SkillScan) []string {
 	return out
 }
 
-// duplicateSkillsCheck builds the duplicate_skills check.
+// DuplicateSkillsCheck builds the duplicate_skills check.
 func DuplicateSkillsCheck(home string, dups []Duplicate) Check {
 	c := newCheck(CheckDuplicateSkills, "no skill ID is read twice")
 	for _, d := range dups {
@@ -292,8 +292,8 @@ func DuplicateSkillsCheck(home string, dups []Duplicate) Check {
 		if len(d.Paths) > 1 {
 			b = d.Paths[1]
 		}
-		switch {
-		case d.Tool == manifest.TargetCodex:
+		switch d.Tool {
+		case manifest.TargetCodex:
 			c.add(Finding{Status: StatusProblem, Kind: KindDuplicateID, Target: manifest.TargetCodex,
 				Message: "Codex lists skill " + d.ID + " twice: " + a + " and " + b,
 				Fix:     "remove one copy, e.g. rm -r " + shellPath(codexSkillCopy(home, d))})
@@ -324,7 +324,7 @@ func codexSkillCopy(home string, d Duplicate) string {
 	return ""
 }
 
-// unmanagedSkillsCheck builds the unmanaged_skills check (info: never a problem).
+// UnmanagedSkillsCheck builds the unmanaged_skills check (info: never a problem).
 func UnmanagedSkillsCheck(local []LocalSkill) Check {
 	c := newCheck(CheckUnmanagedSkills, "no unmanaged skills found")
 	for _, l := range local {

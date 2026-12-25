@@ -86,9 +86,9 @@ func (c doctorCheck) findings(kind string) []doctorFinding {
 func doctorRand(n int) string {
 	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 	var b strings.Builder
-	max := big.NewInt(int64(len(alphabet)))
+	maxN := big.NewInt(int64(len(alphabet)))
 	for range n {
-		v, err := rand.Int(rand.Reader, max)
+		v, err := rand.Int(rand.Reader, maxN)
 		if err != nil {
 			panic(err)
 		}
@@ -615,9 +615,9 @@ func TestDoctorSecretsLeak(t *testing.T) {
 	randBase32 := func(n int) string {
 		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 		var b strings.Builder
-		max := big.NewInt(int64(len(alphabet)))
+		maxN := big.NewInt(int64(len(alphabet)))
 		for range n {
-			v, err := rand.Int(rand.Reader, max)
+			v, err := rand.Int(rand.Reader, maxN)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -628,9 +628,9 @@ func TestDoctorSecretsLeak(t *testing.T) {
 	randBase64 := func(n int) string {
 		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 		var b strings.Builder
-		max := big.NewInt(int64(len(alphabet)))
+		maxN := big.NewInt(int64(len(alphabet)))
 		for range n {
-			v, err := rand.Int(rand.Reader, max)
+			v, err := rand.Int(rand.Reader, maxN)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -19,10 +19,9 @@ import (
 // managedPlan builds a real plan through the engine with the fake target: items follow the manifest, so tests
 // get every action by changing the disk and the manifest.
 type planHarness struct {
-	t   *testing.T
-	sb  *clienttest.Sandbox
-	e   *apply.Engine
-	rev int64
+	t  *testing.T
+	sb *clienttest.Sandbox
+	e  *apply.Engine
 }
 
 func newPlanHarness(t *testing.T) *planHarness {

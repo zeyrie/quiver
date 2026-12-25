@@ -100,21 +100,19 @@ func (d *Deps) Doctor(ctx context.Context, o DoctorOptions) (*DoctorResult, erro
 	}
 	if o.Fix {
 		unlock, err := d.lockOnly()
-		if errors.Is(err, fsx.ErrLocked) {
-			// No fixes; check anyway, under the lock even: a sync is running, results may change.
+		switch {
+		case errors.Is(err, fsx.ErrLocked):
+			// No fixes; check anyway: a sync is running, results may change.
 			res.FixErrors = append(res.FixErrors, msgSyncRunning)
 			res.Checks, err = d.checks(ctx, f)
-			if err != nil {
-				return nil, err
-			}
-		} else if err != nil {
+		case err != nil:
 			return nil, err
-		} else {
+		default:
 			defer unlock()
 			res.Checks, res.Fixed, res.FixErrors, err = d.fixAndCheck(ctx, f)
-			if err != nil {
-				return nil, err
-			}
+		}
+		if err != nil {
+			return nil, err
 		}
 	} else {
 		res.Checks, err = d.checks(ctx, f)
@@ -163,7 +161,7 @@ func (d *Deps) doctorChecks(ctx context.Context, f *Fetched) (checks []doctor.Ch
 }
 
 // checksWith builds every check from the plan (made with e) and what is on disk, in order.
-func (d *Deps) checksWith(ctx context.Context, f *Fetched, plan *apply.Plan) ([]doctor.Check, error) {
+func (d *Deps) checksWith(_ context.Context, f *Fetched, plan *apply.Plan) ([]doctor.Check, error) {
 	home := d.Paths.Home
 	tp := targetkit.For(d.Paths)
 	decisions, err := d.Decisions(f.Manifest)
@@ -282,13 +280,14 @@ func (d *Deps) fixAndCheck(ctx context.Context, f *Fetched) (checks []doctor.Che
 // pending import, and journal tidy-up. It never touches drift, conflicts, adopts, user files, keys and blocks
 // in user files, duplicate skills, unmanaged skills, AGENTS.override.md or config files with secrets.
 // e and plan are from the first check; the plan is made again with e against the disk as it is now.
-func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check, e *apply.Engine, _ *apply.Plan) ([]doctor.Fixed, []string, error) {
+func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check, _ *apply.Engine, _ *apply.Plan) ([]doctor.Fixed, []string, error) {
 	home := d.Paths.Home
 	fixed := []doctor.Fixed{}
 	var fixErrs []string
 
-	// 1. Plan again (with a fresh engine and the same Fetched).
-	e = d.engine()
+	// 1. Plan again, with a fresh engine and the same Fetched. Repair and RecoverRetires use this engine, whose
+	//    Plan just set its roots and editors.
+	e := d.engine()
 	plan, err := d.planWith(ctx, e, f, PlanOptions{})
 	if err != nil {
 		return nil, nil, err
