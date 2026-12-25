@@ -83,8 +83,12 @@ type ItemInput struct {
 // CreateProfile creates a profile at revision 1. The parent, if any, is locked before it is checked, so a
 // concurrent change can't give it a parent of its own in the meantime (inheritance is one level deep).
 func (s *Service) CreateProfile(ctx context.Context, a actor.Actor, in CreateProfileInput) (Profile, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireProfileWriter(a, in.Slug); err != nil {
 		return Profile{}, err
+	}
+	if a.GrantProfile != "" && in.ParentSlug != "" {
+		// An import grant creates a plain profile; inheriting from another is the owner's choice.
+		return Profile{}, apperr.Forbidden("", "an import token can't create a profile with a parent")
 	}
 	if err := validateSlug("slug", in.Slug); err != nil {
 		return Profile{}, err
@@ -382,7 +386,7 @@ func (s *Service) GetProfileItems(ctx context.Context, a actor.Actor, slug strin
 // kind, then ID order; the same order changes to them use before they lock profiles), then the profile and its
 // children together in ID order.
 func (s *Service) ReplaceProfileItems(ctx context.Context, a actor.Actor, slug string, baseRevision int64, items []ItemInput) (ProfileItems, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireProfileWriter(a, slug); err != nil {
 		return ProfileItems{}, err
 	}
 	type prepared struct {

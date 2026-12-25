@@ -30,7 +30,7 @@ type Blob struct {
 // given and without duplicates. A blob that exists only for another user counts as missing. Pushes call it
 // first to learn what to upload, so it needs a writer.
 func (s *Service) MissingBlobs(ctx context.Context, a actor.Actor, hashes []content.Hash) ([]content.Hash, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireAdder(a); err != nil {
 		return nil, err
 	}
 	missing := make([]content.Hash, 0, len(hashes))
@@ -74,7 +74,7 @@ func (s *Service) MissingBlobs(ctx context.Context, a actor.Actor, hashes []cont
 // PutBlob writes no event: a blob on its own changes nothing a user or machine sees. The event comes with the
 // skill or instruction version that references it.
 func (s *Service) PutBlob(ctx context.Context, a actor.Actor, h content.Hash, data []byte) error {
-	if err := requireWriter(a); err != nil {
+	if err := requireAdder(a); err != nil {
 		return err
 	}
 	if content.HashBytes(data) != h {

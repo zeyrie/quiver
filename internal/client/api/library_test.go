@@ -33,7 +33,7 @@ func TestPickUpGrantOutcomes(t *testing.T) {
 	status, code := 0, ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if status == 200 {
-			_ = json.NewEncoder(w).Encode(map[string]any{"token": "qv_pat_x", "expires_in": 3600, "scopes": []string{"library:write"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"token": "qv_pat_x", "expires_in": 3600, "scopes": []string{"library:import"}})
 			return
 		}
 		problem(w, status, code, "")

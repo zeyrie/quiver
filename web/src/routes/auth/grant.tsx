@@ -3,7 +3,16 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { useEffect, useRef, useState } from 'react'
 
 import { signInStateQuery } from '@/api/auth'
-import { approveGrant, denyGrant, findGrant, type Grant, normalizeUserCode } from '@/api/machines'
+import {
+  approveGrant,
+  denyGrant,
+  findGrant,
+  forgetGrantCode,
+  type Grant,
+  normalizeUserCode,
+  pendingGrantCode,
+  rememberGrantCode,
+} from '@/api/machines'
 import { useStepUp } from '@/components/step-up'
 import { AuthCard, Button, ErrorMessage, Field, SecondaryButton } from '@/components/ui'
 
@@ -23,16 +32,23 @@ const title = 'Allow an upload from a machine'
 
 function GrantPage() {
   const search = Route.useSearch()
-  // The code from the link, read once and kept in state; the address bar drops it right away (as on the device
-  // page). A reload asks for the code again.
+  // The code from the link (or one remembered across signing in), read once and kept in state; the address bar
+  // drops it right away, as on the device page. A reload then asks for the code again.
   const [code, setCode] = useState<string | null>(() => {
     if (search.code) {
       window.history.replaceState(null, '', window.location.pathname)
       return normalizeUserCode(search.code)
     }
-    return null
+    return pendingGrantCode()
   })
   const state = useQuery(signInStateQuery)
+  const stage = state.data?.stage
+  useEffect(() => {
+    if (!stage) return
+    // Not signed in yet: keep the code until they are back; signed in: it's in our state now.
+    if (stage !== 'active' && code) rememberGrantCode(code)
+    if (stage === 'active') forgetGrantCode()
+  }, [stage, code])
 
   if (state.isPending) {
     return (
@@ -41,10 +57,10 @@ function GrantPage() {
       </AuthCard>
     )
   }
-  if (state.data?.stage !== 'active') {
+  if (stage !== 'active') {
     return (
       <AuthCard title={title}>
-        <p>Sign in first, then open the link from your terminal again.</p>
+        <p>Sign in first. You’ll come back here to allow the upload.</p>
         <Link to="/auth/sign-in" className="inline-block underline">
           Sign in
         </Link>
@@ -161,9 +177,10 @@ function Request({ grant, userCode }: { grant: Grant; userCode: string }) {
         terminal.
       </p>
       <p className="text-neutral-600 dark:text-neutral-400">
-        For one hour, {name} may add skills and instruction fragments to your library, create profiles, and move
-        itself to the profile <strong>{grant.profile}</strong>. Nothing else; the import ends the access when it’s
-        done.
+        For one hour, {name} may read your library, add skills, skill versions and instruction fragments to it, create
+        the profile <strong>{grant.profile}</strong> and set what it contains, and move itself to that profile. It
+        can’t change or remove anything else: no other profile, skill or fragment, and no other machine. The import
+        ends the access when it’s done.
       </p>
       <dl className="grid grid-cols-[7rem_1fr] gap-y-1.5">
         <dt className="text-neutral-500">Machine</dt>

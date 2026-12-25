@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/zeyrie/quiver/internal/actor"
 	"github.com/zeyrie/quiver/internal/apperr"
 	"github.com/zeyrie/quiver/internal/domain/machines"
 )
@@ -69,7 +70,7 @@ func (h machineHandlers) registerGrants(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/machines/me/grants",
 		Summary:       "Ask for a short-lived access token (machine token)",
-		Description:   "For `quiver import`: a library:write token that may also move this machine to the named profile. The owner approves it in the console with TOTP step-up within 10 minutes, using the user code. The machine's earlier open grants end.",
+		Description:   "For `quiver import`: a short-lived library:import token. It may read the library, add blobs, skills, skill versions and instruction fragments, create the named profile and replace its items, and move this machine to it; nothing else. The owner approves it in the console with TOTP step-up within 10 minutes, using the user code. The machine's earlier open grants end.",
 		Tags:          tags,
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusUnprocessableEntity},
@@ -206,13 +207,25 @@ func grantAnswer(g machines.Grant) *grantOutput {
 	return out
 }
 
+// codeLimits applies the claim rate limits, per client network and per user, to every console call that takes a
+// grant's user code (find, approve, deny): each one could be used to guess codes (docs/08-security.md).
+func (h machineHandlers) codeLimits(ctx context.Context, a actor.Actor) error {
+	if err := h.limits.claimFrom(requestFrom(ctx).client.IP); err != nil {
+		return h.fail(ctx, err)
+	}
+	if err := h.limits.claimBy(a.ID.String()); err != nil {
+		return h.fail(ctx, err)
+	}
+	return nil
+}
+
 func (h machineHandlers) findGrant(ctx context.Context, in *grantCodeInput) (*grantOutput, error) {
 	a, err := h.userActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := h.limits.claimBy(a.ID.String()); err != nil {
-		return nil, h.fail(ctx, err)
+	if err := h.codeLimits(ctx, a); err != nil {
+		return nil, err
 	}
 	g, err := h.svc.FindGrant(ctx, a, in.Body.UserCode)
 	if err != nil {
@@ -224,6 +237,9 @@ func (h machineHandlers) findGrant(ctx context.Context, in *grantCodeInput) (*gr
 func (h machineHandlers) approveGrant(ctx context.Context, in *grantCodeInput) (*grantOutput, error) {
 	a, err := h.userActor(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.codeLimits(ctx, a); err != nil {
 		return nil, err
 	}
 	if err := requireStepUp(ctx, h.auth); err != nil {
@@ -239,6 +255,9 @@ func (h machineHandlers) approveGrant(ctx context.Context, in *grantCodeInput) (
 func (h machineHandlers) denyGrant(ctx context.Context, in *grantCodeInput) (*grantOutput, error) {
 	a, err := h.userActor(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := h.codeLimits(ctx, a); err != nil {
 		return nil, err
 	}
 	g, err := h.svc.DecideGrant(ctx, a, in.Body.UserCode, false)

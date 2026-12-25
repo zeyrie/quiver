@@ -2,11 +2,16 @@ package api
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
+	"github.com/zeyrie/gokit/ratelimit"
 
 	"github.com/zeyrie/quiver/internal/auth"
 	"github.com/zeyrie/quiver/internal/domain/machines"
@@ -83,18 +88,25 @@ func TestGrantFlowOverHTTP(t *testing.T) {
 
 	tok := expect[GrantToken](t, e.cli("POST", "/machines/me/grants/"+gs.Grant.ID.String()+"/token", "", mt.Token), 200)
 	e.secrets = append(e.secrets, tok.Token)
-	if !machines.LooksLikeGrantToken(tok.Token) || tok.ExpiresIn != 3600 || !slices.Equal(tok.Scopes, []string{"library:write"}) {
+	if !machines.LooksLikeGrantToken(tok.Token) || tok.ExpiresIn != 3600 || !slices.Equal(tok.Scopes, []string{"library:import"}) {
 		t.Fatalf("token = %d chars, %+v", len(tok.Token), tok.Scopes)
 	}
 	// Once only.
 	expectProblem(t, e.cli("POST", "/machines/me/grants/"+gs.Grant.ID.String()+"/token", "", mt.Token), 400, machines.CodeInvalidGrant)
 
-	// The token reads and writes the library and creates profiles.
+	// The token reads and adds to the library and creates its own profile; no other.
 	expect[struct{}](t, e.cli("POST", "/skills", skillPush("imported-skill"), tok.Token), 201)
 	expect[struct{}](t, e.cli("GET", "/skills", "", tok.Token), 200)
 	expect[struct{}](t, e.cli("POST", "/instructions", body(map[string]any{"slug": "imp", "title": "Imp", "body": "x\n"}), tok.Token), 201)
+	expectProblem(t, e.cli("POST", "/profiles", body(map[string]any{"slug": "elsewhere", "name": "elsewhere"}), tok.Token), 403, "forbidden")
+	expectProblem(t, e.cli("POST", "/profiles", body(map[string]any{"slug": "imported", "name": "imported", "parent": "personal"}), tok.Token), 403, "forbidden")
 	expect[struct{}](t, e.cli("POST", "/profiles", body(map[string]any{"slug": "imported", "name": "imported"}), tok.Token), 201)
-	expect[struct{}](t, e.cli("POST", "/profiles", body(map[string]any{"slug": "elsewhere", "name": "elsewhere"}), tok.Token), 201)
+	expect[struct{}](t, b.do("POST", "/profiles", body(map[string]any{"slug": "elsewhere", "name": "elsewhere"})), 201)
+	// It fills its own profile only.
+	expect[struct{}](t, e.cli("PUT", "/profiles/imported/items", body(map[string]any{"base_revision": 1, "items": []any{}}), tok.Token), 200)
+	expectProblem(t, e.cli("PUT", "/profiles/personal/items", body(map[string]any{"base_revision": 2, "items": []any{}}), tok.Token), 403, "forbidden")
+	expectProblem(t, e.cli("PATCH", "/profiles/personal", body(map[string]any{"name": "pwned"}), tok.Token), 403, "forbidden")
+	expectProblem(t, e.cli("DELETE", "/skills/imported-skill", "", tok.Token), 403, "forbidden")
 
 	// It's no machine token and no session: machine endpoints and the rest of the console are refused.
 	expectProblem(t, e.cli("GET", "/machines/me", "", tok.Token), 403, "forbidden")
@@ -228,4 +240,93 @@ func TestGrantIsolationAndValidation(t *testing.T) {
 	}
 	// A made-up token of the right shape is the same 401 as an expired one.
 	expectProblem(t, e.cli("GET", "/skills", "", machines.GrantTokenPrefix+strings.Repeat("A", 52)), 401, machines.CodeTokenExpired)
+}
+
+// Every operation of the API with an import grant's token: exactly ImportTokenOperations get past the guard (they
+// may still fail validation with junk input); everything else is 403 forbidden.
+func TestImportTokenOperationTable(t *testing.T) {
+	e := machineAPI(t, roomyMachineLimits)
+	b, secret := e.signedIn("ann", "ann@example.com", true)
+	e.profile(b, "personal")
+	mt := e.enrolled(b, "personal")
+	_, tok := e.grantToken(b, secret, mt.Token, "imported")
+
+	hapi := New(chi.NewRouter(), Deps{})
+	allowed := map[string]bool{}
+	n := 0
+	for path, item := range hapi.OpenAPI().Paths {
+		for _, op := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
+			if op == nil {
+				continue
+			}
+			switch accessOf(op) {
+			case AccessPublic, AccessSignInStep:
+				continue
+			}
+			n++
+			p := strings.NewReplacer("{slug}", "imported", "{id}", mt.MachineID.String(), "{sha256}", strings.Repeat("ab", 32),
+				"{version}", "1", "{target}", "claude-code").Replace(path)
+			reqBody := ""
+			if op.Method != http.MethodGet && op.Method != http.MethodDelete {
+				reqBody = "{}"
+			}
+			rec := e.cli(op.Method, p, reqBody, tok)
+			// The guard's refusals: the import-token one, or the bearer one (machine-only and console-only endpoints).
+			guarded := rec.Code == http.StatusForbidden && (strings.Contains(rec.Body.String(), "an import token can only") ||
+				strings.Contains(rec.Body.String(), "access tokens can only use"))
+			if !guarded {
+				allowed[op.OperationID] = true
+			}
+		}
+	}
+	if n < 40 {
+		t.Fatalf("only %d operations checked", n)
+	}
+	for id := range ImportTokenOperations {
+		if !allowed[id] {
+			t.Errorf("%s: refused, but import needs it", id)
+		}
+	}
+	for id := range allowed {
+		if !ImportTokenOperations[id] {
+			t.Errorf("%s: an import token got past the guard", id)
+		}
+	}
+}
+
+// S7: every console call that takes a grant's user code (find, approve, deny) counts against the claim limits,
+// per user and per network.
+func TestGrantCodesAreRateLimited(t *testing.T) {
+	for _, path := range []string{"/grants/find", "/grants/approve", "/grants/deny"} {
+		limits := roomyMachineLimits
+		// Four: enrolling the machine claimed one enrollment code, then three guesses.
+		limits.ClaimPerUser = ratelimit.Limit{Events: 4, Per: 15 * time.Minute, Burst: 4}
+		e := machineAPI(t, limits)
+		b, secret := e.signedIn("ann", "ann@example.com", true)
+		e.profile(b, "personal")
+		mt := e.enrolled(b, "personal")
+		gs := e.requestGrant(mt.Token, "imported")
+		e.stepUp(b, secret)
+		for i := range 3 {
+			rec := b.do("POST", path, body(map[string]string{"user_code": fmt.Sprintf("BBBB-BBB%c", "CDF"[i])}))
+			if rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("%s: limited after %d tries", path, i)
+			}
+		}
+		expectProblem(t, b.do("POST", path, body(map[string]string{"user_code": gs.UserCode})), http.StatusTooManyRequests, "rate_limited")
+
+		limits = roomyMachineLimits
+		limits.ClaimPerIP = ratelimit.Limit{Events: 2, Per: 15 * time.Minute, Burst: 2}
+		e2 := machineAPI(t, limits)
+		ann, annSecret := e2.signedIn("ann", "ann@example.com", true)
+		bob, bobSecret := e2.signedIn("bob", "bob@example.com", false) // same network as Ann
+		e2.stepUp(ann, annSecret)
+		e2.stepUp(bob, bobSecret)
+		for _, br := range []*browser{ann, bob} {
+			if rec := br.do("POST", path, body(map[string]string{"user_code": "BBBB-BBBB"})); rec.Code == http.StatusTooManyRequests {
+				t.Fatalf("%s: limited too early", path)
+			}
+		}
+		expectProblem(t, bob.do("POST", path, body(map[string]string{"user_code": "BBBB-BBBC"})), http.StatusTooManyRequests, "rate_limited")
+	}
 }

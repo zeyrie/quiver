@@ -28,44 +28,55 @@ export function normalizeUserCode(input: string): string {
   return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code
 }
 
-// A device code opened before signing in waits here while the person signs in. The sign-in link from the email
-// usually opens in a new tab, so this is localStorage rather than sessionStorage; it lives only as long as the
-// code (10 minutes) and is removed as soon as the device page takes it.
-const pendingKey = 'quiver.device-code'
+// A device code (or a grant code, for `quiver import`) opened before signing in waits here while the person signs
+// in. The sign-in link from the email usually opens in a new tab, so this is localStorage rather than
+// sessionStorage; it lives only as long as the code (10 minutes) and is removed as soon as its page takes it.
+type CodeKind = 'device' | 'grant'
+const pendingKeys: Record<CodeKind, string> = { device: 'quiver.device-code', grant: 'quiver.grant-code' }
 const pendingLifetimeMs = 10 * 60 * 1000
 
-export function rememberDeviceCode(code: string, now = Date.now()) {
+function rememberCode(kind: CodeKind, code: string, now: number) {
   try {
-    localStorage.setItem(pendingKey, JSON.stringify({ code, until: now + pendingLifetimeMs }))
+    localStorage.setItem(pendingKeys[kind], JSON.stringify({ code, until: now + pendingLifetimeMs }))
   } catch {
     // Storage unavailable: the person types the code again after signing in.
   }
 }
 
-/** The remembered code, if it hasn't expired. */
-export function pendingDeviceCode(now = Date.now()): string | null {
+function pendingCode(kind: CodeKind, now: number): string | null {
   try {
-    const raw = localStorage.getItem(pendingKey)
+    const raw = localStorage.getItem(pendingKeys[kind])
     if (!raw) return null
     const v = JSON.parse(raw) as { code?: unknown; until?: unknown }
     if (typeof v.code === 'string' && typeof v.until === 'number' && now < v.until) return v.code
-    localStorage.removeItem(pendingKey)
+    localStorage.removeItem(pendingKeys[kind])
   } catch {
     // Unreadable: treat as none.
   }
   return null
 }
 
-export function forgetDeviceCode() {
+function forgetCode(kind: CodeKind) {
   try {
-    localStorage.removeItem(pendingKey)
+    localStorage.removeItem(pendingKeys[kind])
   } catch {
     // Nothing to do.
   }
 }
 
-/** Where to go once signed in: back to the device page when a machine is waiting, else home. */
-export const afterSignInPath = (): '/auth/device' | '/' => (pendingDeviceCode() ? '/auth/device' : '/')
+export const rememberDeviceCode = (code: string, now = Date.now()) => rememberCode('device', code, now)
+/** The remembered device code, if it hasn't expired. */
+export const pendingDeviceCode = (now = Date.now()) => pendingCode('device', now)
+export const forgetDeviceCode = () => forgetCode('device')
+
+export const rememberGrantCode = (code: string, now = Date.now()) => rememberCode('grant', code, now)
+/** The remembered grant code, if it hasn't expired. */
+export const pendingGrantCode = (now = Date.now()) => pendingCode('grant', now)
+export const forgetGrantCode = () => forgetCode('grant')
+
+/** Where to go once signed in: back to the device or grant page when a code is waiting, else home. */
+export const afterSignInPath = (): '/auth/device' | '/auth/grant' | '/' =>
+  pendingDeviceCode() ? '/auth/device' : pendingGrantCode() ? '/auth/grant' : '/'
 
 export const claimEnrollment = (userCode: string) =>
   answer(api.POST('/enrollments/claim', { body: { user_code: normalizeUserCode(userCode) } })).then((r) => r.enrollment)

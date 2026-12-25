@@ -78,7 +78,7 @@ func New(r chi.Router, deps Deps) huma.API {
 		},
 		tokenSecurityScheme: {
 			Type: "http", Scheme: "bearer",
-			Description: "A personal access token (qv_pat_…) with scopes. So far only machine grants issue them: short-lived, library:write, approved in the console.",
+			Description: "A personal access token (qv_pat_…) with scopes. So far only machine grants issue them: short-lived, scope library:import (import-only), approved in the console.",
 		},
 	}
 	// Skill pushes can be multipart/form-data (a tar.gz upload) as well as JSON. Huma treats any registered

@@ -28,6 +28,9 @@ type Actor struct {
 	OwnerID uuid.UUID
 	// Scopes limit Token actors (e.g. "library:write"). Empty for other kinds.
 	Scopes []string
+	// GrantProfile is, for a machine grant's token (scope library:import), the one profile slug it may create,
+	// fill and move its machine to. Empty for every other actor.
+	GrantProfile string
 }
 
 // IsZero reports whether a is the zero Actor (nobody).

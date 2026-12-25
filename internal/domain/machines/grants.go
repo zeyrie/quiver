@@ -2,7 +2,7 @@ package machines
 
 // Machine grants (docs/04-api.md#machine-grants). A machine token is read-only towards the library
 // (docs/08-security.md#tokens). When `quiver import` has something to upload, the machine asks for a grant: a
-// short-lived personal access token (qv_pat_…) with the library:write scope that may also move this one machine
+// short-lived personal access token (qv_pat_…) with the import-only library:import scope that may also move this one machine
 // to the one profile named in the request. The owner approves it in the console with TOTP step-up, typing or
 // checking the user code the terminal shows, so a stolen machine token alone can never write to the library.
 //
@@ -46,9 +46,13 @@ func LooksLikeGrantToken(s string) bool { return grantTokenPattern.MatchString(s
 // GrantPurposeImport is the only purpose so far: `quiver import`.
 const GrantPurposeImport = "import"
 
-// GrantScopes are the scopes of a grant token: library:write (which implies library:read). Moving the machine is
-// checked against the grant itself (CanMove).
-var GrantScopes = []string{"library:write"}
+// GrantScope is a grant token's one scope, library:import (internal/domain/library ScopeLibraryImport): every
+// library read; adding blobs, skills, skill versions and instruction fragments; creating the grant's profile and
+// replacing its items. Moving the machine is checked against the grant itself (grantForMove).
+const GrantScope = "library:import"
+
+// GrantScopes are the scopes of a grant token.
+var GrantScopes = []string{GrantScope}
 
 // CodeTokenExpired is the 401 code of a grant token that expired or was revoked. It is deliberately not
 // machine_revoked: the CLI wipes its credentials on that one.
@@ -391,7 +395,7 @@ func (s *Service) AuthenticateGrantToken(ctx context.Context, token string) (act
 	if g.Status != "issued" || !s.now().Before(g.ExpiresAt) || row.MachineStatus != "active" {
 		return actor.Actor{}, expired
 	}
-	return actor.Actor{Kind: actor.Token, ID: g.ID, OwnerID: g.OwnerID, Scopes: append([]string(nil), GrantScopes...)}, nil
+	return actor.Actor{Kind: actor.Token, ID: g.ID, OwnerID: g.OwnerID, Scopes: append([]string(nil), GrantScopes...), GrantProfile: g.Profile}, nil
 }
 
 // grantForMove checks that a token actor may move machine id to profile: its grant is issued and unexpired, was

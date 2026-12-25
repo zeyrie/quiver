@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 	"uuid"
 
@@ -175,6 +176,9 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 		}
 		if in.Label != nil {
 			return Machine{}, apperr.Forbidden("", "an access token can't rename machines")
+		}
+		if !slices.Contains(a.Scopes, GrantScope) || a.GrantProfile == "" {
+			return Machine{}, apperr.Forbidden("", "only a machine grant's token may move a machine")
 		}
 	} else if err := requireUser(a); err != nil {
 		return Machine{}, err

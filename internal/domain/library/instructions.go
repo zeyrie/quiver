@@ -84,7 +84,7 @@ func normalizeFragmentTargets(targets []string) ([]string, error) {
 
 // CreateInstruction creates a fragment and its first version, stores the body blob and returns both.
 func (s *Service) CreateInstruction(ctx context.Context, a actor.Actor, in CreateInstructionInput) (Instruction, InstructionVersion, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireAdder(a); err != nil {
 		return Instruction{}, InstructionVersion{}, err
 	}
 	if err := validateSlug("slug", in.Slug); err != nil {

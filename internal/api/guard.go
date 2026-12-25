@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,6 +133,10 @@ func (g guard) middleware(ctx huma.Context, next func(huma.Context)) {
 			g.refuse(ctx, apperr.Forbidden("", bearerRefusal(who.Kind)))
 			return
 		}
+		if isImportToken(who) && !ImportTokenOperations[ctx.Operation().OperationID] {
+			g.refuse(ctx, apperr.Forbidden("", "an import token can only read the library, add to it, and create and fill its own profile"))
+			return
+		}
 		next(huma.WithValue(hctx, actorKey{}, who))
 		return
 	}
@@ -185,6 +190,21 @@ func bearerAllowed(access Access, kind actor.Kind) bool {
 		return access == AccessUserOrToken || access == AccessUserOrMachine
 	}
 	return false
+}
+
+// ImportTokenOperations are the only operations a machine grant's token (scope library:import) may call: the reads
+// `quiver import` needs, adding blobs, skills, skill versions and instruction fragments, creating and filling the
+// grant's profile, and moving its machine (the domain narrows the last three to the grant's profile and machine).
+// Everything else answers 403, whatever its access level.
+var ImportTokenOperations = map[string]bool{
+	"list-skills": true, "get-skill": true, "get-blob": true, "list-instructions": true, "get-instruction": true,
+	"get-profile": true, "get-profile-items": true,
+	"put-blob": true, "create-skill": true, "create-skill-version": true, "create-instruction": true,
+	"create-profile": true, "replace-profile-items": true, "update-machine": true,
+}
+
+func isImportToken(a actor.Actor) bool {
+	return a.Kind == actor.Token && slices.Contains(a.Scopes, machines.GrantScope)
 }
 
 func bearerRefusal(kind actor.Kind) string {

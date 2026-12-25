@@ -529,7 +529,7 @@ export interface paths {
         put?: never;
         /**
          * Ask for a short-lived access token (machine token)
-         * @description For `quiver import`: a library:write token that may also move this machine to the named profile. The owner approves it in the console with TOTP step-up within 10 minutes, using the user code. The machine's earlier open grants end.
+         * @description For `quiver import`: a short-lived library:import token. It may read the library, add blobs, skills, skill versions and instruction fragments, create the named profile and replace its items, and move this machine to it; nothing else. The owner approves it in the console with TOTP step-up within 10 minutes, using the user code. The machine's earlier open grants end.
          */
         post: operations["request-machine-grant"];
         delete?: never;

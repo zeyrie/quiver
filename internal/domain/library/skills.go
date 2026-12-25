@@ -68,7 +68,7 @@ type RestoreSkillInput struct {
 // CreateSkill creates a skill with its first version, stores its blobs and returns warnings about SKILL.md.
 // A slug already used by the owner is apperr.Conflict with code "slug_taken".
 func (s *Service) CreateSkill(ctx context.Context, a actor.Actor, in CreateSkillInput) (Skill, SkillVersion, []content.Warning, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireAdder(a); err != nil {
 		return Skill{}, SkillVersion{}, nil, err
 	}
 	if err := validateSlug("slug", in.Slug); err != nil {
@@ -166,7 +166,7 @@ func (s *Service) CreateSkill(ctx context.Context, a actor.Actor, in CreateSkill
 // AddSkillVersion adds a version to an existing skill, making it the current one, and bumps the revision of
 // every profile that includes the skill.
 func (s *Service) AddSkillVersion(ctx context.Context, a actor.Actor, slug string, in AddSkillVersionInput) (SkillVersion, []content.Warning, error) {
-	if err := requireWriter(a); err != nil {
+	if err := requireAdder(a); err != nil {
 		return SkillVersion{}, nil, err
 	}
 	from, err := validateCreatedFrom(in.CreatedFrom)
