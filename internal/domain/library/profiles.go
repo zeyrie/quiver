@@ -300,6 +300,14 @@ func (s *Service) DeleteProfile(ctx context.Context, a actor.Actor, slug string)
 		if len(children) > 0 {
 			return apperr.Conflict("has_children", "this profile has child profiles; delete them or remove their parent first")
 		}
+		// Machines take a key-share lock on the profile before moving onto it, so this count is final under our lock.
+		inUse, err := q.CountActiveMachinesOnProfile(ctx, db.CountActiveMachinesOnProfileParams{OwnerID: a.OwnerID, ProfileID: locked.ID})
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if inUse > 0 {
+			return apperr.Conflict("profile_in_use", "machines are on this profile; move them to another profile or revoke them first")
+		}
 		if err := q.DeleteProfile(ctx, db.DeleteProfileParams{OwnerID: a.OwnerID, ID: locked.ID}); err != nil {
 			return apperr.Internal(err)
 		}

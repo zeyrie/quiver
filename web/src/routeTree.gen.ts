@@ -11,9 +11,11 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppMachinesRouteImport } from './routes/_app/machines'
 import { Route as AppSessionsRouteImport } from './routes/_app/sessions'
 import { Route as AuthCheckEmailRouteImport } from './routes/auth/check-email'
 import { Route as AuthConfirmRouteImport } from './routes/auth/confirm'
+import { Route as AuthDeviceRouteImport } from './routes/auth/device'
 import { Route as AuthRecoveryRouteImport } from './routes/auth/recovery'
 import { Route as AuthSetupRouteImport } from './routes/auth/setup'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
@@ -29,6 +31,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppMachinesRoute = AppMachinesRouteImport.update({
+  id: '/machines',
+  path: '/machines',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSessionsRoute = AppSessionsRouteImport.update({
   id: '/sessions',
   path: '/sessions',
@@ -42,6 +49,11 @@ const AuthCheckEmailRoute = AuthCheckEmailRouteImport.update({
 const AuthConfirmRoute = AuthConfirmRouteImport.update({
   id: '/auth/confirm',
   path: '/auth/confirm',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthDeviceRoute = AuthDeviceRouteImport.update({
+  id: '/auth/device',
+  path: '/auth/device',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthRecoveryRoute = AuthRecoveryRouteImport.update({
@@ -72,9 +84,11 @@ const AuthTotpSetupRoute = AuthTotpSetupRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/machines': typeof AppMachinesRoute
   '/sessions': typeof AppSessionsRoute
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirm': typeof AuthConfirmRoute
+  '/auth/device': typeof AuthDeviceRoute
   '/auth/recovery': typeof AuthRecoveryRoute
   '/auth/setup': typeof AuthSetupRoute
   '/auth/sign-in': typeof AuthSignInRoute
@@ -82,9 +96,11 @@ export interface FileRoutesByFullPath {
   '/auth/totp-setup': typeof AuthTotpSetupRoute
 }
 export interface FileRoutesByTo {
+  '/machines': typeof AppMachinesRoute
   '/sessions': typeof AppSessionsRoute
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirm': typeof AuthConfirmRoute
+  '/auth/device': typeof AuthDeviceRoute
   '/auth/recovery': typeof AuthRecoveryRoute
   '/auth/setup': typeof AuthSetupRoute
   '/auth/sign-in': typeof AuthSignInRoute
@@ -95,9 +111,11 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/_app/machines': typeof AppMachinesRoute
   '/_app/sessions': typeof AppSessionsRoute
   '/auth/check-email': typeof AuthCheckEmailRoute
   '/auth/confirm': typeof AuthConfirmRoute
+  '/auth/device': typeof AuthDeviceRoute
   '/auth/recovery': typeof AuthRecoveryRoute
   '/auth/setup': typeof AuthSetupRoute
   '/auth/sign-in': typeof AuthSignInRoute
@@ -109,9 +127,11 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/machines'
     | '/sessions'
     | '/auth/check-email'
     | '/auth/confirm'
+    | '/auth/device'
     | '/auth/recovery'
     | '/auth/setup'
     | '/auth/sign-in'
@@ -119,9 +139,11 @@ export interface FileRouteTypes {
     | '/auth/totp-setup'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/machines'
     | '/sessions'
     | '/auth/check-email'
     | '/auth/confirm'
+    | '/auth/device'
     | '/auth/recovery'
     | '/auth/setup'
     | '/auth/sign-in'
@@ -131,9 +153,11 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/_app/machines'
     | '/_app/sessions'
     | '/auth/check-email'
     | '/auth/confirm'
+    | '/auth/device'
     | '/auth/recovery'
     | '/auth/setup'
     | '/auth/sign-in'
@@ -146,6 +170,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   AuthCheckEmailRoute: typeof AuthCheckEmailRoute
   AuthConfirmRoute: typeof AuthConfirmRoute
+  AuthDeviceRoute: typeof AuthDeviceRoute
   AuthRecoveryRoute: typeof AuthRecoveryRoute
   AuthSetupRoute: typeof AuthSetupRoute
   AuthSignInRoute: typeof AuthSignInRoute
@@ -169,6 +194,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/machines': {
+      id: '/_app/machines'
+      path: '/machines'
+      fullPath: '/machines'
+      preLoaderRoute: typeof AppMachinesRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/sessions': {
       id: '/_app/sessions'
       path: '/sessions'
@@ -188,6 +220,13 @@ declare module '@tanstack/react-router' {
       path: '/auth/confirm'
       fullPath: '/auth/confirm'
       preLoaderRoute: typeof AuthConfirmRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/auth/device': {
+      id: '/auth/device'
+      path: '/auth/device'
+      fullPath: '/auth/device'
+      preLoaderRoute: typeof AuthDeviceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth/recovery': {
@@ -229,11 +268,13 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppMachinesRoute: typeof AppMachinesRoute
   AppSessionsRoute: typeof AppSessionsRoute
   AppIndexRoute: typeof AppIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppMachinesRoute: AppMachinesRoute,
   AppSessionsRoute: AppSessionsRoute,
   AppIndexRoute: AppIndexRoute,
 }
@@ -244,6 +285,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   AuthCheckEmailRoute: AuthCheckEmailRoute,
   AuthConfirmRoute: AuthConfirmRoute,
+  AuthDeviceRoute: AuthDeviceRoute,
   AuthRecoveryRoute: AuthRecoveryRoute,
   AuthSetupRoute: AuthSetupRoute,
   AuthSignInRoute: AuthSignInRoute,

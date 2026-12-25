@@ -93,8 +93,15 @@ setup). Completing sign-in gives the session a **new token** (the pending one st
 
 `qv_mcp_` is reserved for the deferred single-user gateway ([09](09-mcp-gateway.md)) and isn't issued.
 
-Tokens are 32 random bytes, base32-encoded after the prefix, stored as SHA-256 hashes. The prefixes let
-secret scanners (and `quiver doctor`) recognise leaked tokens.
+Tokens are 32 random bytes, base32-encoded after the prefix (`qv_dev_` + 52 characters `A-Z2-7`), stored as
+SHA-256 hashes. The prefixes let secret scanners (and `quiver doctor`) recognise leaked tokens.
+
+Machine tokens are valid until the machine is revoked: in the console (step-up), or by the daily job once the
+machine has been unused for 90 days (`last_seen_at`, updated by any authenticated request at most every 5
+minutes). A revoked or unknown token answers `401 machine_revoked`; the CLI then deletes its keychain items.
+Enrollment device codes are 32 random bytes and user codes 8 consonants (about 34 bits); both are stored only as
+hashes, never logged or written to events. Guessing user codes is bounded by the claim rate limits (per user and
+per network) and the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
 
 ## Secrets vault
 
@@ -184,7 +191,8 @@ After enrollment ([05](05-cli-and-sync.md#enrollment)), the machine has a token 
 **(a) Approval from a trusted client.**
 
 1. The new machine asks for the key (`POST /machines/me/vault/request`) and prints its **fingerprint**: the first
-   80 bits of SHA-256 of its X25519 public key, in base32 groups (e.g. `KQ7M-D2XR-9TBF-4WNA`).
+   80 bits of SHA-256 of its X25519 public key, in Crockford base32, groups of 4 (e.g. `KQ7M-D2XR-9TBF-4WNA`).
+   The console also shows it on the enrollment approval page and the machines list.
 2. On a trusted machine, `quiver vault approve` lists the waiting machines with label, hostname and the
    fingerprint computed from the public key the server returned. The user checks it matches what the new machine
    printed, then confirms. In the console, the same list appears after unlocking (Vault → Requests), and the

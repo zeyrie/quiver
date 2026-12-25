@@ -4,10 +4,11 @@
 //
 // Every method takes the caller's actor.Actor and checks what that kind of actor may do (docs/04-api.md#authentication):
 // users (and the system) may read and change their library; personal access tokens need the library:read or
-// library:write scope; machine tokens may never change the library and, for now, may only fetch blobs. Queries
-// only touch rows whose owner_id is actor.OwnerID, and the database enforces the same with composite foreign
-// keys. Every change appends an event in the same transaction (docs/02-architecture.md#events). Blobs belong to
-// one owner too: they are deduplicated per owner and count against that owner's storage quota.
+// library:write scope; machine tokens may never change the library and may only read their own manifest and the
+// blobs it reaches (machines.go). Queries only touch rows whose owner_id is actor.OwnerID, and the database
+// enforces the same with composite foreign keys. Every change appends an event in the same transaction
+// (docs/02-architecture.md#events). Blobs belong to one owner too: they are deduplicated per owner and count
+// against that owner's storage quota.
 package library
 
 import (
@@ -64,6 +65,7 @@ type Service struct {
 	ids    ids.Source
 	clock  clock.Clock
 	quota  int64 // blob bytes per owner; 0 means DefaultBlobQuota
+	reach  reachCache
 }
 
 // Option changes a Service at construction.
@@ -103,7 +105,7 @@ func hasScope(a actor.Actor, scope string) bool {
 
 // requireReader allows actors that may read the library: users, the system, and tokens with library:read or
 // library:write. Machines are refused: they read only their own manifest and the blobs it reaches (see
-// requireBlobReader).
+// authorizeBlob).
 func requireReader(a actor.Actor) error {
 	if err := requireActor(a); err != nil {
 		return err
@@ -144,15 +146,14 @@ func requireWriter(a actor.Actor) error {
 	}
 }
 
-// requireBlobReader allows readers and machines to fetch blobs. Machines will be limited to blobs reachable
-// from their own manifest once machines are linked to profiles (QVR-5); until then they may fetch any of their
-// owner's blobs.
-func requireBlobReader(a actor.Actor) error {
+// authorizeBlob allows readers to fetch any of their owner's blobs, and machines only the blobs reachable from
+// their current manifest (checkMachineReach). Both see the same not-found error for anything they may not have.
+func (s *Service) authorizeBlob(ctx context.Context, a actor.Actor, h content.Hash) error {
 	if err := requireActor(a); err != nil {
 		return err
 	}
 	if a.Kind == actor.Machine {
-		return nil
+		return s.checkMachineReach(ctx, a, h)
 	}
 	return requireReader(a)
 }

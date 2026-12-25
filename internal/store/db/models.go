@@ -19,6 +19,31 @@ type Blob struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type EnrollmentRequest struct {
+	ID                uuid.UUID   `json:"id"`
+	DeviceCodeHash    []byte      `json:"device_code_hash"`
+	UserCodeHash      []byte      `json:"user_code_hash"`
+	PublicKey         []byte      `json:"public_key"`
+	Hostname          string      `json:"hostname"`
+	Platform          string      `json:"platform"`
+	RequestedLabel    string      `json:"requested_label"`
+	RequestedProfile  string      `json:"requested_profile"`
+	RequestedIp       *netip.Addr `json:"requested_ip"`
+	UserAgent         string      `json:"user_agent"`
+	Status            string      `json:"status"`
+	ClaimedBy         *uuid.UUID  `json:"claimed_by"`
+	ClaimedAt         *time.Time  `json:"claimed_at"`
+	PollInterval      int32       `json:"poll_interval"`
+	LastPolledAt      *time.Time  `json:"last_polled_at"`
+	ExpiresAt         time.Time   `json:"expires_at"`
+	DecidedAt         *time.Time  `json:"decided_at"`
+	ApprovedLabel     *string     `json:"approved_label"`
+	ApprovedProfileID *uuid.UUID  `json:"approved_profile_id"`
+	MachineID         *uuid.UUID  `json:"machine_id"`
+	CreatedAt         time.Time   `json:"created_at"`
+	UpdatedAt         time.Time   `json:"updated_at"`
+}
+
 type Event struct {
 	ID          int64      `json:"id"`
 	OwnerID     *uuid.UUID `json:"owner_id"`
@@ -52,6 +77,34 @@ type InstructionVersion struct {
 	Message    string     `json:"message"`
 	AuthorID   *uuid.UUID `json:"author_id"`
 	CreatedAt  time.Time  `json:"created_at"`
+}
+
+type Machine struct {
+	ID                  uuid.UUID   `json:"id"`
+	OwnerID             uuid.UUID   `json:"owner_id"`
+	Label               string      `json:"label"`
+	Hostname            string      `json:"hostname"`
+	Platform            string      `json:"platform"`
+	OsVersion           string      `json:"os_version"`
+	CliVersion          string      `json:"cli_version"`
+	ProfileID           *uuid.UUID  `json:"profile_id"`
+	PublicKey           []byte      `json:"public_key"`
+	TokenHash           []byte      `json:"token_hash"`
+	Status              string      `json:"status"`
+	VaultRequestedAt    *time.Time  `json:"vault_requested_at"`
+	VaultGeneration     *int32      `json:"vault_generation"`
+	EnrollmentID        uuid.UUID   `json:"enrollment_id"`
+	EnrolledIp          *netip.Addr `json:"enrolled_ip"`
+	ApprovedAt          time.Time   `json:"approved_at"`
+	RevokedAt           *time.Time  `json:"revoked_at"`
+	RevokeReason        *string     `json:"revoke_reason"`
+	RevokeNote          string      `json:"revoke_note"`
+	LastSeenAt          time.Time   `json:"last_seen_at"`
+	LastReportAt        *time.Time  `json:"last_report_at"`
+	LastAppliedRevision *int64      `json:"last_applied_revision"`
+	LastDoctor          []byte      `json:"last_doctor"`
+	CreatedAt           time.Time   `json:"created_at"`
+	UpdatedAt           time.Time   `json:"updated_at"`
 }
 
 type MagicLink struct {

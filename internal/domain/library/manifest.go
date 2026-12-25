@@ -33,6 +33,13 @@ func resolveManifestQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID, slu
 		}
 		return manifest.Manifest{}, apperr.Internal(err)
 	}
+	return resolveProfileQ(ctx, q, ownerID, db.Profile{
+		ID: row.ID, OwnerID: row.OwnerID, Slug: row.Slug, ParentID: row.ParentID, Targets: row.Targets, Revision: row.Revision,
+	})
+}
+
+// resolveProfileQ resolves the manifest of a profile row (only ID, Slug, ParentID, Targets and Revision are read).
+func resolveProfileQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID, row db.Profile) (manifest.Manifest, error) {
 	items, err := manifestItems(ctx, q, ownerID, row.ID)
 	if err != nil {
 		return manifest.Manifest{}, err

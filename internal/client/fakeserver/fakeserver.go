@@ -212,7 +212,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			problem(w, http.StatusPreconditionRequired, "authorization_pending", "Waiting for approval.")
 			return
 		}
-		writeJSON(w, map[string]string{"machine_id": "m-test-1", "token": s.Token})
+		writeJSON(w, map[string]any{"machine_id": "m-test-1", "token": s.Token,
+			"account": map[string]string{"username": "ann", "display_name": "Ann Example"}})
 		return
 	}
 

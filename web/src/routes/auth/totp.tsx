@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 
 import { verifyTOTP } from '@/api/auth'
+import { afterSignInPath } from '@/api/machines'
 import { CodeForm } from '@/components/code-form'
 import { AuthCard, needsNewSignIn } from '@/components/ui'
 
@@ -16,7 +17,7 @@ function TOTP() {
     mutationFn: verifyTOTP,
     onSuccess: async () => {
       await queryClient.invalidateQueries()
-      await navigate({ to: '/' })
+      await navigate({ to: afterSignInPath() })
     },
   })
   return (

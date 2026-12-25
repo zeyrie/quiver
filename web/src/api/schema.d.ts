@@ -210,7 +210,7 @@ export interface paths {
         };
         /**
          * Fetch a blob
-         * @description Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it.
+         * @description Raw bytes with private, immutable cache headers and the hash as ETag; If-None-Match with that ETag answers 304. A hash that doesn't exist for the caller's owner is 404, whether or not another user has it. A machine token gets only blobs reachable from its manifest; any other is the same 404.
          */
         get: operations["get-blob"];
         /**
@@ -219,6 +219,137 @@ export interface paths {
          */
         put: operations["put-blob"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enroll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start enrolling a machine (CLI)
+         * @description Device authorization (RFC 8628 style). Returns a device code for polling and a user code the person approves in the console within 10 minutes. Rate-limited per client network.
+         */
+        post: operations["enroll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enroll/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Poll an enrollment (CLI)
+         * @description 428 authorization_pending: keep polling. 429 slow_down: poll 5 s less often. 410 expired_token. 403 access_denied. 400 invalid_grant: unknown or already used device code. The first poll after approval returns the machine token, only once.
+         */
+        post: operations["enroll-poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrollments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List your enrollment requests that wait for a decision */
+        get: operations["list-enrollments"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrollments/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find an enrollment request by its user code
+         * @description Binds the pending request with this user code to the caller, who alone may then see, approve or deny it. A wrong, expired or someone else's code is 404. Rate-limited per user and per client network.
+         */
+        post: operations["claim-enrollment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrollments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one of your enrollment requests */
+        get: operations["get-enrollment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrollments/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve an enrollment request
+         * @description Needs TOTP step-up (403 step_up_required). The machine is created on the chosen profile, one of yours, when the CLI next polls.
+         */
+        post: operations["approve-enrollment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/enrollments/{id}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Deny an enrollment request */
+        post: operations["deny-enrollment"];
         delete?: never;
         options?: never;
         head?: never;
@@ -287,6 +418,121 @@ export interface paths {
          * @description base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment.
          */
         post: operations["create-instruction-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List your machines
+         * @description Active machines first, then revoked ones; newest first.
+         */
+        get: operations["list-machines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The calling machine (machine token) */
+        get: operations["get-machine-self"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/me/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The calling machine's manifest (machine token)
+         * @description The resolved manifest of the machine's profile. The ETag is the profile revision; If-None-Match with it answers 304.
+         */
+        get: operations["get-machine-manifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/me/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report a sync (machine token)
+         * @description Stores the applied revision, CLI version and drift summary on the machine. At most 200 items per list and 500 local skills.
+         */
+        post: operations["report-machine-sync"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/machines/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get one of your machines */
+        get: operations["get-machine"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Rename a machine or move it to another profile */
+        patch: operations["update-machine"];
+        trace?: never;
+    };
+    "/machines/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke a machine
+         * @description Needs TOTP step-up (403 step_up_required). The machine's token stops working at once. Revoking a revoked machine changes nothing.
+         */
+        post: operations["revoke-machine"];
         delete?: never;
         options?: never;
         head?: never;
@@ -606,8 +852,21 @@ export interface components {
             /** @description Non-fatal SKILL.md frontmatter warnings */
             warnings?: components["schemas"]["WarningResponse"][] | null;
         };
+        ApproveInputBody: {
+            /** @description Name for the machine; default: the requested label, or the hostname */
+            label?: string;
+            /** @description Slug of one of your profiles */
+            profile: string;
+        };
         ArchiveSkillOutputBody: {
             skill: components["schemas"]["SkillResponse"];
+        };
+        ClaimInputBody: {
+            /**
+             * @description The code the CLI shows; case, spaces and dashes don't matter
+             * @example KXQM-BTRD
+             */
+            user_code: string;
         };
         CodeInputBody: {
             /**
@@ -668,9 +927,94 @@ export interface components {
             /** @description Non-fatal SKILL.md frontmatter warnings */
             warnings?: components["schemas"]["WarningResponse"][] | null;
         };
+        DoctorInput: {
+            /** @description Local edits backed up and replaced */
+            conflicts?: components["schemas"]["ReportItem"][] | null;
+            /** @description Local edits kept */
+            drift?: components["schemas"]["ReportItem"][] | null;
+            errors?: components["schemas"]["ReportItem"][] | null;
+            /** @description Existing files not adopted (needs confirmation) */
+            skipped?: components["schemas"]["ReportItem"][] | null;
+        };
+        DoctorReport: {
+            /** @description Local edits backed up and replaced */
+            conflicts: components["schemas"]["ReportItem"][];
+            /** @description Local edits kept */
+            drift: components["schemas"]["ReportItem"][];
+            errors: components["schemas"]["ReportItem"][];
+            /** @description Existing files not adopted (needs confirmation) */
+            skipped: components["schemas"]["ReportItem"][];
+        };
         EmailInputBody: {
             /** @example ann@example.com */
             email: string;
+        };
+        EnrollInputBody: {
+            hostname: string;
+            /** @description Suggested name for the machine */
+            label?: string;
+            /** @example darwin/arm64 */
+            platform: string;
+            /** @description Suggested profile slug; the approver confirms or changes it */
+            profile?: string;
+            /** @description Standard base64 of the machine's raw 32-byte X25519 public key */
+            public_key: string;
+        };
+        EnrollStarted: {
+            /** @description Secret the CLI polls with. Shown once */
+            device_code: string;
+            /**
+             * Format: int64
+             * @description Seconds until the request expires
+             */
+            expires_in: number;
+            /**
+             * Format: int64
+             * @description Seconds to wait between polls
+             */
+            interval: number;
+            /**
+             * @description Code the person checks or types in the console
+             * @example KXQM-BTRD
+             */
+            user_code: string;
+            /** @description The console page that approves enrollments */
+            verification_uri: string;
+            /** @description The same page with the user code filled in */
+            verification_uri_complete: string;
+        };
+        Enrollment: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            decided_at: string | null;
+            /** Format: date-time */
+            expires_at: string;
+            /**
+             * @description Fingerprint of the machine's public key
+             * @example KQ7M-D2XR-9TBF-4WNA
+             */
+            fingerprint: string;
+            hostname: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Address the request came from, if known */
+            ip: string | null;
+            /**
+             * Format: uuid
+             * @description Set once the CLI picked up its token
+             */
+            machine_id: string | null;
+            /** @example darwin-arm64 */
+            platform: string;
+            requested_label: string;
+            /** @description Profile slug the CLI suggested; may be empty or not exist */
+            requested_profile: string;
+            /** @enum {string} */
+            status: "pending" | "approved" | "denied" | "expired" | "completed";
+        };
+        EnrollmentRequestOutputBody: {
+            enrollment: components["schemas"]["Enrollment"];
         };
         GetInstructionOutputBody: {
             /** @description Current version's body */
@@ -726,8 +1070,14 @@ export interface components {
             /** @description What is wrong with it */
             message: string;
         };
+        ListEnrollmentsOutputBody: {
+            enrollments: components["schemas"]["Enrollment"][];
+        };
         ListInstructionsOutputBody: {
             instructions: components["schemas"]["InstructionResponse"][] | null;
+        };
+        ListMachinesOutputBody: {
+            machines: components["schemas"]["MachineInfo"][];
         };
         ListProfilesOutputBody: {
             profiles: components["schemas"]["ProfileResponse"][] | null;
@@ -737,6 +1087,68 @@ export interface components {
         };
         ListSkillsOutputBody: {
             skills: components["schemas"]["SkillResponse"][] | null;
+        };
+        MachineAccount: {
+            /** @description Empty when not set */
+            display_name: string;
+            username: string;
+        };
+        MachineInfo: {
+            /** Format: date-time */
+            approved_at: string;
+            /** @description From the latest report */
+            cli_version: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Drift summary of the latest report */
+            doctor: components["schemas"]["DoctorReport"];
+            enrolled_ip: string | null;
+            fingerprint: string;
+            hostname: string;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            /** Format: int64 */
+            last_applied_revision: number | null;
+            /** Format: date-time */
+            last_report_at: string | null;
+            /**
+             * Format: date-time
+             * @description Accurate to a few minutes
+             */
+            last_seen_at: string;
+            /** @description Unmanaged skills found on the machine (latest report) */
+            local_skills: string[];
+            platform: string;
+            /** @description Slug of the machine's profile; null only for a revoked machine whose profile was deleted */
+            profile: string | null;
+            revoke_note: string;
+            /** @enum {string|null} */
+            revoke_reason: "user" | "inactive" | null;
+            /** Format: date-time */
+            revoked_at: string | null;
+            /** @enum {string} */
+            status: "active" | "revoked";
+            /** Format: int32 */
+            vault_generation: number | null;
+            /** Format: date-time */
+            vault_requested_at: string | null;
+        };
+        MachineOutputBody: {
+            machine: components["schemas"]["MachineInfo"];
+        };
+        MachineSelfOutputBody: {
+            /** @description The account the machine belongs to */
+            account: components["schemas"]["MachineAccount"];
+            machine: components["schemas"]["MachineInfo"];
+        };
+        MachineToken: {
+            /** @description The account the machine was enrolled into */
+            account: components["schemas"]["MachineAccount"];
+            /** Format: uuid */
+            machine_id: string;
+            /** @description The machine token (qv_dev_…). Store it in the keychain; it is never shown again */
+            token: string;
         };
         Manifest: {
             instructions: {
@@ -789,6 +1201,9 @@ export interface components {
         Pin: {
             /** Format: int64 */
             version?: number;
+        };
+        PollInputBody: {
+            device_code: string;
         };
         Problem: {
             /**
@@ -907,12 +1322,32 @@ export interface components {
              */
             revision: number;
         };
+        ReportInputBody: {
+            /** Format: int64 */
+            applied_revision: number;
+            cli_version: string;
+            doctor?: components["schemas"]["DoctorInput"];
+            /** @description Unmanaged skills found on the machine */
+            local_skills?: string[] | null;
+        };
+        ReportItem: {
+            key_path?: string;
+            kind: string;
+            message?: string;
+            /** @description Shortened to ~/… */
+            path: string;
+            target: string;
+        };
         RestoreSkillInputBody: {
             /** @description A short note for the new version */
             message?: string;
         };
         RestoreSkillOutputBody: {
             version: components["schemas"]["SkillVersionResponse"];
+        };
+        RevokeInputBody: {
+            /** @description Why, for the audit log (e.g. lost, sold) */
+            reason?: string;
         };
         SessionInfo: {
             /** Format: date-time */
@@ -1050,6 +1485,12 @@ export interface components {
         };
         UpdateInstructionOutputBody: {
             instruction: components["schemas"]["InstructionResponse"];
+        };
+        UpdateMachineInputBody: {
+            /** @description New name */
+            label?: string;
+            /** @description Slug of another of your profiles */
+            profile?: string;
         };
         UpdateProfileInputBody: {
             /** @description New display name */
@@ -1553,6 +1994,411 @@ export interface operations {
             };
         };
     };
+    enroll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnrollInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollStarted"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "enroll-poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PollInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineToken"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Gone */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Precondition Required */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-enrollments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListEnrollmentsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "claim-enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClaimInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollmentRequestOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollmentRequestOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "approve-enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollmentRequestOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "deny-enrollment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollmentRequestOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-instructions": {
         parameters: {
             query?: never;
@@ -1728,6 +2574,319 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListMachinesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-machine-self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineSelfOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-machine-manifest": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of the manifest the machine has; a match answers 304 */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Manifest"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "report-machine-sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Request Entity Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-machine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-machine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMachineInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineOutputBody"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "revoke-machine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RevokeInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineOutputBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

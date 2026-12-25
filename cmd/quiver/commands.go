@@ -38,10 +38,13 @@ func (a *app) enrollCmd() *cobra.Command {
 				return err
 			}
 			if a.jsonOut {
-				a.printJSON(map[string]any{"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL})
+				a.printJSON(map[string]any{"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL, "account": cfg.Account})
 				return nil
 			}
 			a.say("Approved. This machine is enrolled as %s on %s.", cfg.MachineID, cfg.ServerURL)
+			if name := (api.Account{Username: cfg.Account, DisplayName: cfg.AccountName}).Name(); name != "" {
+				a.say("Enrolled into %s's account on %s.", name, cfg.ServerURL)
+			}
 			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind()))
 			a.say("Next: run `quiver sync --dry-run` to see what quiver would change, then `quiver sync`.")
 			return nil
@@ -266,6 +269,7 @@ func (a *app) statusCmd() *cobra.Command {
 			if a.jsonOut {
 				out := map[string]any{
 					"enrolled": s.Enrolled, "server_url": s.ServerURL, "machine_id": s.MachineID, "profile": s.Profile,
+					"account":  s.Account.Username,
 					"keychain": s.Keychain, "token_present": s.TokenPresent, "applied_revision": s.AppliedRevision,
 					"last_sync": s.LastSync, "syncs": s.Syncs, "managed_items": s.ManagedItems,
 					"cached_revision": s.CachedRevision, "cached_at": s.CachedAt,
@@ -283,6 +287,9 @@ func (a *app) statusCmd() *cobra.Command {
 				a.say("This machine isn't enrolled. Run quiver enroll <server-url>.")
 			} else {
 				a.say("Server:   %s", s.ServerURL)
+				if name := s.Account.Name(); name != "" {
+					a.say("Account:  %s", name)
+				}
 				a.say("Machine:  %s", s.MachineID)
 				presence := "present"
 				if !s.TokenPresent {

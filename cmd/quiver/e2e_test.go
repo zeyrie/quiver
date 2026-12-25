@@ -99,7 +99,8 @@ func TestEndToEnd(t *testing.T) {
 	// Enroll: the code is shown, the token lands in the keychain, config.toml has no token.
 	c.srv.ApproveAfterPolls = 3
 	out := c.mustRun("enroll", c.srv.URL, "--label", "test", "--profile", "personal")
-	if !strings.Contains(out, "KXQM-4TRB") || !strings.Contains(out, "enrolled as m-test-1") {
+	if !strings.Contains(out, "KXQM-4TRB") || !strings.Contains(out, "enrolled as m-test-1") ||
+		!strings.Contains(out, "Enrolled into Ann Example (ann)'s account on "+c.srv.URL+".") {
 		t.Fatalf("enroll output: %s", out)
 	}
 	if tok, err := c.kc.Get(keychain.AccountMachineToken); err != nil || string(tok) != c.srv.Token {
@@ -112,7 +113,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("keychain accounts = %v, want machine-key and machine-token only", accts)
 	}
 	cfg := c.sb.ReadFile(t, c.sb.Paths.Config())
-	if strings.Contains(cfg, c.srv.Token) || !strings.Contains(cfg, "m-test-1") {
+	if strings.Contains(cfg, c.srv.Token) || !strings.Contains(cfg, "m-test-1") || !strings.Contains(cfg, `account = "ann"`) {
 		t.Fatalf("config.toml: %s", cfg)
 	}
 	if e := c.srv.Enrollments(); len(e) != 1 || e[0].Hostname != "test-mac" || e[0].Profile != "personal" || e[0].Label != "test" {
@@ -196,7 +197,7 @@ func TestEndToEnd(t *testing.T) {
 
 	// Status shows the drift.
 	out = c.mustRun("status")
-	for _, want := range []string{"m-test-1", "revision 1", "drift", "AGENTS.md"} {
+	for _, want := range []string{"m-test-1", "Account:  Ann Example (ann)", "revision 1", "drift", "AGENTS.md"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status is missing %q:\n%s", want, out)
 		}
@@ -224,7 +225,7 @@ func TestEndToEnd(t *testing.T) {
 
 	out = c.mustRun("status", "--json")
 	var status map[string]any
-	if err := json.Unmarshal([]byte(out), &status); err != nil || status["applied_revision"].(float64) != 2 {
+	if err := json.Unmarshal([]byte(out), &status); err != nil || status["applied_revision"].(float64) != 2 || status["account"] != "ann" {
 		t.Fatalf("status --json: %v %s", err, out)
 	}
 

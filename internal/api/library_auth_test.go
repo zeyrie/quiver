@@ -303,15 +303,14 @@ func TestLibraryActorKinds(t *testing.T) {
 		t.Fatalf("put = %d %s", rec.Code, rec.Body)
 	}
 
-	// Machines: no library reads or writes, but blobs.
+	// Machines: no library reads or writes. Blobs only when reachable from their manifest; this machine has no row
+	// (so no profile), so it's treated as revoked. machines_test.go covers reachability with real machines.
 	expectProblem(t, do("machine", "GET", "/skills", nil, ""), 403, "forbidden")
 	expectProblem(t, do("machine", "GET", "/profiles/base/manifest", nil, ""), 403, "forbidden")
 	expectProblem(t, push("machine"), 403, "forbidden")
 	expectProblem(t, do("machine", "PUT", "/blobs/"+h.String(), data, "application/octet-stream"), 403, "forbidden")
 	expectProblem(t, do("machine", "POST", "/profiles", jsonBody(map[string]any{"slug": "m", "name": "m"}), "application/json"), 403, "forbidden")
-	if rec := do("machine", "GET", "/blobs/"+h.String(), nil, ""); rec.Code != 200 {
-		t.Errorf("machine blob get = %d %s", rec.Code, rec.Body)
-	}
+	expectProblem(t, do("machine", "GET", "/blobs/"+h.String(), nil, ""), 401, "machine_revoked")
 	// Tokens: scopes decide.
 	expectProblem(t, do("token", "GET", "/skills", nil, ""), 403, "forbidden")
 	expectProblem(t, do("token", "GET", "/blobs/"+h.String(), nil, ""), 403, "forbidden")
@@ -327,7 +326,8 @@ func TestLibraryActorKinds(t *testing.T) {
 	expectProblem(t, do("", "PUT", "/blobs/"+h.String(), data, "application/octet-stream"), 401, auth.CodeSignInRequired)
 }
 
-// Every library operation declares user access for the guard (and documents the session cookie).
+// Every library operation declares user access for the guard (and documents the session cookie). Fetching a blob
+// also takes a machine token.
 func TestLibraryOperationsDeclareAccess(t *testing.T) {
 	hapi := New(chi.NewRouter(), Deps{})
 	n := 0
@@ -337,7 +337,11 @@ func TestLibraryOperationsDeclareAccess(t *testing.T) {
 				continue
 			}
 			n++
-			if accessOf(op) != AccessUser || len(op.Security) == 0 {
+			want := AccessUser
+			if op.OperationID == "get-blob" {
+				want = AccessUserOrMachine
+			}
+			if accessOf(op) != want || len(op.Security) == 0 {
 				t.Errorf("%s %s: access %q, security %v", op.Method, path, accessOf(op), op.Security)
 			}
 		}

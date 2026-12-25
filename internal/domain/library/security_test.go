@@ -138,13 +138,11 @@ func TestActorKinds(t *testing.T) {
 		for name, call := range writes {
 			t.Run("write "+name, func(t *testing.T) { forbidden(t, call(machine)) })
 		}
+		// This machine has no row, so no profile and nothing reachable: it's treated as revoked. Reachability with
+		// real machines is tested in machines_test.go.
 		t.Run("get blob", func(t *testing.T) {
-			if err := getBlob(machine); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.svc.HasBlob(ctx, machine, blobHash); err != nil {
-				t.Fatal(err)
-			}
+			wantCode(t, getBlob(machine), "machine_revoked")
+			wantCode(t, e.svc.HasBlob(ctx, machine, blobHash), "machine_revoked")
 		})
 	})
 	for _, tok := range []struct {

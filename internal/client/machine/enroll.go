@@ -135,7 +135,10 @@ func (d *Deps) Enroll(ctx context.Context, o EnrollOptions) (config.Config, erro
 		if err := d.Keychain.Set(keychain.AccountMachineToken, []byte(r.Token)); err != nil {
 			return config.Config{}, fmt.Errorf("storing the machine token: %w", err)
 		}
-		cfg := config.Config{ServerURL: c.BaseURL(), MachineID: r.MachineID, Label: o.Label, Profile: o.Profile}
+		cfg := config.Config{
+			ServerURL: c.BaseURL(), MachineID: r.MachineID, Label: o.Label, Profile: o.Profile,
+			Account: r.Account.Username, AccountName: r.Account.DisplayName,
+		}
 		if err := config.Save(d.Paths.Config(), cfg); err != nil {
 			_ = d.Keychain.Delete(keychain.AccountMachineToken)
 			return config.Config{}, err
@@ -190,6 +193,7 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 type Status struct {
 	Enrolled        bool
 	ServerURL       string
+	Account         api.Account // empty when enrolled by an older version
 	MachineID       string
 	Profile         string
 	Keychain        string
@@ -212,6 +216,7 @@ func (d *Deps) Status(ctx context.Context) (*Status, error) {
 		return nil, err
 	}
 	s.ServerURL, s.MachineID, s.Enrolled = cfg.ServerURL, cfg.MachineID, cfg.Enrolled()
+	s.Account = api.Account{Username: cfg.Account, DisplayName: cfg.AccountName}
 	if _, err := d.Keychain.Get(keychain.AccountMachineToken); err == nil {
 		s.TokenPresent = true
 	}

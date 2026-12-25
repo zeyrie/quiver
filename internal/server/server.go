@@ -90,14 +90,24 @@ func Serve(ctx context.Context, cfg *config.Config, logger *slog.Logger, ln net.
 		return err
 	}
 	defer waitForMail(authService, logger, mailWaitTimeout) // emails still being sent
-	jobsClient, err := jobs.NewClient(jobs.Options{Pool: pool, Logger: logger, StopTimeout: jobStopTimeout})
+	libraryService := library.New(st, events.NewRecorder(clock.System{}), ids.V7{}, clock.System{})
+	machineService, err := NewMachines(st)
+	if err != nil {
+		return err
+	}
+	workers := jobs.NewWorkers()
+	if err := jobs.AddMachineMaintenance(workers, machineService, logger); err != nil {
+		return err
+	}
+	jobsClient, err := jobs.NewClient(jobs.Options{Pool: pool, Logger: logger, Workers: workers, StopTimeout: jobStopTimeout})
 	if err != nil {
 		return err
 	}
 
-	libraryService := library.New(st, events.NewRecorder(clock.System{}), ids.V7{}, clock.System{})
+	deps := apiDeps(cfg, logger, authService, libraryService)
+	deps.Machines = machineService
 	srv := &http.Server{
-		Handler:           routes(logger, st, ids.V7{}, cfg.TrustedProxies, apiDeps(cfg, logger, authService, libraryService), writeTimeout),
+		Handler:           routes(logger, st, ids.V7{}, cfg.TrustedProxies, deps, writeTimeout),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
 		// No server-wide WriteTimeout: the writeDeadline middleware sets a per-request deadline instead, so a
