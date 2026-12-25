@@ -251,6 +251,12 @@ components:
           type:
             - array
             - "null"
+        plain_text_secrets:
+          description: Plain-text secrets doctor found in agent config files (a count only; never locations or values)
+          format: int64
+          maximum: 1000000
+          minimum: 0
+          type: integer
         skipped:
           description: Existing files not adopted (needs confirmation)
           items:
@@ -277,6 +283,12 @@ components:
           items:
             $ref: "#/components/schemas/ReportItem"
           type: array
+        plain_text_secrets:
+          description: Plain-text secrets doctor found in agent config files (a count only); null when the latest report didn't check (a sync)
+          format: int64
+          type:
+            - integer
+            - "null"
         skipped:
           description: Existing files not adopted (needs confirmation)
           items:
@@ -287,6 +299,7 @@ components:
         - conflicts
         - skipped
         - errors
+        - plain_text_secrets
       type: object
     EmailInputBody:
       additionalProperties: false
@@ -2923,7 +2936,7 @@ paths:
         - Machines
   /machines/me/report:
     post:
-      description: Stores the applied revision, CLI version and drift summary on the machine. At most 200 items per list and 500 local skills.
+      description: Stores the applied revision, CLI version and drift summary on the machine. `quiver doctor` sends the same report with its checks; `doctor.plain_text_secrets` is how many plain-text secrets it found in agent config files (a count only, never locations or values; null from a sync). At most 200 items per list and 500 local skills.
       operationId: report-machine-sync
       requestBody:
         content:

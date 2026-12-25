@@ -534,6 +534,9 @@ type ReportDoctor struct {
 	Conflicts []ReportItem `json:"conflicts"` // local edits backed up and replaced
 	Skipped   []ReportItem `json:"skipped"`   // existing files not adopted (needs confirmation)
 	Errors    []ReportItem `json:"errors"`
+	// PlainTextSecrets is how many plain-text secrets doctor found in agent config files (a count only, never
+	// locations or values). Nil = not checked (a sync).
+	PlainTextSecrets *int `json:"plain_text_secrets,omitempty"`
 }
 
 // ReportItem is one item in the drift summary.

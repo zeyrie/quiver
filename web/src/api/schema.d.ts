@@ -609,7 +609,7 @@ export interface paths {
         put?: never;
         /**
          * Report a sync (machine token)
-         * @description Stores the applied revision, CLI version and drift summary on the machine. At most 200 items per list and 500 local skills.
+         * @description Stores the applied revision, CLI version and drift summary on the machine. `quiver doctor` sends the same report with its checks; `doctor.plain_text_secrets` is how many plain-text secrets it found in agent config files (a count only, never locations or values; null from a sync). At most 200 items per list and 500 local skills.
          */
         post: operations["report-machine-sync"];
         delete?: never;
@@ -1053,6 +1053,11 @@ export interface components {
             /** @description Local edits kept */
             drift?: components["schemas"]["ReportItem"][] | null;
             errors?: components["schemas"]["ReportItem"][] | null;
+            /**
+             * Format: int64
+             * @description Plain-text secrets doctor found in agent config files (a count only; never locations or values)
+             */
+            plain_text_secrets?: number;
             /** @description Existing files not adopted (needs confirmation) */
             skipped?: components["schemas"]["ReportItem"][] | null;
         };
@@ -1062,6 +1067,11 @@ export interface components {
             /** @description Local edits kept */
             drift: components["schemas"]["ReportItem"][];
             errors: components["schemas"]["ReportItem"][];
+            /**
+             * Format: int64
+             * @description Plain-text secrets doctor found in agent config files (a count only); null when the latest report didn't check (a sync)
+             */
+            plain_text_secrets: number | null;
             /** @description Existing files not adopted (needs confirmation) */
             skipped: components["schemas"]["ReportItem"][];
         };

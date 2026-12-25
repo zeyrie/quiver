@@ -13,15 +13,16 @@ import (
 
 // Report limits: a report is a summary, and it's stored on the machine row.
 const (
-	MaxReportItems   = 200 // per list
-	MaxLocalSkills   = 500
-	maxItemTarget    = 64
-	maxItemKind      = 64
-	maxItemPath      = 1024
-	maxItemKeyPath   = 512
-	maxItemMessage   = 1024
-	maxCLIVersion    = 64
-	maxLocalSkillLen = 64
+	MaxReportItems      = 200 // per list
+	MaxLocalSkills      = 500
+	MaxPlainTextSecrets = 1_000_000
+	maxItemTarget       = 64
+	maxItemKind         = 64
+	maxItemPath         = 1024
+	maxItemKeyPath      = 512
+	maxItemMessage      = 1024
+	maxCLIVersion       = 64
+	maxLocalSkillLen    = 64
 )
 
 // ReportItem is one entry of a drift summary (docs/05-cli-and-sync.md, "Report").
@@ -40,6 +41,9 @@ type DoctorSummary struct {
 	Skipped     []ReportItem `json:"skipped"`
 	Errors      []ReportItem `json:"errors"`
 	LocalSkills []string     `json:"local_skills"`
+	// PlainTextSecrets is how many plain-text secrets `quiver doctor` found in the agent config files (a count
+	// only: never locations or values). Nil when the latest report didn't check (a sync).
+	PlainTextSecrets *int `json:"plain_text_secrets,omitempty"`
 }
 
 // ReportInput is what the CLI sends after a sync.
@@ -112,6 +116,13 @@ func (s *Service) Report(ctx context.Context, a actor.Actor, in ReportInput) err
 		}
 		d.LocalSkills = append(d.LocalSkills, v)
 	}
+	if in.Doctor.PlainTextSecrets != nil {
+		n := *in.Doctor.PlainTextSecrets
+		if n < 0 || n > MaxPlainTextSecrets {
+			return apperr.Invalid("doctor.plain_text_secrets", fmt.Sprintf("doctor.plain_text_secrets must be between 0 and %d", MaxPlainTextSecrets))
+		}
+		d.PlainTextSecrets = &n
+	}
 	doctor, err := json.Marshal(d)
 	if err != nil {
 		return apperr.Internal(err)
@@ -134,7 +145,7 @@ func (s *Service) Report(ctx context.Context, a actor.Actor, in ReportInput) err
 		}); err != nil {
 			return apperr.Internal(err)
 		}
-		return s.emit(ctx, tx, a.OwnerID, eventActor(a), EventMachineReported, subjectMachine, a.ID, map[string]any{
+		payload := map[string]any{
 			"applied_revision": rev,
 			"cli_version":      cliVersion,
 			"drift":            len(d.Drift),
@@ -142,6 +153,10 @@ func (s *Service) Report(ctx context.Context, a actor.Actor, in ReportInput) err
 			"skipped":          len(d.Skipped),
 			"errors":           len(d.Errors),
 			"local_skills":     len(d.LocalSkills),
-		})
+		}
+		if d.PlainTextSecrets != nil {
+			payload["plain_text_secrets"] = *d.PlainTextSecrets
+		}
+		return s.emit(ctx, tx, a.OwnerID, eventActor(a), EventMachineReported, subjectMachine, a.ID, payload)
 	})
 }
