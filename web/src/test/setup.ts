@@ -1,5 +1,8 @@
 import { cleanup } from '@testing-library/react'
+import Module from 'node:module'
 import { afterEach, beforeEach, vi } from 'vitest'
+
+import * as styleSingleton from '@/lib/style-singleton'
 
 // jsdom stubs that CodeMirror and Radix need. The browser has all of these; tests never lay anything out.
 
@@ -44,6 +47,19 @@ function installStubs() {
   Element.prototype.hasPointerCapture = () => false
   Element.prototype.releasePointerCapture = () => {}
   Element.prototype.setPointerCapture = () => {}
+}
+
+// In the app, vite.config.ts aliases react-style-singleton to our replacement (src/lib/style-singleton.ts) so
+// Radix's scroll lock adopts a constructable stylesheet instead of adding a <style> that the CSP blocks. In
+// tests, Radix's CommonJS chain (react-remove-scroll -> react-remove-scroll-bar's es5 build) is loaded by Node's
+// own require, which doesn't consult Vite's aliases; route any require of the package to the same module.
+const moduleAny = Module as unknown as {
+  _load: (request: string, parent: unknown, isMain: boolean) => unknown
+}
+const originalLoad = moduleAny._load
+moduleAny._load = function load(request: string, parent: unknown, isMain: boolean) {
+  if (request === 'react-style-singleton') return styleSingleton
+  return originalLoad.call(this, request, parent, isMain)
 }
 
 beforeEach(() => {

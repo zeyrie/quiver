@@ -16,7 +16,13 @@ export default defineConfig({
     tailwindcss(),
   ],
   resolve: {
-    alias: { '@': path.resolve(import.meta.dirname, 'src') },
+    alias: [
+      { find: '@', replacement: path.resolve(import.meta.dirname, 'src') },
+      // Radix's scroll lock (react-remove-scroll) pulls in react-style-singleton, which adds a <style> element;
+      // the server's CSP (style-src 'self') blocks it. Our replacement adopts a constructable stylesheet instead
+      // (src/lib/style-singleton.ts). The pattern also matches subpaths and the es5 copies.
+      { find: /^react-style-singleton(\/.*)?$/, replacement: path.resolve(import.meta.dirname, 'src/lib/style-singleton.ts') },
+    ],
   },
   server: {
     port: 5173,

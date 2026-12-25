@@ -63,6 +63,23 @@ describe('AppShell', () => {
     await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull())
   })
 
+  it('opening the palette adds no <style> element (Radix scroll lock uses an adopted stylesheet under the CSP)', async () => {
+    shellMock()
+    const initial = [...document.adoptedStyleSheets]
+    const stylesBefore = document.head.querySelectorAll('style').length
+    const { user } = renderApp('/machines')
+    await screen.findByRole('heading', { name: 'Machines' })
+    await user.keyboard('{Control>}k{Control/}')
+    await screen.findByRole('combobox')
+    // No <style> was injected (the CSP would block it); the lock's rules came as an adopted stylesheet.
+    expect(document.head.querySelectorAll('style').length).toBe(stylesBefore)
+    const adopted = document.adoptedStyleSheets.filter((s) => !initial.includes(s))
+    expect(adopted.length).toBeGreaterThanOrEqual(1)
+    expect(adopted.some((s) => Array.from(s.cssRules).some((r) => r.cssText.includes('data-scroll-locked')))).toBe(true)
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(document.adoptedStyleSheets.filter((s) => !initial.includes(s))).toHaveLength(0))
+  })
+
   it('has a skip link and a main area', async () => {
     shellMock()
     renderApp('/machines')
