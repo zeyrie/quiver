@@ -345,3 +345,10 @@ func resolveVersion(profileSlug, kind, name string, current int, hasVersion func
 	}
 	return current, nil
 }
+
+// InstructionHeader is the generated header line at the top of every rendered instructions document
+// (docs/06-agent-targets.md): the profile and its revision, and where to edit it. It has no trailing newline; the
+// rendered file has the header line, a newline, then a blank line and the fragments when there are any.
+func InstructionHeader(profile string, revision int64) string {
+	return fmt.Sprintf("<!-- Managed by quiver (profile: %s, revision %d). Edit it in the Quiver console. -->", profile, revision)
+}

@@ -1,4 +1,4 @@
-<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->
+<!-- Managed by quiver (profile: personal, revision 2). Edit it in the Quiver console. -->
 
 Be kind.
 

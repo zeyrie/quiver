@@ -324,7 +324,7 @@ POST   /api/v1/instructions/{slug}/versions                 {body, message?, bas
   include the fragment.
 - `GET /profiles/{slug}/instructions/{target}` previews the rendered file for a target that the profile has in `targets`
   (otherwise 422 `invalid`). Format: the generated header line
-  `<!-- Managed by quiver (profile: <slug>, revision <N>). Edit in the console or with `quiver instructions edit`. -->`
+  `<!-- Managed by quiver (profile: <slug>, revision <N>). Edit it in the Quiver console. -->`
   followed, when there are fragments, by a blank line and the fragments' bodies in position order, each
   ending with a newline and separated by a blank line. `sha256` is the hash (`sha256:<hex>`) of `content`.
 

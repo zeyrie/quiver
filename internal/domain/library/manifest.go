@@ -209,9 +209,8 @@ func (s *Service) RenderInstructions(ctx context.Context, a actor.Actor, profile
 			bodies = append(bodies, blob.Data)
 		}
 		var buf bytes.Buffer
-		_, _ = fmt.Fprintf(&buf,
-			"<!-- Managed by quiver (profile: %s, revision %d). Edit in the console or with `quiver instructions edit`. -->\n",
-			m.Profile, m.Revision)
+		buf.WriteString(manifest.InstructionHeader(m.Profile, m.Revision))
+		buf.WriteByte('\n')
 		if len(bodies) > 0 {
 			buf.WriteByte('\n')
 			for i, body := range bodies {

@@ -16,7 +16,7 @@ quiver import [--dry-run] [--profile P] [--prefer D]… [--yes] [--no-sync] [--n
                                                        first run: adopt what's already on this machine (see below)
 
 quiver skill list | show <id> | edit <id> | push <dir> [--message M] | pull <id> <dir>
-quiver instructions edit [<fragment>] | render [--target T]
+quiver instructions edit [<fragment>] | render [--target T]   (planned, not built yet)
 quiver vault init                                      first client: create the vault key, choose a passphrase, print the recovery key
 quiver vault status                                    generation, this machine's fingerprint, whether it holds the key, waiting machines
 quiver vault unlock [--recovery-key]                   get the vault key on this machine with the passphrase (or the recovery key)
@@ -482,7 +482,7 @@ Finding shared fragments compares each file with the ones before it (a longest c
 exactly today's file:
 
 ```
-<!-- Managed by quiver (profile: P, revision N). Edit in the console or with `quiver instructions edit`. -->
+<!-- Managed by quiver (profile: P, revision N). Edit it in the Quiver console. -->
                                                          ← the blank line
 …today's file, byte for byte…
 ```

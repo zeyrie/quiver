@@ -855,3 +855,39 @@ func TestOriginalsRestore(t *testing.T) {
 		t.Errorf("damaged originals: err = %v, want an error mentioning damaged", err)
 	}
 }
+
+// A rendered instructions file, which starts with the generated header (internal/manifest.InstructionHeader,
+// the same line the server renders), is recognised as quiver's and not imported back; so is the rendered header
+// with an older wording that other files might still carry, as long as it is a "Managed by quiver" header.
+func TestReadInstructionsSkipsQuiverHeader(t *testing.T) {
+	sb := clienttest.New(t)
+	tk := targetkit.For(sb.Paths)
+	header := libmanifest.InstructionHeader("personal", 2)
+	if header != targetkit.InstructionHeader("personal", 2) {
+		t.Fatalf("server and CLI headers differ: %q vs %q", header, targetkit.InstructionHeader("personal", 2))
+	}
+	if !strings.HasPrefix(header, "<!-- Managed by quiver (profile: personal, revision 2)") {
+		t.Fatalf("header = %q", header)
+	}
+	// The file is the header line, a blank line and a body, as the CLI renders it.
+	rendered := filepath.Join(tk.ClaudeDir(), "CLAUDE.md")
+	sb.WriteFile(t, rendered, header+"\n\nBe kind.\n")
+	files, skipped := ScanInstructions(tk)
+	if len(files) != 0 {
+		t.Errorf("files = %+v, want a rendered file left out", files)
+	}
+	if len(skipped) != 1 || skipped[0].Path != rendered || skipped[0].Reason != "already written by quiver" {
+		t.Errorf("skipped = %+v, want %s already written by quiver", skipped, rendered)
+	}
+
+	// The same header followed by a fragment body without a blank line is still quiver's.
+	sb.WriteFile(t, rendered, header+"\nBe kind.\n")
+	if b, reason := readInstructions(rendered); b != nil || reason != "already written by quiver" {
+		t.Errorf("readInstructions(rendered) = %q, %q", b, reason)
+	}
+	// A plain user file is still read.
+	sb.WriteFile(t, rendered, "# My rules\n\nBe kind.\n")
+	if b, reason := readInstructions(rendered); reason != "" || string(b) != "# My rules\n\nBe kind.\n" {
+		t.Errorf("readInstructions(user) = %q, %q", b, reason)
+	}
+}

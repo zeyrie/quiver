@@ -766,7 +766,7 @@ func TestInstructionsAndRenderAPI(t *testing.T) {
 		Content  string `json:"content"`
 		SHA256   string `json:"sha256"`
 	}](t, rec)
-	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->\n\nHello v2\n"
+	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit it in the Quiver console. -->\n\nHello v2\n"
 	if rendered.Content != want || rendered.Profile != "personal" || rendered.Target != "opencode" ||
 		rendered.Revision != 2 || rendered.SHA256 != content.HashBytes([]byte(want)).Prefixed() {
 		t.Errorf("rendered = %+v\nwant content %q", rendered, want)
