@@ -325,3 +325,29 @@ func TestSecretsCheck(t *testing.T) {
 		t.Errorf("problem check = %+v", c)
 	}
 }
+
+// TestScanSecretsDeepFiles: deeply nested TOML and JSON configs don't crash the scanner; they're reported with
+// the fixed problem messages.
+func TestScanSecretsDeepFiles(t *testing.T) {
+	sb := clienttest.New(t)
+	tp := targetkit.For(sb.Paths)
+	codex := filepath.Join(tp.CodexDir(), "config.toml")
+	sb.WriteFile(t, codex, strings.Repeat("[", 1_000_000))
+	oc := filepath.Join(tp.OpenCodeConfigDir(), "opencode.json")
+	sb.WriteFile(t, oc, strings.Repeat("[", 1_000_000))
+	inline := filepath.Join(tp.CodexDir(), "inline.toml")
+	sb.WriteFile(t, inline, "a = "+strings.Repeat("{b = ", 100_000)+"1"+strings.Repeat("}", 100_000))
+
+	_, problems := ScanSecrets(ConfigFiles(tp))
+	got := map[string]string{}
+	for _, p := range problems {
+		got[p.File] = p.Message
+	}
+	if got[codex] != ProblemTooDeep || got[oc] != ProblemNotJSON {
+		t.Errorf("problems = %+v, want too-deeply-nested for the TOML file and isn't-valid-JSON for opencode.json", got)
+	}
+	_, problems = ScanSecrets([]ConfigFile{{Path: inline, Format: FormatTOML}})
+	if len(problems) != 1 || problems[0].Message != ProblemTooDeep {
+		t.Errorf("inline-table TOML problem = %+v, want %q", problems, ProblemTooDeep)
+	}
+}

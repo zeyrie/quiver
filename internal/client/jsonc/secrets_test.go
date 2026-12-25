@@ -71,3 +71,20 @@ func TestParseErrorIsPositionOnly(t *testing.T) {
 		t.Errorf("value parse error = %v", err)
 	}
 }
+
+// TestDeepJSONIsRefused: a million-deep JSON document is refused with a position-only error (hujson stops at
+// its own maximum depth) instead of recursing or crashing the editor.
+func TestDeepJSONIsRefused(t *testing.T) {
+	deep := strings.Repeat("[", 1_000_000)
+	_, err := jsonc.Editor{}.Set([]byte(deep), "theme", []byte(`"dark"`))
+	if err == nil {
+		t.Fatal("Set accepted a million-deep document")
+	}
+	if !strings.HasPrefix(err.Error(), "the file isn't valid JSON or JSONC (line 1, column 1001)") {
+		t.Errorf("error = %q, want the position-only message", err.Error())
+	}
+	_, err = jsonc.Checked("x", []byte("{\"a\": "+deep+"}"))
+	if err == nil || !strings.HasPrefix(err.Error(), "x: editing the file would make it invalid") {
+		t.Errorf("checked error = %v", err)
+	}
+}

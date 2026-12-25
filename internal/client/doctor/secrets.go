@@ -21,6 +21,7 @@ import (
 	"github.com/tailscale/hujson"
 
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
+	"github.com/zeyrie/quiver/internal/client/tomlguard"
 )
 
 // SecretFinding is where a plain-text secret seems to be. It never holds the value or any part of it.
@@ -55,6 +56,7 @@ const (
 	ProblemNotJSON    = "isn't valid JSON"
 	ProblemNotTOML    = "isn't valid TOML"
 	ProblemTooLarge   = "is larger than 16 MiB; not scanned"
+	ProblemTooDeep    = "is too deeply nested; not scanned"
 )
 
 // maxConfigSize is the largest agent config file doctor scans.
@@ -118,19 +120,15 @@ func ScanSecrets(files []ConfigFile) ([]SecretFinding, []ConfigProblem) {
 			continue
 		}
 		var fs []finding
-		var okParse bool
+		var problem2 string
 		switch cf.Format {
 		case FormatTOML:
-			fs, okParse = scanTOML(raw)
+			fs, problem2 = scanTOML(raw)
 		default:
-			fs, okParse = scanJSON(raw)
+			fs, problem2 = scanJSON(raw)
 		}
-		if !okParse {
-			msg := ProblemNotJSON
-			if cf.Format == FormatTOML {
-				msg = ProblemNotTOML
-			}
-			problems = append(problems, ConfigProblem{File: cf.Path, Message: msg})
+		if problem2 != "" {
+			problems = append(problems, ConfigProblem{File: cf.Path, Message: problem2})
 			continue
 		}
 		for _, f := range fs {
@@ -169,39 +167,45 @@ func readConfig(path string) (data []byte, problem string, present bool) {
 }
 
 // scanJSON parses a JSON or JSONC document (comments and trailing commas allowed) into a tree and walks it.
-func scanJSON(data []byte) ([]finding, bool) {
+// It returns a fixed config problem message, or "" when the document was scanned. hujson stops at its own
+// maximum depth, so deeply nested input fails to parse instead of recursing.
+func scanJSON(data []byte) ([]finding, string) {
 	// Fixed messages only: hujson's and encoding/json's errors can quote the input (a secret), so they are
 	// discarded here.
 	std, err := hujson.Standardize(data)
 	if err != nil {
-		return nil, false
+		return nil, ProblemNotJSON
 	}
 	dec := json.NewDecoder(bytes.NewReader(std))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
-		return nil, false
+		return nil, ProblemNotJSON
 	}
 	// Nothing but whitespace may follow the document.
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, false
+		return nil, ProblemNotJSON
 	}
 	var out []finding
 	walk(nil, v, &out)
-	return out, true
+	return out, ""
 }
 
-// scanTOML parses a TOML document into a tree and walks it.
-func scanTOML(data []byte) ([]finding, bool) {
+// scanTOML parses a TOML document into a tree and walks it. A file with more open brackets than tomlguard
+// allows isn't parsed (BurntSushi recurses per level and would crash on a million brackets).
+func scanTOML(data []byte) ([]finding, string) {
+	if tomlguard.TooDeep(data) {
+		return nil, ProblemTooDeep
+	}
 	// Fixed messages only: BurntSushi's ParseError can quote the offending line, so it is discarded here.
 	var doc map[string]any
 	if _, err := toml.Decode(string(data), &doc); err != nil {
-		return nil, false
+		return nil, ProblemNotTOML
 	}
 	var out []finding
 	walk(nil, doc, &out)
-	return out, true
+	return out, ""
 }
 
 // walk visits every value in v, building its key path: object keys joined with ".", array elements "#N" (0-based,

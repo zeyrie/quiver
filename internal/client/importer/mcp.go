@@ -14,6 +14,7 @@ import (
 
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
+	"github.com/zeyrie/quiver/internal/client/tomlguard"
 )
 
 // MCP servers aren't imported in phase 1: they need the vault for their secrets (docs/05, import step 4). Import
@@ -131,6 +132,10 @@ func countTOML(tool, path string) *MCPFile {
 	f := &MCPFile{Tool: tool, Path: path}
 	if err != nil {
 		f.Problem = "can't read it"
+		return f
+	}
+	if tomlguard.TooDeep(data) {
+		f.Problem = "is too deeply nested"
 		return f
 	}
 	var doc struct {

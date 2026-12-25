@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/zeyrie/quiver/internal/client/fsx"
+	"github.com/zeyrie/quiver/internal/client/tomlguard"
 )
 
 // Config is config.toml.
@@ -51,6 +52,9 @@ func Load(path string) (Config, error) {
 	}
 	if err != nil {
 		return Config{}, err
+	}
+	if tomlguard.TooDeep(data) {
+		return Config{}, fmt.Errorf("reading %s: isn't valid TOML (too deeply nested)", path)
 	}
 	var c Config
 	if _, err := toml.Decode(string(data), &c); err != nil {

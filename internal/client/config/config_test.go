@@ -76,3 +76,17 @@ func TestLoadErrorIsPositionOnly(t *testing.T) {
 		t.Errorf("error = %v", err)
 	}
 }
+
+// TestLoadTooDeep: a config.toml with a million nested brackets is refused before the decoder recurses.
+func TestLoadTooDeep(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, doc := range []string{strings.Repeat("[", 1_000_000), "a = " + strings.Repeat("{b = ", 100_000) + "1"} {
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if err == nil || !strings.Contains(err.Error(), "isn't valid TOML (too deeply nested)") {
+			t.Errorf("Load(deep) = %v, want the too-deeply-nested error", err)
+		}
+	}
+}
