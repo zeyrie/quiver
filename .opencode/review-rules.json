@@ -39,7 +39,7 @@
       "files": "^internal/(api|domain|store)/.*\\.go$",
       "skip": "_test\\.go$",
       "context": "server",
-      "question": "This file never accepts, stores, logs or returns a plaintext secret value or the user's vault key: anything secret it handles is ciphertext, a hash, or a token that is shown exactly once at creation and stored only hashed."
+      "question": "This file never accepts, stores, logs or returns a plaintext secret value or the user's vault key: anything secret it handles is ciphertext, a hash, or a token that is shown exactly once at creation and stored only hashed. Skill files, instruction text, profiles, machine metadata and content hashes are not secrets."
     },
     {
       "id": "skill-bytes-unchanged",
