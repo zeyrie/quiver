@@ -18,7 +18,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := Load(path)
-	if err != nil || got != c || !got.Enrolled() {
+	if err != nil || got.ServerURL != c.ServerURL || got.MachineID != c.MachineID || got.Label != c.Label || got.Profile != c.Profile || !got.Enrolled() {
 		t.Fatalf("round trip: %+v %v", got, err)
 	}
 	if (Config{ServerURL: "https://x"}).Enrolled() {
@@ -27,6 +27,18 @@ func TestRoundTrip(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if !strings.Contains(string(b), `server_url = "https://quiver.example"`) {
 		t.Fatalf("file: %s", b)
+	}
+	// The [targets] override round-trips too.
+	c.Targets = Targets{Enable: []string{"codex"}, Disable: []string{"opencode"}}
+	if err := Save(path, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Load(path)
+	if err != nil || len(got.Targets.Enable) != 1 || got.Targets.Enable[0] != "codex" || len(got.Targets.Disable) != 1 || got.Targets.Disable[0] != "opencode" {
+		t.Fatalf("targets round trip: %+v %v", got.Targets, err)
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "[targets]") {
+		t.Fatalf("targets table missing: %s", b)
 	}
 	if err := os.WriteFile(path, []byte("server_url = [broken"), 0o600); err != nil {
 		t.Fatal(err)

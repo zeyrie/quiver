@@ -1,0 +1,9 @@
+// my config
+{
+  // keep this comment
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "dark", // trailing
+  "instructions": [
+    "~/my-rules.md", // mine
+  ],
+}

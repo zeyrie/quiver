@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,9 @@ func newDeps(t *testing.T, kc keychain.Store) (*Deps, *fakeserver.Server) {
 	t.Helper()
 	sb := clienttest.New(t)
 	srv := fakeserver.New(t)
-	return &Deps{Paths: sb.Paths, Keychain: kc, HTTP: srv.Client(), Targets: []apply.Target{store.New(), applytest.Fake{}}}, srv
+	return &Deps{Paths: sb.Paths, Keychain: kc, HTTP: srv.Client(), Targets: []apply.Target{store.New(), applytest.Fake{}},
+		// Never consult this Mac's real PATH for target detection.
+		LookPath: func(string) (string, error) { return "", exec.ErrNotFound }}, srv
 }
 
 func instant(context.Context, time.Duration) error { return nil }

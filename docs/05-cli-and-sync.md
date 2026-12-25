@@ -99,6 +99,25 @@ sync. When the server can't be reached at all, `sync` applies the cached manifes
 `~/.quiver/store/`), says so, and skips the report. Blob downloads are checked against their SHA-256 before
 they're stored, and cached blobs are checked again when read.
 
+## Which targets run
+
+A target runs when the profile lists it in `targets` and the tool is installed on the machine. Installation is
+detected from the tool's files or binary on `PATH` (the exact rule for each tool is in
+[06](06-agent-targets.md#which-targets-run)). `~/.agents` also runs whenever OpenCode or Codex runs; the skill
+store always runs.
+
+`config.toml` can override detection:
+
+```toml
+[targets]
+enable  = ["codex"]    # run even when not detected (still has to be in the profile's targets)
+disable = ["opencode"] # never run, even when installed and in the profile
+```
+
+`disable` wins over `enable`. A target that stops running has what quiver wrote for it removed like any item
+no longer desired (backed up first). `quiver status` lists each target with whether it runs and why (installed
+and in the profile, implied by OpenCode/Codex, enabled or disabled in `config.toml`, not installed).
+
 ## Applying: how `sync` works
 
 ```
@@ -114,8 +133,9 @@ granted to it, decrypts it with the vault key from the Keychain, and stores the 
 generation is newer than the key it holds, it first fetches its new seal. Without a vault key, secret items are
 skipped and reported.
 
-**Plan.** For every target enabled in the profile, the adapter produces a list of *desired items*: a file with
-content, a symlink, a key in a config file, a Keychain item. The engine compares each one with two things:
+**Plan.** For every target that runs (in the profile and installed, or overridden in `config.toml`; see
+above), the adapter produces a list of *desired items*: a file with content, a symlink, a key in a config
+file, a Keychain item. The engine compares each one with two things:
 
 - `~/.quiver/state.json`: what quiver wrote last time (path, kind, content hash, config key path).
 - The real disk: what's there now.
@@ -129,7 +149,7 @@ content, a symlink, a key in a config file, a Keychain item. The engine compares
 | **changed** (local edit) | same | **local drift**: keep the local edit and report it. `doctor` offers *push it* (it becomes a new version), *discard it* (restore the managed content), or *ignore it* |
 | **changed** | changed | **conflict**: back up the local file, apply the desired content, report it |
 | not managed yet, file exists | new item | **adopt**: back it up, replace it, record it (first sync only after `import`, otherwise ask) |
-| managed, no longer desired | — | remove (back up first). If something of another kind replaced it (a real directory where quiver's symlink was), quiver lets go of it instead. A directory is removed only when empty |
+| managed, no longer desired | — | remove (back up first). If something else replaced it (a real directory where quiver's symlink was, or a link pointing somewhere else), quiver lets go of it instead. A directory is removed only when empty |
 
 **Apply.** The engine writes atomically (temp file + rename) and edits config files by key, keeping the
 user's other keys, comments and formatting ([06](06-agent-targets.md#editing-config-files)). Every replaced
@@ -175,7 +195,16 @@ Engine details (`internal/client/apply`):
   background agent from running at once.
 - **Skill store:** a built-in `store` target turns each skill tree into `Dir`/`File` items under
   `~/.quiver/skills/<id>/`, so the store gets the same planning, drift detection and removal as everything
-  else.
+  else. The agent adapters link to it: `agents` owns `~/.agents/skills/<id>`, `claude-code` owns
+  `~/.claude/skills/<id>`.
+- **Config files:** each file format has a config editor, found by name; two targets offering editors with
+  the same name are refused. Every edit is checked to still parse before it's written; one that doesn't is an
+  error for the item and nothing is written. When quiver's last key goes, a file quiver created is removed
+  only if nothing at all is left in it (no keys, no comments); otherwise the format's empty document (`{}`)
+  stays. A file quiver didn't create is never emptied to zero bytes.
+- **Target errors:** an adapter can mark an item as an error when its desired state can't be applied (Codex's
+  32 KiB `AGENTS.md` limit, say). The item is shown with the error, nothing is written for it, and the
+  revision isn't recorded as applied.
 
 **Report.** `POST /api/v1/machines/me/report` sends the applied revision, a drift summary and the list of
 skills found on disk that quiver doesn't manage. The console uses it for the machine view and for "unmanaged
@@ -263,7 +292,7 @@ people who let agents improve skills in place.
 
 ```
 ~/.quiver/
-├── config.toml          server URL, machine id, preferences (no secrets)
+├── config.toml          server URL, machine id, preferences, [targets] enable/disable (no secrets)
 ├── state.json           everything quiver wrote: path, kind, hash, target, config key paths
 ├── manifest.json        last fetched manifest and its ETag (used offline)
 ├── store/<ab>/<sha256>  blob cache: skill files, trees, instruction documents (content-addressed)

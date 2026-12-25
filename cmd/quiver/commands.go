@@ -280,6 +280,19 @@ func (a *app) statusCmd() *cobra.Command {
 				if s.PlanErr != nil {
 					out["plan_error"] = s.PlanErr.Error()
 				}
+				if s.TargetsErr != nil {
+					out["targets_error"] = s.TargetsErr.Error()
+				}
+				if s.Targets != nil {
+					ts := make([]map[string]any, 0, len(s.Targets))
+					for _, t := range s.Targets {
+						ts = append(ts, map[string]any{
+							"name": t.Name, "active": t.Active, "installed": t.Installed, "in_profile": t.InProfile,
+							"forced": t.Forced, "reason": t.Reason,
+						})
+					}
+					out["targets"] = ts
+				}
 				a.printJSON(out)
 				return nil
 			}
@@ -301,6 +314,19 @@ func (a *app) statusCmd() *cobra.Command {
 				a.say("Profile:  %s (revision %d fetched %s)", s.Profile, s.CachedRevision, when(s.CachedAt))
 			}
 			a.say("Applied:  revision %d, last sync %s, %d items managed", s.AppliedRevision, when(s.LastSync), s.ManagedItems)
+			switch {
+			case s.TargetsErr != nil:
+				a.warn("Couldn't work out which targets run: %v", s.TargetsErr)
+			case s.Targets != nil:
+				a.say("Targets:")
+				for _, t := range s.Targets {
+					state := "off "
+					if t.Active {
+						state = "on  "
+					}
+					a.say("  %s %-12s %s", state, t.Name, t.Reason)
+				}
+			}
 			switch {
 			case s.PlanErr != nil:
 				a.warn("Couldn't work out pending changes: %v", s.PlanErr)

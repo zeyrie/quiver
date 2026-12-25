@@ -50,6 +50,10 @@ type Item struct {
 	Editor  string // KindConfigEdit: name of the ConfigEditor that edits this file format
 	KeyPath string // KindConfigEdit: the key, in the editor's syntax (e.g. "mcp.servers.hub")
 	Value   []byte // KindConfigEdit: the desired value, in the editor's encoding (e.g. JSON)
+
+	// Err, when set by the adapter, means the item can't be applied as desired (the result would break a
+	// tool's limit, say): it is planned as an error with this message and nothing is written for it.
+	Err error
 }
 
 // File is a whole file with content and permissions.
@@ -160,8 +164,12 @@ type ConfigEditor interface {
 	Get(doc []byte, keyPath string) (value []byte, ok bool, err error)
 	// Set returns doc with keyPath set to value, keeping everything else (comments, order, formatting).
 	Set(doc []byte, keyPath string, value []byte) ([]byte, error)
-	// Delete returns doc without keyPath. Deleting a missing key returns doc unchanged.
+	// Delete returns doc without keyPath. Deleting a missing key returns doc unchanged. Deleting the last key
+	// returns the format's empty document (e.g. "{}"), never zero bytes: the engine removes the file when
+	// quiver created it and Empty reports it empty, and otherwise writes the empty document.
 	Delete(doc []byte, keyPath string) ([]byte, error)
+	// Empty reports whether doc holds nothing at all: no keys and no comments. Zero bytes count as empty.
+	Empty(doc []byte) bool
 	// Canonical returns value in the canonical form Get returns, so equal values hash equally.
 	Canonical(value []byte) ([]byte, error)
 }
@@ -178,6 +186,23 @@ type Env struct {
 	QuiverHome string // ~/.quiver
 	Manifest   *manifest.Manifest
 	Blobs      BlobSource
+
+	state *State // set by Engine.Plan, for Recorded
+}
+
+// Recorded reports whether state.json records something quiver wrote at path (of any kind). It's only known
+// during Engine.Plan; elsewhere it reports false.
+func (e Env) Recorded(path string) bool {
+	if e.state == nil {
+		return false
+	}
+	path = filepath.Clean(path)
+	for _, s := range e.state.Items {
+		if s.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // SkillDir is the store directory of a skill: the target of the symlinks adapters create.
@@ -195,9 +220,10 @@ type Target interface {
 }
 
 // EditorProvider is implemented by targets that use ConfigEdit items. The engine collects editors from every
-// registered target, enabled or not, so it can still remove keys of a target that was disabled.
+// registered target, enabled or not, so it can still remove keys of a target that was disabled. env lets an
+// editor know which values are quiver's (e.g. entries under the rendered-instructions directory).
 type EditorProvider interface {
-	Editors() []ConfigEditor
+	Editors(env Env) []ConfigEditor
 }
 
 // hashBytes is the content hash recorded in state.json.

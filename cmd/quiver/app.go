@@ -37,6 +37,7 @@ type app struct {
 	hostname    func() (string, error)
 	wait        func(ctx context.Context, d time.Duration) error // enrollment polling; nil = real sleep
 	clock       clock.Clock
+	lookPath    func(string) (string, error) // target detection; nil = exec.LookPath
 
 	jsonOut bool
 	in      *bufio.Reader
@@ -97,6 +98,7 @@ func (a *app) deps() (*machine.Deps, error) {
 		HTTP:     a.httpClient,
 		Targets:  a.targets,
 		Clock:    a.clock,
+		LookPath: a.lookPath,
 	}, nil
 }
 

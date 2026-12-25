@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/manifest"
 )
 
 // FakeName is the fake target's name; enable it by listing it in the manifest's targets.
@@ -39,7 +40,7 @@ func Root(home string) string { return filepath.Join(home, ".fake") }
 func (Fake) Roots(env apply.Env) []string { return []string{Root(env.Home)} }
 
 // Editors implements apply.EditorProvider.
-func (Fake) Editors() []apply.ConfigEditor { return []apply.ConfigEditor{JSONEditor{}} }
+func (Fake) Editors(apply.Env) []apply.ConfigEditor { return []apply.ConfigEditor{JSONEditor{}} }
 
 // Markers for the fake managed block.
 const (
@@ -63,8 +64,8 @@ func (f Fake) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 			items = append(items, apply.Symlink(filepath.Join(root, "skills", s.ID), env.SkillDir(s.ID)))
 		}
 	}
-	if m.Instructions != nil && m.Instructions.Base != "" {
-		body, err := env.Blobs.Get(m.Instructions.Base)
+	if hashes := m.Instructions[manifest.TargetOpenCode]; len(hashes) > 0 {
+		body, err := env.Blobs.Get(hashes[0])
 		if err != nil {
 			return nil, err
 		}
@@ -167,9 +168,15 @@ func (JSONEditor) Delete(doc []byte, keyPath string) ([]byte, error) {
 		}
 	}
 	if len(m) == 0 {
-		return nil, nil
+		return []byte("{}\n"), nil
 	}
 	return marshal(m)
+}
+
+// Empty implements apply.ConfigEditor.
+func (JSONEditor) Empty(doc []byte) bool {
+	m, err := load(doc)
+	return err == nil && len(m) == 0
 }
 
 // Canonical implements apply.ConfigEditor.

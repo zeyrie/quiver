@@ -26,7 +26,7 @@ func (e *Engine) Preview(c Change) (before, after []byte, err error) {
 			}
 			after, err = ed.Delete(before, it.KeyPath)
 		case it.Kind == KindManagedBlock:
-			after, err = setBlock(before, it.Begin, it.End, it.Content)
+			after, err = SetBlock(before, it.Begin, it.End, it.Content)
 		default:
 			ed, eerr := e.editor(it.Editor)
 			if eerr != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/keychain"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/paths"
+	"github.com/zeyrie/quiver/internal/client/targets"
 	"github.com/zeyrie/quiver/internal/client/targets/store"
 )
 
@@ -31,6 +33,8 @@ type cli struct {
 	stdin   string
 	opened  []string
 	outputs strings.Builder // everything printed, to check no token leaks
+	// allTargets uses the real registry (store + the four agent adapters) instead of the fake target.
+	allTargets bool
 }
 
 func newCLI(t *testing.T) *cli {
@@ -53,6 +57,10 @@ func (c *cli) run(args ...string) (string, string, int) {
 		openBrowser: func(_ context.Context, u string) error { c.opened = append(c.opened, u); return nil },
 		hostname:    func() (string, error) { return "test-mac", nil },
 		wait:        func(context.Context, time.Duration) error { return nil },
+		lookPath:    func(string) (string, error) { return "", exec.ErrNotFound },
+	}
+	if c.allTargets {
+		a.targets = targets.All()
 	}
 	code := a.execute(context.Background(), args)
 	c.t.Logf("$ quiver %s  (exit %d)\n%s%s", strings.Join(args, " "), code, out.String(), errb.String())
@@ -75,12 +83,18 @@ func (c *cli) home(rel string) string { return filepath.Join(c.sb.Paths.Home, re
 func (c *cli) profile(rev int64, instructions string) {
 	tree := c.srv.AddTree(map[string]string{"SKILL.md": "---\nname: demo\ndescription: d\n---\nBody\n", "scripts/run.sh": "#!/bin/sh\n"})
 	c.srv.SetManifest(manifest.Manifest{
-		Revision:     rev,
-		Profile:      "personal",
-		Targets:      []string{applytest.FakeName},
-		Skills:       []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
-		Instructions: &manifest.Instructions{Base: c.srv.AddBlob([]byte(instructions))},
-		MCP:          []manifest.MCPServer{{Name: "hub", Mode: "direct-remote", URL: "https://hub.example/mcp"}},
+		Revision: rev,
+		Profile:  "personal",
+		Targets:  []string{applytest.FakeName},
+		Skills:   []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
+		Instructions: map[string][]string{
+			applytest.FakeName:        {c.srv.AddBlob([]byte(instructions))},
+			manifest.TargetOpenCode:   {c.srv.AddBlob([]byte(instructions))},
+			manifest.TargetClaudeCode: {c.srv.AddBlob([]byte(instructions))},
+			manifest.TargetCodex:      {c.srv.AddBlob([]byte(instructions))},
+			manifest.TargetAgents:     {c.srv.AddBlob([]byte(instructions))},
+		},
+		MCP: []manifest.MCPServer{{Name: "hub", Mode: "direct-remote", URL: "https://hub.example/mcp"}},
 	})
 }
 
@@ -456,5 +470,126 @@ func TestSameOrigin(t *testing.T) {
 	}
 	if sameOrigin("https://quiver.example", "https://evil.example/auth") || sameOrigin("https://quiver.example", "http://quiver.example/") {
 		t.Fatal("different origin accepted")
+	}
+}
+
+// TestSyncWritesAllAgentTargets is the QVR-9 end-to-end check: a sync against the fake server writes into
+// all four agent targets (and the skill store) in the sandbox: OpenCode's config and rendered file, Claude
+// Code's rule file, Codex's AGENTS.md block and the shared ~/.agents/skills links, keeping what the user
+// already had there.
+func TestSyncWritesAllAgentTargets(t *testing.T) {
+	c := newCLI(t)
+	c.allTargets = true
+	// The tools look installed in the sandbox: their directories exist here.
+	c.sb.WriteFile(t, c.home(".config/opencode/opencode.json"), "// my config\n{\n  \"theme\": \"dark\" // keep\n}\n")
+	if err := os.MkdirAll(c.home(".claude/rules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c.sb.WriteFile(t, c.home(".claude/rules/mine.md"), "# my rule\n")
+	c.sb.WriteFile(t, c.home(".codex/AGENTS.md"), "# my codex notes\n")
+	c.sb.WriteFile(t, c.home(".agents/skills/other-tool/SKILL.md"), "theirs\n")
+
+	tree := c.srv.AddTree(map[string]string{"SKILL.md": "---\nname: demo\ndescription: d\n---\nBody\n"})
+	instr := func(s ...string) []string {
+		out := make([]string, 0, len(s))
+		for _, b := range s {
+			out = append(out, c.srv.AddBlob([]byte(b)))
+		}
+		return out
+	}
+	c.srv.SetManifest(manifest.Manifest{
+		Revision: 1,
+		Profile:  "personal",
+		Targets:  []string{manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex},
+		Skills:   []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
+		Instructions: map[string][]string{
+			manifest.TargetOpenCode:   instr("Be kind.\n"),
+			manifest.TargetClaudeCode: instr("Be kind.\n", "Be brief.\n"),
+			manifest.TargetCodex:      instr("Be kind.\n"),
+			manifest.TargetAgents:     instr("Be kind.\n"),
+		},
+	})
+	c.srv.ApproveAfterPolls = 1
+	c.mustRun("enroll", c.srv.URL, "--label", "test")
+
+	out := c.mustRun("sync", "--yes", "--adopt")
+	if !strings.Contains(out, "Reported revision 1") {
+		t.Fatalf("sync: %s", out)
+	}
+
+	// OpenCode: rendered file and the instructions entry added to the user's config, comments kept.
+	if got := c.sb.ReadFile(t, c.home(".quiver/rendered/opencode.md")); !strings.Contains(got, "Be kind.") {
+		t.Fatalf("opencode rendered: %q", got)
+	}
+	oc := c.sb.ReadFile(t, c.home(".config/opencode/opencode.json"))
+	if !strings.Contains(oc, "// my config") || !strings.Contains(oc, "// keep") || !strings.Contains(oc, `"theme": "dark"`) || !strings.Contains(oc, "rendered/opencode.md") {
+		t.Fatalf("opencode config:\n%s", oc)
+	}
+	// Claude Code: the rule file and the skill link.
+	if got := c.sb.ReadFile(t, c.home(".claude/rules/quiver.md")); !strings.Contains(got, "Be kind.") || !strings.Contains(got, "Be brief.") {
+		t.Fatalf("claude rules: %q", got)
+	}
+	if got := c.sb.ReadFile(t, c.home(".claude/rules/mine.md")); got != "# my rule\n" {
+		t.Fatal("user's rule file changed")
+	}
+	if link, err := os.Readlink(c.home(".claude/skills/demo")); err != nil || link != c.sb.Paths.SkillDir("demo") {
+		t.Fatalf("claude skill link: %q %v", link, err)
+	}
+	// Codex: the managed block after the user's text.
+	cx := c.sb.ReadFile(t, c.home(".codex/AGENTS.md"))
+	if !strings.HasPrefix(cx, "# my codex notes\n") || !strings.Contains(cx, "<!-- quiver:begin -->\n<!-- Managed by quiver (profile: personal, revision 1)") || !strings.Contains(cx, "Be kind.\n<!-- quiver:end -->") {
+		t.Fatalf("codex AGENTS.md:\n%s", cx)
+	}
+	// ~/.agents: the shared skill link, the other tool's skill untouched, and nothing for instructions.
+	if link, err := os.Readlink(c.home(".agents/skills/demo")); err != nil || link != c.sb.Paths.SkillDir("demo") {
+		t.Fatalf("agents skill link: %q %v", link, err)
+	}
+	if got := c.sb.ReadFile(t, c.home(".agents/skills/other-tool/SKILL.md")); got != "theirs\n" {
+		t.Fatal("another tool's skill changed")
+	}
+
+	// A second sync is clean.
+	out = c.mustRun("sync", "--yes")
+	if !strings.Contains(out, "Nothing to change") {
+		t.Fatalf("second sync:\n%s", out)
+	}
+
+	// Status shows which targets run and why.
+	out = c.mustRun("status")
+	for _, want := range []string{"Targets:", "on   opencode", "on   claude-code", "on   codex", "on   agents", "on   store"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status is missing %q:\n%s", want, out)
+		}
+	}
+
+	// The profile drops instructions for Codex and the skill: everything quiver wrote for them goes, the
+	// user's text in AGENTS.md stays.
+	c.srv.SetManifest(manifest.Manifest{
+		Revision: 2,
+		Profile:  "personal",
+		Targets:  []string{manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex},
+		Instructions: map[string][]string{
+			manifest.TargetOpenCode:   instr("Be kind.\n"),
+			manifest.TargetClaudeCode: instr("Be kind.\n", "Be brief.\n"),
+		},
+	})
+	out = c.mustRun("sync", "--yes")
+	if !strings.Contains(out, "Applied") {
+		t.Fatalf("removal sync:\n%s", out)
+	}
+	if got := c.sb.ReadFile(t, c.home(".codex/AGENTS.md")); got != "# my codex notes\n" {
+		t.Fatalf("AGENTS.md after removal: %q", got)
+	}
+	if _, err := os.Lstat(c.home(".agents/skills/demo")); !os.IsNotExist(err) {
+		t.Fatal("agents skill link kept after the skill left the profile")
+	}
+	if _, err := os.Lstat(c.home(".claude/skills/demo")); !os.IsNotExist(err) {
+		t.Fatal("claude skill link kept after the skill left the profile")
+	}
+	if _, err := os.Stat(c.sb.Paths.SkillDir("demo")); !os.IsNotExist(err) {
+		t.Fatal("skill store kept after the skill left the profile")
+	}
+	if strings.Contains(c.outputs.String(), c.srv.Token) {
+		t.Fatal("the machine token appeared in the CLI's output")
 	}
 }

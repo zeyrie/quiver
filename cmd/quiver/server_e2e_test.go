@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -140,6 +141,7 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 			httpClient:  rs.srv.Client(),
 			openBrowser: func(context.Context, string) error { t.Error("opened a browser without a terminal"); return nil },
 			hostname:    func() (string, error) { return "test-mac", nil },
+			lookPath:    func(string) (string, error) { return "", exec.ErrNotFound },
 			// Each wait between polls moves the server's clock; the first one approves in the console, using the
 			// code the CLI printed.
 			wait: func(_ context.Context, d time.Duration) error {
