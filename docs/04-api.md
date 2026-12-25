@@ -29,10 +29,15 @@ prevent), the answer is **409 `conflict_retry`**: send the request again.
 
 A machine token can never change the library, profiles or secrets. Pushing a skill from a machine (`quiver
 skill push`) uses the owner's PAT, or a short-lived token issued to the CLI after the owner approves in the
-console. Machine tokens are read-only towards the library ([08](08-security.md)). Machines may
-only fetch blobs reachable from their manifest. Until machines are linked to profiles (QVR-5) that reachability
-check can't run, so for now machine tokens are refused (403 `forbidden`) on every library and profile endpoint
-except `GET /blobs/{sha256}`, where they see their owner's blobs; the check lands with QVR-5.
+console. Machine tokens are read-only towards the library ([08](08-security.md)). A machine may only use the
+machine endpoints (`/machines/me…`) and `GET /blobs/{sha256}`; anything else answers 403 `forbidden`. It fetches
+only blobs reachable from its own manifest (skill trees, their files, instruction bodies); any other hash, its
+owner's or another user's, present or not, answers the same 404 `not_found`.
+
+Bearer tokens: when a request carries `Authorization: Bearer`, the token decides and the cookie is ignored. A token
+that isn't a well-formed `qv_dev_` token answers 401 `unauthorized`; a well-formed one that is unknown or revoked
+answers 401 `machine_revoked` (the CLI then wipes its credentials). A machine endpoint without a bearer token
+answers 401 `unauthorized`. Every authenticated machine request updates `last_seen_at` (at most every 5 minutes).
 
 Library scopes for personal access tokens: `library:read` allows every library, blob and profile read
 (including the manifest preview); `library:write` allows those reads and every change (skills, blobs,
@@ -40,8 +45,8 @@ instructions, profiles). A token without either is 403 `forbidden` on these endp
 
 Every operation declares its access level; one that doesn't needs a full session (fail-closed). The guard
 authenticates the request and hands the resulting actor to the handlers, which pass it to the domain; the domain
-decides what that kind of actor may do. Machine and PAT credentials (QVR-5) will produce their actors in the same
-guard, so the library endpoints don't change.
+decides what that kind of actor may do. Access levels: public, user (a session), machine (a machine token), and user
+or machine (`GET /blobs/{sha256}`). Machine tokens produce their actors in the same guard; PATs will too.
 
 **The server never sees secret values** (ADR-015). Every secret value and key in the API below is ciphertext or a
 wrapped key, produced and opened on a client. The server checks only shapes, sizes and generations.
@@ -78,22 +83,45 @@ site answer `403 cross_origin`.
 
 ### Machines and enrollment
 
+Enrollment is an OAuth-style device flow ([05](05-cli-and-sync.md#enrollment)). A request belongs to nobody until a
+signed-in user enters its code (claim); from then on only that user sees, approves or denies it, and the machine
+becomes theirs. Another user's request, an unknown or expired code all answer the same 404.
+
 ```
-POST   /api/v1/enroll                      CLI: {public_key, platform, hostname, label?, profile?} → {device_code, user_code, verification_uri, interval}
-POST   /api/v1/enroll/poll                 CLI: {device_code} → 428 pending | {machine_id, token}   (token shown once)
-GET    /api/v1/enrollments                 console: pending requests
-POST   /api/v1/enrollments/{id}/approve    console: {label, profile} (needs TOTP step-up)
+POST   /api/v1/enroll                      CLI, public: {public_key (X25519, base64), platform, hostname, label?, profile?}
+                                           → {device_code, user_code (XXXX-XXXX), verification_uri (/auth/device),
+                                              verification_uri_complete (…?code=XXXX-XXXX), expires_in: 600, interval: 5}
+POST   /api/v1/enroll/poll                 CLI, public: {device_code} → 200 {machine_id, token} once, after approval.
+                                           428 authorization_pending, 429 slow_down (+Retry-After; the interval grows
+                                           by 5 s, at most 60), 410 expired_token, 403 access_denied (denied, or the
+                                           approved profile was deleted), 400 invalid_grant (unknown or already used)
+POST   /api/v1/enrollments/claim           console: {user_code} → the request (hostname, platform, IP, fingerprint,
+                                           requested label and profile). Rate-limited per user and per network
+GET    /api/v1/enrollments                 console: your claimed requests still pending
+GET    /api/v1/enrollments/{id}            console: one of your requests
+POST   /api/v1/enrollments/{id}/approve    console: {profile, label?} (needs TOTP step-up). The profile must be one of
+                                           yours; the CLI's suggestion is only a default. 409 already_decided,
+                                           409 enrollment_expired
+POST   /api/v1/enrollments/{id}/deny       console
 GET    /api/v1/machines                    list with status, last seen, revision, drift summary
-PATCH  /api/v1/machines/{id}               label, profile
-POST   /api/v1/machines/{id}/revoke        {reason} → also returns the secrets this machine received and its vault generation, for rotation
+GET    /api/v1/machines/{id}               one machine
+PATCH  /api/v1/machines/{id}               {label?, profile?} (active machines only)
+POST   /api/v1/machines/{id}/revoke        {reason?} (needs TOTP step-up) → the machine; idempotent. Later (QVR-16) also
+                                           deletes its vault seal and returns the secrets it received and its vault
+                                           generation, for rotation
 GET    /api/v1/machines/me                 machine: itself
-GET    /api/v1/machines/me/manifest        machine: resolved manifest; supports If-None-Match (ETag = revision)
-POST   /api/v1/machines/me/report          machine: {applied_revision, cli_version, doctor:{…}, local_skills:[…]}
+GET    /api/v1/machines/me/manifest        machine: resolved manifest; supports If-None-Match (ETag = revision, 304)
+POST   /api/v1/machines/me/report          machine: {applied_revision, cli_version, doctor:{drift, conflicts, skipped,
+                                           errors}, local_skills:[…]} → 204. At most 200 items per list, body ≤ 512 KiB
 GET    /api/v1/machines/me/secrets         machine: ciphertext of the secrets granted to it and referenced by its manifest:
                                            [{name, version, ciphertext, wrapped_dek, vault_generation}]. Recorded in secret_deliveries
 POST   /api/v1/machines/me/vault/request   machine: ask for the vault key (shows up in GET /vault/requests)
 GET    /api/v1/machines/me/vault/seal      machine: {generation, sealed_key} sealed to this machine; 404 until approved
 ```
+
+`DELETE /api/v1/profiles/{slug}` answers 409 `profile_in_use` while active machines are on the profile. Rate limits
+(per network unless noted): enroll 10/hour, poll 120/minute, claim 30 per 15 minutes and 20 per 15 minutes per user.
+Machines unused for 90 days are revoked by a daily job (`machine.revoked` with reason `inactive`).
 
 ### Vault
 

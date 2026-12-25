@@ -33,25 +33,40 @@ api_tokens       (id, user_id, name, token_hash unique, scopes text[], expires_a
 ```sql
 machines (
   id, owner_id, label,                    -- "zeyrie-mbp-16"
-  platform,                               -- darwin-arm64 | linux-amd64 | …
-  hostname, os_version, cli_version,
-  profile_id,                             -- exactly one profile
+  platform,                               -- darwin-arm64 | linux-amd64 | … (the CLI's darwin/arm64 is stored with a dash)
+  hostname, os_version, cli_version,      -- cli_version from the latest report
+  profile_id,                             -- exactly one profile while active; NULL only for a revoked machine
+                                          -- whose profile was deleted (a profile active machines are on can't be)
   public_key bytea,                       -- X25519 public key; the private key never leaves the machine (Keychain).
                                           -- The vault key is sealed to it (vault_seals)
-  token_hash unique,                      -- machine token qv_dev_…, rotated on every re-enroll
-  status,                                 -- pending | active | revoked
-  vault_requested_at null,                -- the machine asked for the vault key and waits for approval
-  vault_generation null,                  -- vault key generation the machine reports holding
-  approved_at, revoked_at, revoke_reason,
-  last_seen_at, last_applied_revision,    -- reported by the CLI after each sync
-  last_doctor jsonb                       -- latest drift report (summary)
+  token_hash unique,                      -- SHA-256 of the machine token qv_dev_…; a new machine row on every enrollment
+  status,                                 -- active | revoked (pending requests live in enrollment_requests)
+  vault_requested_at null,                -- the machine asked for the vault key and waits for approval (QVR-16)
+  vault_generation null,                  -- vault key generation the machine reports holding (QVR-16)
+  enrollment_id, enrolled_ip,             -- the request it came from, and where that came from
+  approved_at, revoked_at,
+  revoke_reason,                          -- user (in the console) | inactive (unused for 90 days)
+  revoke_note,                            -- what the user wrote when revoking
+  last_seen_at,                           -- any request with the token; written at most every 5 minutes
+  last_report_at, last_applied_revision,  -- reported by the CLI after each sync
+  last_doctor jsonb                       -- latest drift summary: drift, conflicts, skipped, errors, local_skills
 )
 enrollment_requests (
-  id, device_code_hash, user_code,        -- user_code: 8 characters, shown in the CLI and typed or confirmed in the console
-  public_key bytea, platform, hostname, requested_label, requested_profile,
-  expires_at, approved_by, approved_at, machine_id
+  id, device_code_hash unique,            -- SHA-256 of the device code the CLI polls with
+  user_code_hash,                         -- SHA-256 of the normalized user code (8 letters, shown as XXXX-XXXX);
+                                          -- unique among pending requests
+  public_key bytea, platform, hostname, requested_label, requested_profile, requested_ip, user_agent,
+  status,                                 -- pending → approved → completed (token picked up) | denied | expired
+  claimed_by null, claimed_at,            -- the user who entered the code; only they see, approve or deny it,
+                                          -- and the machine becomes theirs
+  poll_interval, last_polled_at,          -- seconds; every slow_down adds 5
+  expires_at,                             -- 10 minutes; approval leaves at least 1 more minute to pick up the token
+  decided_at, approved_label, approved_profile_id, machine_id
 )
 ```
+
+The machine row and its token are made by the CLI's first poll after approval, so the token is never stored in
+plain text, not even briefly. Finished requests are deleted after 30 days by the daily job (their events stay).
 
 ## Profiles
 
@@ -195,7 +210,9 @@ Definitions only. The server never connects to these URLs or runs these commands
 
 ```sql
 events (id bigserial, owner_id, actor_type, actor_id, kind, subject_type, subject_id, data jsonb, created_at)
--- kinds: skill.version_created, profile.changed, machine.enrolled, machine.revoked, secret.rotated,
+-- kinds: skill.version_created, profile.changed, enrollment.requested, enrollment.claimed, enrollment.approved,
+--        enrollment.denied, enrollment.expired, machine.enrolled, machine.renamed, machine.profile_changed,
+--        machine.reported, machine.revoked (data.reason: user | inactive), secret.rotated,
 --        secret.delivered, vault.created, vault.sealed, vault.rotated, vault.passphrase_changed,
 --        vault.wrapped_key_fetched, source.updated, …
 ```

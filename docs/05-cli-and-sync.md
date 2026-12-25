@@ -48,11 +48,13 @@ Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
 
 1. The CLI generates an X25519 key pair and stores the private key in the Keychain (`service=quiver`,
    `account=machine-key`, accessible only after first unlock, not synced to iCloud).
-2. `POST /api/v1/enroll` with the public key, platform and hostname → `user_code` (e.g. `KXQM-4TRB`) and a URL.
-3. The CLI prints the code and opens `https://<server>/auth/device?code=KXQM-4TRB` in the browser if it can.
-4. The owner signs in to the console (magic link + TOTP), checks the code, the hostname and the requested
-   profile, picks a label, and approves. Approval needs a TOTP code (step-up).
-5. The CLI's poll returns the machine token (`qv_dev_…`). It goes into the Keychain. `~/.quiver/config.toml` gets
+2. `POST /api/v1/enroll` with the public key, platform and hostname → `user_code` (8 consonants, e.g. `KXQM-BTRD`) and a URL.
+3. The CLI prints the code and opens `https://<server>/auth/device?code=KXQM-BTRD` in the browser if it can.
+4. The user signs in to the console (magic link + TOTP) and the page claims the code (or they type it in), so
+   the request becomes theirs. They check the code, the hostname, the platform, the IP and the key fingerprint,
+   pick one of their profiles (the CLI's `--profile` is only preselected when it is one of theirs) and a label,
+   and approve or deny. Approval needs a TOTP code (step-up).
+5. The CLI's next poll returns the machine token (`qv_dev_…`), once; the server keeps only its hash. It goes into the Keychain. `~/.quiver/config.toml` gets
    the server URL and machine ID, never the token.
 6. **Vault key** (if the user has a vault): the CLI asks for it and prints its fingerprint, then offers both
    ways ([08](08-security.md#a-new-machine-gets-the-vault-key)):
@@ -68,8 +70,8 @@ Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
    the user's first machine, import offers `quiver vault init`.
    (Until `import` exists, it prints the next step, `quiver sync --dry-run`, instead.)
 
-Requests expire after 10 minutes. The console shows the requesting IP and hostname, so a stray enrollment is
-easy to spot.
+Requests expire after 10 minutes (approval leaves at least one more minute to pick up the token). The console
+shows the requesting IP and hostname, so a stray enrollment is easy to spot.
 
 What the CLI expects from the enrollment endpoints ([04](04-api.md#machines-and-enrollment)), RFC 8628 style:
 `public_key` is standard base64 of the 32 raw bytes. The enroll answer may add `expires_in` (seconds, default
