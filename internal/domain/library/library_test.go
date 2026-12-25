@@ -1009,9 +1009,18 @@ func TestInstructionArchive(t *testing.T) {
 		t.Error("refused writes wrote an event or bumped a revision")
 	}
 
-	// Including an archived fragment is invalid; excluding one is allowed (removes an inherited fragment).
+	// Including an archived fragment is invalid for a profile that doesn't already include it; a profile that
+	// already includes it can keep it (its items stay saveable), and excluding one is allowed (removes an
+	// inherited fragment).
 	current := e.getItems(base)
-	_, err = e.svc.ReplaceProfileItems(ctx, e.a, "base", current.Revision, []library.ItemInput{
+	if _, err := e.svc.ReplaceProfileItems(ctx, e.a, "base", current.Revision, []library.ItemInput{
+		{Kind: manifest.KindInstructionFragment, RefID: frag.ID, Mode: manifest.ModeInclude},
+	}); err != nil {
+		t.Errorf("keeping an archived fragment the profile already includes: %v", err)
+	}
+	other := e.createProfile(e.a, "other", "Other", "", nil)
+	otherItems := e.getItems(other)
+	_, err = e.svc.ReplaceProfileItems(ctx, e.a, "other", otherItems.Revision, []library.ItemInput{
 		{Kind: manifest.KindInstructionFragment, RefID: frag.ID, Mode: manifest.ModeInclude},
 	})
 	wantKind(t, err, apperr.KindInvalid)
@@ -1406,6 +1415,86 @@ func TestProfileItemsAndRevisions(t *testing.T) {
 	}
 }
 
+// Archiving a skill or fragment a profile already includes doesn't make the profile unsaveable: a PUT keeping the
+// archived item (plus another change) succeeds, while adding a different archived item is still 422 invalid.
+func TestProfileItemsKeepArchivedIncludes(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	keptSkill, _ := e.createSkill(e.a, "kept-skill")
+	otherSkill, _ := e.createSkill(e.a, "other-skill")
+	keptFrag := e.createInstruction(e.a, "kept-frag", 0, nil, "Kept")
+	otherFrag := e.createInstruction(e.a, "other-frag", 1000, nil, "Other")
+	fresh, _ := e.createSkill(e.a, "fresh-skill")
+	p := e.createProfile(e.a, "personal", "Personal", "", nil)
+	items := e.setItems(p, []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: keptSkill.ID, Mode: manifest.ModeInclude},
+		{Kind: manifest.KindInstructionFragment, RefID: keptFrag.ID, Mode: manifest.ModeInclude},
+	})
+	// Archive both included references.
+	if _, err := e.svc.ArchiveSkill(ctx, e.a, "kept-skill"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ArchiveSkill(ctx, e.a, "other-skill"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ArchiveInstruction(ctx, e.a, "kept-frag"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ArchiveInstruction(ctx, e.a, "other-frag"); err != nil {
+		t.Fatal(err)
+	}
+	// Archiving bumped the profile's revision.
+	cur := e.getItems(p)
+	if cur.Revision == items.Revision {
+		t.Fatalf("archiving didn't bump the revision: still %d", cur.Revision)
+	}
+
+	// Keeping the archived skill and fragment (plus adding a fresh skill) succeeds.
+	kept := []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: keptSkill.ID, Mode: manifest.ModeInclude},
+		{Kind: manifest.KindInstructionFragment, RefID: keptFrag.ID, Mode: manifest.ModeInclude},
+		{Kind: manifest.KindSkill, RefID: fresh.ID, Mode: manifest.ModeInclude},
+	}
+	after, err := e.svc.ReplaceProfileItems(ctx, e.a, "personal", cur.Revision, kept)
+	if err != nil {
+		t.Fatalf("replace keeping archived includes: %v", err)
+	}
+	if len(after.Items) != 3 {
+		t.Errorf("items after replace = %+v", after.Items)
+	}
+	// The manifest still leaves the archived ones out.
+	m, err := e.svc.ResolveManifest(ctx, e.a, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Skills) != 1 || m.Skills[0].ID != "fresh-skill" || len(m.Instructions["opencode"]) != 0 {
+		t.Errorf("manifest = %+v", m)
+	}
+
+	// Adding a different archived skill is refused, even when the archived-included ones stay.
+	for name, extra := range map[string]library.ItemInput{
+		"archived skill":    {Kind: manifest.KindSkill, RefID: otherSkill.ID, Mode: manifest.ModeInclude},
+		"archived fragment": {Kind: manifest.KindInstructionFragment, RefID: otherFrag.ID, Mode: manifest.ModeInclude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cur := e.getItems(p)
+			_, err := e.svc.ReplaceProfileItems(ctx, e.a, "personal", cur.Revision, append(append([]library.ItemInput{}, kept...), extra))
+			wantKind(t, err, apperr.KindInvalid)
+			if err == nil || !strings.Contains(err.Error(), "is archived") {
+				t.Errorf("err = %v, want archived", err)
+			}
+		})
+	}
+	// A profile that includes an archived item can also drop it.
+	cur = e.getItems(p)
+	dropped, err := e.svc.ReplaceProfileItems(ctx, e.a, "personal", cur.Revision, []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: fresh.ID, Mode: manifest.ModeInclude},
+	})
+	if err != nil || len(dropped.Items) != 1 {
+		t.Errorf("dropping the archived include: %+v, %v", dropped, err)
+	}
+}
+
 func TestRevisionBumpsOnLibraryChanges(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -1491,9 +1580,17 @@ func TestRevisionBumpsOnLibraryChanges(t *testing.T) {
 		t.Errorf("archive revisions: base %d->%d child %d->%d excluded %d->%d",
 			baseRev, e.profileRev("base"), childRev2, e.profileRev("child"), exclRev, e.profileRev("excluded"))
 	}
-	// Including an archived skill in a profile is invalid.
+	// A profile that doesn't include the archived skill can't start including it; one that already includes it
+	// can keep it.
 	baseNow := e.getItems(base)
-	_, err := e.svc.ReplaceProfileItems(ctx, e.a, "base", baseNow.Revision, []library.ItemInput{
+	if _, err := e.svc.ReplaceProfileItems(ctx, e.a, "base", baseNow.Revision, []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: skill.ID, Mode: manifest.ModeInclude},
+	}); err != nil {
+		t.Errorf("keeping an archived skill the profile already includes: %v", err)
+	}
+	fresh := e.createProfile(e.a, "fresh", "Fresh", "", nil)
+	freshNow := e.getItems(fresh)
+	_, err := e.svc.ReplaceProfileItems(ctx, e.a, "fresh", freshNow.Revision, []library.ItemInput{
 		{Kind: manifest.KindSkill, RefID: skill.ID, Mode: manifest.ModeInclude},
 	})
 	wantKind(t, err, apperr.KindInvalid)
@@ -1630,7 +1727,7 @@ func TestRenderInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, _ := e.svc.GetProfile(ctx, e.a, "personal")
-	want := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit in the console or with `quiver instructions edit`. -->\n\nB body without newline\n", profile.Revision)
+	want := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit it in the Quiver console. -->\n\nB body without newline\n", profile.Revision)
 	if string(rendered.Content) != want {
 		t.Errorf("rendered opencode:\n%q\nwant:\n%q", rendered.Content, want)
 	}
@@ -1642,7 +1739,7 @@ func TestRenderInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantClaude := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit in the console or with `quiver instructions edit`. -->\n\nA body\n\nB body without newline\n", profile.Revision)
+	wantClaude := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit it in the Quiver console. -->\n\nA body\n\nB body without newline\n", profile.Revision)
 	if string(renderedClaude.Content) != wantClaude {
 		t.Errorf("rendered claude-code:\n%q\nwant:\n%q", renderedClaude.Content, wantClaude)
 	}
@@ -1659,7 +1756,7 @@ func TestRenderInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(empty.Content) != "<!-- Managed by quiver (profile: empty, revision 1). Edit in the console or with `quiver instructions edit`. -->\n" {
+	if string(empty.Content) != "<!-- Managed by quiver (profile: empty, revision 1). Edit it in the Quiver console. -->\n" {
 		t.Errorf("empty render = %q", empty.Content)
 	}
 	// Editing a fragment changes the rendered content's hash.
