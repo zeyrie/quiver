@@ -26,7 +26,7 @@ prevent), the answer is **409 `conflict_retry`**: send the request again.
 | Console (browser) | Session cookie `__Host-quiver_session` (`HttpOnly`, `Secure`, `SameSite=Lax`); state-changing requests must be same-origin (`Sec-Fetch-Site` / `Origin`, else `403 cross_origin`) | Everything that user can do |
 | Machine (CLI, background agent) | `Authorization: Bearer qv_dev_…` | Only its own manifest, blobs, the ciphertext of secrets granted to it, its sealed vault key, the passphrase-wrapped vault key, sealing the vault key to another of the user's machines, and reporting its own status |
 | Scripts / agents | `Authorization: Bearer qv_pat_…` with scopes | As scoped (e.g. `library:write` lets an agent push a skill) |
-| Machine grant (`quiver import`) | `Authorization: Bearer qv_pat_…`, one hour, held in the CLI's memory | `library:import`: reading the library, adding to it, creating and filling the one profile its grant names, and moving the machine that asked to it ([machine grants](#machine-grants)) |
+| Machine grant (`quiver import`) | `Authorization: Bearer qv_pat_…`, one hour, held in the CLI's memory | `library:import`: reading the library, adding to it (new versions only of skills no other profile uses), creating and filling the one profile its grant names, and moving the machine that asked to it ([machine grants](#machine-grants)) |
 
 A machine token can never change the library, profiles or secrets. Pushing a skill from a machine (`quiver
 skill push`) uses the owner's PAT, or a short-lived token issued to the CLI after the owner approves in the
@@ -141,16 +141,26 @@ Machines unused for 90 days are revoked by a daily job (`machine.revoked` with r
 A machine token is read-only towards the library. When `quiver import` has something to upload
 ([05](05-cli-and-sync.md#import-first-run-on-an-existing-machine)), the machine asks for a **grant**: a short-lived
 personal access token with the scope `library:import` that may also move this one machine to the one profile named
-in the request. The owner approves it in the console with TOTP step-up, using the code the terminal shows (RFC 8628
+in the request. That profile must be new, or one an earlier grant of **the same machine** created (a re-import):
+`profiles.created_by_machine` records the machine whose grant created a profile, and a request naming any other
+existing profile is 409 `profile_exists` ("choose another name"). The owner approves it in the console with TOTP step-up, using the code the terminal shows (RFC 8628
 style, like enrollment), so a stolen machine token alone can never write to the library.
 
 The token can do only what import needs, enforced by the server in the guard (an allow-list of operations) and again
-in the domain (the scope and the grant's profile are on the actor): every library read import needs (list and get skills, get blobs, list and get instruction fragments, get a profile and its items); `put-blob`, `create-skill`, `create-skill-version`, `create-instruction`; `create-profile` for the profile its grant names only (without a parent); `replace-profile-items` for that profile only; and `PATCH /machines/{id}` to move the machine that asked to that profile. Everything else is 403 `forbidden`. So it can't rename,
-retarget, empty or delete any profile, archive or restore skills, edit or version existing fragments, or touch
-another machine.
+in the domain (the scope and the grant's profile are on the actor): every library read import needs (list and get skills, get blobs, list and get instruction fragments, get a profile and its items); `put-blob`, `create-skill`, `create-instruction`; `create-skill-version` only for a skill that no profile other than
+its grant's own includes or excludes, directly or by inheriting from a profile that does (else 403 `skill_in_use`,
+naming those profiles: skills can hold scripts, so one approved import must not change what other machines run);
+`create-profile` for the profile its grant names only (without a parent), recording its machine as the creator;
+`replace-profile-items` for that profile only, and only if a grant of the same machine created it; and
+`PATCH /machines/{id}` to move the machine that asked to that profile, on the same condition. Everything else is
+403 `forbidden`. So it can't rename, retarget, empty or delete any profile, fill a profile it didn't create (even
+one created in the console under the grant's name after the request), change a skill another profile uses, archive
+or restore skills, edit or version existing fragments, or touch another machine. Machines the owner has put on the
+import's own profile do get what a re-import from its machine sets there.
 
 ```
-POST   /api/v1/machines/me/grants          machine: {purpose: import, profile (slug; need not exist yet)} → 201
+POST   /api/v1/machines/me/grants          machine: {purpose: import, profile (slug; new, or created by this
+                                           machine's earlier grant; else 409 profile_exists)} → 201
                                            {grant, user_code (XXXX-XXXX), verification_uri (/auth/grant),
                                             verification_uri_complete (…?code=XXXX-XXXX), expires_in: 600, interval: 5}.
                                            The machine's earlier open grants end (grant.revoked)

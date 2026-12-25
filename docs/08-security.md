@@ -109,10 +109,15 @@ machine and the profile, and the machine picks up a `qv_pat_` token once. The to
 memory (never the Keychain, a file or a log), works for one hour at most, and is revoked by the CLI when import
 ends. Its scope is `library:import`, enforced by the server twice: the guard allows only its operations (the reads
 import needs, `put-blob`, `create-skill`, `create-skill-version`, `create-instruction`, `create-profile`,
-`replace-profile-items` and `PATCH /machines/{id}`), and the domain allows profile creation (without a parent) and
-replacing items only for the profile the grant names, and the machine move only for its own machine to that
-profile. It can't change or remove anything that exists: no other profile, no profile settings, targets or
-deletion, no archiving or restoring skills, no editing fragments, no other machine, no sign-in or console endpoint.
+`replace-profile-items` and `PATCH /machines/{id}`), and the domain allows profile creation (without a parent)
+only for the profile the grant names, replacing items and the machine move only for that profile and only if a grant
+of the same machine created it (`profiles.created_by_machine`), the move only for its own machine, and a new skill
+version only for a skill no other profile uses, directly or by inheritance (skills can hold scripts: one approved
+grant must not change what other machines run). A grant naming an existing profile that this machine's grants
+didn't create is refused when it's requested (409 `profile_exists`). It can't change or remove anything that
+exists: no other profile, no profile settings, targets or deletion, no skill another profile uses, no archiving or
+restoring skills, no editing fragments, no other machine, no sign-in or console endpoint. Machines the owner put on
+the import's own profile do get what a re-import from its machine sets there; the approval page says so.
 A test calls every API operation with a grant token and expects exactly this set. An expired, revoked or unknown
 token answers `401 token_expired`. A machine has at
 most one open grant. Grant user codes and tokens are stored only as hashes, never logged or written to events;
@@ -120,6 +125,7 @@ finished grants are deleted after 30 days (their events stay). The token can't d
 console, and nothing a stolen machine token couldn't already read, without the owner's TOTP. Guessing user codes is
 bounded by the claim rate limits, per user and per network, which every call taking a grant's code counts against
 (find, approve and deny), and by the 10-minute lifetime; the enroll and poll endpoints are rate-limited per network.
+An approve counts against those limits before its step-up check, so a refused step-up still uses up an attempt.
 
 ## Secrets vault
 

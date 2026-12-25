@@ -88,7 +88,9 @@ Finished grants are deleted after 30 days by the daily job (their events stay).
 ```sql
 profiles (id, owner_id, slug unique per owner, name, parent_id null,   -- one level of inheritance in v1
           targets text[],                 -- which agent tools this profile writes: opencode, claude-code, codex, agents
-          revision bigint)                -- increases whenever anything resolved into this profile changes
+          revision bigint,                -- increases whenever anything resolved into this profile changes
+          created_by_machine null)        -- the machine whose import grant created it (re-import, grant limits); FK
+                                          -- to machines, set null if that row goes
 profile_items (
   id, owner_id, profile_id,
   kind,                                   -- skill | source | instruction_fragment | mcp_server | secret

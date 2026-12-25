@@ -412,14 +412,20 @@ approval, the same way enrollment does: a **machine grant** ([04](04-api.md#mach
    (step-up), or denies it.
 3. The CLI's next pickup returns a short-lived token (`qv_pat_…`, scope `library:import`, one hour) that it
    keeps **in memory only**. The server lets it do only what import needs ([04](04-api.md#machine-grants)):
-   read the library, add blobs, skills, skill versions and instruction fragments, create **that one profile**
-   and replace its items, and move **only this machine to only that profile**. Everything else answers 403. The
-   CLI revokes the token as soon as import ends, whatever happened.
+   read the library, add blobs, skills and instruction fragments, add versions **only to skills no other profile
+   uses**, create **that one profile** and replace its items, and move **only this machine to only that
+   profile**. The profile must be new, or one an earlier import from this machine created (a re-import); a grant
+   for any other existing profile is refused (409 `profile_exists`). Everything else answers 403. The CLI revokes
+   the token as soon as import ends, whatever happened.
 
 The upload uses only the public API and is **idempotent**, so running import again after an interruption
 continues where it stopped and creates no duplicates:
 
 - A skill the library has with the same content is reused; a new skill is created with `created_from: import`.
+- A local skill with the ID of a library skill that another profile uses, with other content, is **not uploaded**
+  (the server refuses the new version, `skill_in_use`). Import lists it: "skill X already exists in your library
+  with different content; it's used by profile(s) …; update it in the console, or rename the local copy and import
+  again". It isn't in the new profile, and its local copy isn't retired.
 - A fragment the library has with the same body, targets and position is reused. For every fragment it
   creates, import compares the `body_sha256` the server stored with the file's own hash and stops on a
   mismatch, before anything on the machine changes.
@@ -459,7 +465,7 @@ The switch-over runs in this order, all backups going into one backup directory:
 1. **Apply** the plan that was shown: quiver's managed files are written first (instructions, skill links,
    adopts). The OpenCode `AGENTS.md` placeholder is left out when `~/.claude/CLAUDE.md` is about to be retired
    (it only keeps OpenCode from also reading that file), and the preview doesn't list it either.
-2. **Retire** (rename aside, check, back up, then remove) what import took over: the imported instructions
+2. **Retire** (check, back up, rename aside, check again, then remove) what import took over: the imported instructions
    files (`~/.claude/CLAUDE.md`, OpenCode's own `AGENTS.md`, `~/.codex/AGENTS.md`) and the imported skill
    copies in OpenCode's and Codex's skill directories (those tools read the skills quiver links into
    `~/.agents/skills`, and Codex shows duplicates). Codex's `AGENTS.md` isn't removed: it's left holding only
@@ -469,9 +475,14 @@ The switch-over runs in this order, all backups going into one backup directory:
 3. **Plan and apply again**, for what depends on the retirements: the OpenCode placeholder, written only if
    `~/.claude/CLAUDE.md` was kept.
 
-A path is retired only if all of these hold, checked on the copy renamed aside in its own directory (so nothing
-can change it between the check and the removal; on any mismatch it's renamed back, never over something that
-appeared at the path meanwhile):
+A path is retired only if all of these hold, checked first on the path and then again on the copy renamed aside in
+its own directory (so nothing can change it between the check and the removal). Before the rename, the original is
+copied into the backup directory and the restore record (the copy checked against what was imported), so a crash at
+any point loses nothing. On a mismatch after the rename it's renamed back; if something new appeared at the path
+meanwhile, the renamed copy goes into the backup directory under its own name instead, and the error says so. A
+retirement whose path is missing looks for a renamed copy an interrupted switch-over left
+(`.<name>.quiver-retire-*`): one that still holds what was imported is finished; any other is renamed back, or
+reported.
 
 - it still holds what was imported (same bytes, same tree, same link target; for Codex's `AGENTS.md`, ignoring
   quiver's block);
@@ -496,7 +507,8 @@ record keeps the file as imported, without quiver's block. `quiver status` says 
 `quiver unenroll` offers to put them back after removing quiver's files (a question in a terminal; `--restore`
 or `--no-restore` without one, where it's required). An original goes back only where the path is free (nothing
 there, or an empty file) or holds exactly a file or link quiver wrote (state.json); anything else is left alone
-and reported, and its copy stays in the record.
+and reported, and its copy stays in the record. Each copy's digest is recorded when it's kept and checked (with
+the imported hash) before it goes back: a copy that changed is refused, with its location.
 
 ### Output and exit codes
 
