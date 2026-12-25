@@ -12,6 +12,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/fsx"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/machine"
 	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
@@ -53,6 +54,14 @@ func (a *app) enrollCmd() *cobra.Command {
 			}
 			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind(), apply.Tilde(d.Paths.Home, d.Paths.Keyring())))
 			a.say("Wrote the server URL and machine ID to %s.", apply.Tilde(d.Paths.Home, d.Paths.ConfigFile()))
+			// Enrollment step 7 (docs/05): a machine that already has skills or instructions gets import's dry run.
+			if plan, err := d.ImportPlan(); err == nil && !plan.Empty() {
+				a.say("")
+				a.say("This machine already has skills or instructions. quiver import would adopt them:")
+				a.printImportPlan(plan, nil, importer.SuggestProfile(host))
+				a.say("Dry run: nothing was uploaded or changed. Run `quiver import` to adopt them, or `quiver sync --dry-run` to see what syncing your profile would change instead.")
+				return nil
+			}
 			a.say("Next: run `quiver sync --dry-run` to see what quiver would change, then `quiver sync`.")
 			return nil
 		},
@@ -130,16 +139,31 @@ func (a *app) syncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// An import that hasn't switched over yet: its originals are retired with the adopt confirmation.
+			pending, err := a.pendingImport(d, f, target)
+			if err != nil {
+				return err
+			}
 			if dryRun {
 				if a.jsonOut {
-					a.printJSON(map[string]any{"dry_run": true, "revision": p.Revision, "source": f.Source, "changes": planJSON(p)})
+					out := map[string]any{"dry_run": true, "revision": p.Revision, "source": f.Source, "changes": planJSON(p)}
+					if pending != nil {
+						out["retire"] = pending.Retire
+					}
+					a.printJSON(out)
 					return nil
 				}
 				a.printPlan(p)
+				if pending != nil {
+					a.printRetire(pending)
+				}
 				a.say("Dry run: nothing was changed.")
 				return nil
 			}
 			a.printPlan(p)
+			if pending != nil {
+				a.printRetire(pending)
+			}
 
 			opts := apply.Options{AdoptConfirmed: adopt}
 			writes := false
@@ -148,6 +172,9 @@ func (a *app) syncCmd() *cobra.Command {
 				if c.Action.Writes() && !needsAdopt {
 					writes = true
 				}
+			}
+			if pending != nil && len(pending.Retire) > 0 {
+				writes = true
 			}
 			if writes && !yes {
 				ok, err := a.confirm("Apply these changes?")
@@ -159,7 +186,11 @@ func (a *app) syncCmd() *cobra.Command {
 					return nil
 				}
 			}
-			if n := len(p.NeedsConfirmation()); n > 0 && !adopt && !yes {
+			n := len(p.NeedsConfirmation())
+			if pending != nil {
+				n += len(pending.Retire)
+			}
+			if n > 0 && !adopt && !yes {
 				if !a.isTTY() {
 					return fmt.Errorf("%d existing items aren't managed by quiver yet and quiver can't ask here (not a terminal); "+
 						"run again with --adopt to replace them (they're backed up first), or with --yes to leave them alone", n)
@@ -171,6 +202,13 @@ func (a *app) syncCmd() *cobra.Command {
 				opts.AdoptConfirmed = ok
 			}
 
+			if pending != nil && opts.AdoptConfirmed {
+				retired, sr, err := d.SwitchOver(ctx, f, e, pending, opts)
+				if err != nil {
+					return err
+				}
+				return a.reportSwitchOver(retired, sr, map[string]any{"source": f.Source, "reported": sr.Reported})
+			}
 			sr, err := d.Apply(ctx, f, e, p, opts)
 			if err != nil {
 				return err
@@ -188,6 +226,9 @@ func (a *app) syncCmd() *cobra.Command {
 				case sr.ReportErr != nil:
 					a.warn("Couldn't report the result to the server: %v", sr.ReportErr)
 				}
+			}
+			if pending != nil {
+				a.warn("The files quiver import took over were left in place; until they're replaced, your tools may read the same instructions twice. Run quiver sync --adopt to replace them.")
 			}
 			if n := len(sr.Result.Errors()); n > 0 {
 				return fmt.Errorf("%d items failed; fix them and run quiver sync again", n)
@@ -425,6 +466,26 @@ func (a *app) unenrollCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask for confirmation")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed without changing anything")
 	return cmd
+}
+
+// pendingImport returns the takeover of an import that hasn't switched over yet, when this sync is for its
+// profile and every target (with --target, the switch-over waits for a full sync).
+func (a *app) pendingImport(d *machine.Deps, f *machine.Fetched, target string) (*importer.Takeover, error) {
+	j, err := d.Journal()
+	if err != nil {
+		return nil, err
+	}
+	t := j.Pending
+	switch {
+	case t == nil:
+		return nil, nil
+	case f.Manifest == nil || f.Manifest.Profile != t.Profile:
+		a.warn("An earlier quiver import is waiting to switch over to profile %s, but this machine is on another profile now; its files are left alone.", t.Profile)
+		return nil, nil
+	case target != "":
+		return nil, nil
+	}
+	return t, nil
 }
 
 // keychainName describes a keychain kind in a sentence; keyring is the file fallback's directory.
