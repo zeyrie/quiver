@@ -98,15 +98,25 @@ type dirMode struct {
 // removals, blocks and config keys are never touched). Options are Options{}: nothing is adopted.
 func (e *Engine) Repair(ctx context.Context, plan *Plan, keep func(Change) bool) (*Result, error) {
 	e.ensureRoots()
-	res, failed, err := e.applyChanges(ctx, plan, Options{}, keep)
+	res, _, err := e.applyChanges(ctx, plan, Options{}, keep)
 	if err != nil {
 		return res, err
 	}
-	_ = failed // only repair failures set it; nothing is recorded from them
 	st := plan.state
 	res.AppliedRevision = st.AppliedRevision
-	if err := st.Save(e.StatePath, true); err != nil {
-		return res, fmt.Errorf("saving state.json: %w", err)
+	// state.json is written only when something was repaired: a run with nothing to do (or only errors) leaves
+	// it as it was, and doesn't create it on a machine that never synced.
+	done := false
+	for _, o := range res.Outcomes {
+		if o.Done {
+			done = true
+			break
+		}
+	}
+	if done {
+		if err := st.Save(e.StatePath, true); err != nil {
+			return res, fmt.Errorf("saving state.json: %w", err)
+		}
 	}
 	return res, nil
 }

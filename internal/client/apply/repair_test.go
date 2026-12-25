@@ -141,3 +141,75 @@ func TestRepairRecreatesOnlyItemsDeletedAsWritten(t *testing.T) {
 		t.Errorf("res.BackupDir = %q, want empty", res.BackupDir)
 	}
 }
+
+// TestRepairWritesStateOnlyWhenItDidSomething: a Repair run with no kept change, or only errors, doesn't write
+// (or create) state.json; the file is unchanged byte for byte.
+func TestRepairWritesStateOnlyWhenItDidSomething(t *testing.T) {
+	// A machine that never synced: nothing to repair leaves no state.json.
+	h := newHarness(t)
+	h.items = []apply.Item{apply.File(h.p("new.txt"), []byte("v1\n"), 0o644)}
+	h.sb.WriteFile(t, h.p("new.txt"), "user's own\n") // an adopt: not repaired
+	p := h.plan()
+	res, err := h.e.Repair(context.Background(), p, apply.Change.RecreatesAsWritten)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Outcomes) != 0 {
+		t.Fatalf("outcomes = %+v, want none", res.Outcomes)
+	}
+	if _, err := os.Lstat(h.sb.Paths.StateFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state.json exists after a Repair that did nothing: %v", err)
+	}
+
+	// An error-only run doesn't write state.json either.
+	h2 := newHarness(t)
+	bad := apply.File(h2.p("bad.txt"), []byte("x"), 0o644)
+	bad.Err = errors.New("can't be applied")
+	h2.items = []apply.Item{bad}
+	p2 := h2.plan()
+	res, err = h2.e.Repair(context.Background(), p2, func(apply.Change) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Errors()) != 1 {
+		t.Fatalf("errors = %+v, want the one error", res.Errors())
+	}
+	if _, err := os.Lstat(h2.sb.Paths.StateFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("state.json exists after an error-only Repair: %v", err)
+	}
+
+	// After a sync: a Repair with nothing to do leaves state.json unchanged (bytes and modification time).
+	h3 := newHarness(t)
+	h3.items = []apply.Item{apply.File(h3.p("a.txt"), []byte("v1\n"), 0o644)}
+	h3.apply(h3.plan(), apply.Options{})
+	before, err := os.ReadFile(h3.sb.Paths.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fiBefore, err := os.Stat(h3.sb.Paths.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h3.p("a.txt"), []byte("my edit\n"), 0o644); err != nil { // #nosec G306 -- test drift
+		t.Fatal(err)
+	}
+	p3 := h3.plan()
+	res, err = h3.e.Repair(context.Background(), p3, apply.Change.RecreatesAsWritten)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Outcomes) != 0 {
+		t.Fatalf("outcomes = %+v, want none", res.Outcomes)
+	}
+	after, err := os.ReadFile(h3.sb.Paths.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fiAfter, err := os.Stat(h3.sb.Paths.StateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) || !fiBefore.ModTime().Equal(fiAfter.ModTime()) {
+		t.Errorf("state.json changed by a Repair that did nothing")
+	}
+}

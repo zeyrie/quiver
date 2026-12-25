@@ -812,3 +812,38 @@ func TestUnquotedSecretNeverLeaks(t *testing.T) {
 		}
 	}
 }
+
+// TestDoctorFixWithoutSyncLeavesNoState: an enrolled machine that never synced, doctor --fix: nothing to
+// repair, so state.json isn't created.
+func TestDoctorFixWithoutSyncLeavesNoState(t *testing.T) {
+	c := newCLI(t)
+	c.allTargets = true
+	c.sb.WriteFile(t, c.home(".config/opencode/opencode.json"), "{\n  \"theme\": \"dark\"\n}\n")
+	if err := os.MkdirAll(c.home(".claude/rules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c.sb.WriteFile(t, c.home(".codex/AGENTS.md"), "# my codex notes\n")
+	c.sb.WriteFile(t, c.home(".agents/skills/other-tool/SKILL.md"), "theirs\n")
+	tree := c.srv.AddTree(map[string]string{"SKILL.md": "---\nname: demo\ndescription: d\n---\nBody\n"})
+	c.srv.SetManifest(manifest.Manifest{
+		Revision: 1, Profile: "personal",
+		Targets: []string{manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex},
+		Skills:  []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
+		Instructions: map[string][]string{
+			manifest.TargetOpenCode: {c.srv.AddBlob([]byte("Be kind.\n"))}, manifest.TargetClaudeCode: {c.srv.AddBlob([]byte("Be kind.\n"))},
+			manifest.TargetCodex: {c.srv.AddBlob([]byte("Be kind.\n"))}, manifest.TargetAgents: {c.srv.AddBlob([]byte("Be kind.\n"))},
+		},
+	})
+	c.srv.ApproveAfterPolls = 1
+	c.mustRun("enroll", c.srv.URL, "--label", "test")
+	out, errOut, code := c.run("doctor", "--fix", "--json")
+	if code != 0 && code != 1 {
+		t.Fatalf("doctor --fix before any sync: exit %d\n%s%s", code, out, errOut)
+	}
+	if len(parseDoctor(t, out).Fixed) != 0 {
+		t.Errorf("fixed = %+v, want none", parseDoctor(t, out).Fixed)
+	}
+	if _, err := os.Lstat(c.sb.Paths.StateFile()); !os.IsNotExist(err) {
+		t.Fatalf("state.json was created by doctor --fix before any sync: %v", err)
+	}
+}
