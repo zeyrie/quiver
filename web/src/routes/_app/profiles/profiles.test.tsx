@@ -280,6 +280,41 @@ describe('profile items', () => {
     await waitFor(() => expect(beforeUnloadBlocked()).toBe(true))
   })
 
+  it('marks an archived skill or fragment already in the profile with an Archived badge, and the picker leaves archived ones out', async () => {
+    const archivedSkill = skill({ id: '00000000-0000-0000-0000-0000000000a1', slug: 'existing-skill', archived_at: '2026-01-02T00:00:00Z' })
+    const openSkill = skill({ id: '00000000-0000-0000-0000-0000000000a2', slug: 'new-skill', description: 'A new one' })
+    const archivedFrag = fragment({ archived_at: '2026-01-02T00:00:00Z' })
+    const own = [
+      item({ id: 'own-a1', kind: 'skill', ref_id: archivedSkill.id, ref_slug: 'existing-skill' }),
+      item({ id: 'own-f1', kind: 'instruction_fragment', ref_id: archivedFrag.id, ref_slug: 'rules', ref_label: 'House rules' }),
+    ]
+    mockApi({
+      'GET /api/v1/profiles': () => json({ profiles: [profile()] }),
+      'GET /api/v1/profiles/:slug': () => json({ profile: profile() }),
+      'GET /api/v1/profiles/:slug/items': () => json({ revision: 4, items: own }),
+      'GET /api/v1/skills': ({ query }) => json({ skills: query.get('include_archived') === 'true' ? [archivedSkill, openSkill] : [openSkill] }),
+      'GET /api/v1/instructions': () => json({ instructions: [archivedFrag] }),
+    })
+    const { user } = renderApp('/profiles/personal')
+    await screen.findByRole('heading', { name: 'Personal' })
+    expect(await screen.findByText('existing-skill')).toBeTruthy()
+    // Two rows: the archived skill and the archived fragment (the fragment list always includes archived, so it
+    // shows in the table and is badged).
+    expect(screen.getAllByText('Archived')).toHaveLength(2)
+    // The picker offers only what can still be added: the open skill; existing-skill and rules are archived (or
+    // already included).
+    await user.click(screen.getByRole('button', { name: /Add a skill/ }))
+    const combo = await screen.findByRole('combobox')
+    await user.type(combo, 'existing-skill')
+    expect(screen.queryByRole('option', { name: /existing-skill/ })).toBeNull()
+    await user.clear(combo)
+    await user.type(combo, 'new-skill')
+    expect(screen.getByRole('option', { name: /new-skill/ })).toBeTruthy()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: /Add an instruction fragment/ }))
+    expect(screen.queryByRole('option', { name: /rules/ })).toBeNull()
+  })
+
   it('an own include with no parent include has Remove but no Exclude button', async () => {
     const own = [
       item({
@@ -379,6 +414,54 @@ describe('profile items', () => {
     expect(await screen.findByText(/Loaded revision 5/)).toBeTruthy()
     expect(screen.queryByText('existing-skill')).toBeNull()
     expect(mock.calls.some((c) => c.method === 'GET' && c.path === '/api/v1/profiles/personal/items')).toBe(true)
+  })
+
+  it('after a 409 stale_revision, Save mine on top refetches the new revision and re-sends my draft with it', async () => {
+    let serverRevision = 4
+    let serverItems: unknown[] = [item({ id: 'item-a', kind: 'skill', ref_id: '00000000-0000-0000-0000-0000000000a1', ref_slug: 'existing-skill' })]
+    const puts: Record<string, unknown>[] = []
+    mockApi({
+      'GET /api/v1/profiles/:slug': () => json({ profile: profile() }),
+      'GET /api/v1/profiles/:slug/items': () => json({ revision: serverRevision, items: serverItems }),
+      'PUT /api/v1/profiles/:slug/items': ({ json: read }) => {
+        const body = read()
+        puts.push(body)
+        if (puts.length === 1) {
+          // Someone else saved meanwhile: the profile is now at revision 5 with no items.
+          serverRevision = 5
+          serverItems = []
+          return problem(409, 'stale_revision', 'profile "personal" is at revision 5; base_revision 4 is stale')
+        }
+        serverRevision = (body.base_revision as number) + 1
+        return json({
+          revision: serverRevision,
+          items: (body.items as Record<string, unknown>[]).map((it, i) => item({ ...it, id: `saved-${i}`, ref_slug: it.ref_slug ?? slugOf(it) })),
+        })
+      },
+      'GET /api/v1/skills': () => json({ skills: [skill()] }),
+      'GET /api/v1/instructions': () => json({ instructions: [fragment()] }),
+    })
+    const { user } = renderApp('/profiles/personal')
+    await screen.findByRole('heading', { name: 'Personal' })
+    await screen.findByText('existing-skill')
+    // Add a fragment to make a draft worth keeping.
+    await user.click(await screen.findByRole('button', { name: /Add an instruction fragment/ }))
+    await user.type(await screen.findByRole('combobox'), 'House rules')
+    await user.keyboard('{Enter}')
+    await user.click(screen.getByRole('button', { name: 'Save items' }))
+    expect(await screen.findByRole('button', { name: 'Save mine on top' })).toBeTruthy()
+    expect(screen.getByText('replaces their changes')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Save mine on top' }))
+    await waitFor(() => expect(puts).toHaveLength(2))
+    // First save was based on revision 4; the second uses the current revision 5 and carries my whole draft: the
+    // existing skill and my new fragment.
+    expect(puts[0].base_revision).toBe(4)
+    expect(puts[1].base_revision).toBe(5)
+    expect((puts[1].items as { ref_id: string; mode: string }[]).map((i) => `${i.ref_id}:${i.mode}`)).toEqual([
+      '00000000-0000-0000-0000-0000000000a1:include',
+      '00000000-0000-0000-0000-0000000000f1:include',
+    ])
+    expect(await screen.findByText('Saved, revision 6')).toBeTruthy()
   })
 })
 

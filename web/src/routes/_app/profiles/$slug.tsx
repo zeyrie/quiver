@@ -255,7 +255,8 @@ function ItemsTab({
 }) {
   const queryClient = useQueryClient()
   const parent = useQuery({ ...profileItemsQuery(profile.parent ?? ''), enabled: !!profile.parent })
-  const skills = useQuery(skillsQuery(false))
+  // Include archived ones: the picker leaves them out, and the items list marks the ones already in the profile.
+  const skills = useQuery(skillsQuery(true))
   const instructions = useQuery(instructionsQuery(true))
   const [baseline, setBaseline] = useState<ProfileItem[]>(serverItems)
   const [draft, setDraft] = useState<ProfileItem[]>(serverItems)
@@ -317,7 +318,8 @@ function ItemsTab({
   }
 
   const save = useMutation({
-    mutationFn: () => replaceItems(slug, baseRevision, draft.map(toItemInput)),
+    // `base` lets "Save mine on top" retry with the revision the profile is on now (after a 409 stale_revision).
+    mutationFn: (base?: number) => replaceItems(slug, base ?? baseRevision, draft.map(toItemInput)),
     onSuccess: async (res) => {
       setBaseline(res.items ?? [])
       setDraft(res.items ?? [])
@@ -352,6 +354,17 @@ function ItemsTab({
     }
   }
 
+  /** After a 409: refetch to get the profile's current revision, then save my draft on top of it (replaces theirs). */
+  const saveOnTop = async () => {
+    save.reset()
+    try {
+      const fresh = await queryClient.fetchQuery({ ...profileItemsQuery(slug), staleTime: 0 })
+      save.mutate(fresh.revision)
+    } catch (err) {
+      setStale((s) => ({ now: s?.now ?? null, refreshError: err }))
+    }
+  }
+
   const saveHint = problemHint(errorCode(save.error))
   const saveCode = errorCode(save.error)
 
@@ -359,6 +372,12 @@ function ItemsTab({
   const instructionAll = instructions.data ?? []
   const pickSkills = pickable(skillAll, draft, 'skill', (s) => !!s.archived_at)
   const pickFragments = pickable(instructionAll, draft, 'instruction_fragment', (f) => !!f.archived_at)
+  // Archived skills and fragments the profile already includes still show in its items (and stay saveable): mark
+  // them so a save isn't a surprise.
+  const archivedIds = new Set<string>([
+    ...skillAll.filter((s) => !!s.archived_at).map((s) => `skill:${s.id}`),
+    ...instructionAll.filter((f) => !!f.archived_at).map((f) => `instruction_fragment:${f.id}`),
+  ])
 
   return (
     <div className="space-y-4">
@@ -382,9 +401,17 @@ function ItemsTab({
             </ul>
           )}
           <ErrorMessage error={stale.refreshError} />
-          <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>
-            Reload
-          </Button>
+          <div className="flex flex-wrap items-start gap-3">
+            <Button type="button" variant="outline" size="sm" onClick={() => void reload()} disabled={save.isPending}>
+              Reload
+            </Button>
+            <div className="space-y-0.5">
+              <Button type="button" size="sm" onClick={() => void saveOnTop()} disabled={save.isPending}>
+                {save.isPending ? 'Saving…' : 'Save mine on top'}
+              </Button>
+              <p className="text-xs">replaces their changes</p>
+            </div>
+          </div>
         </div>
       )}
 
@@ -417,7 +444,14 @@ function ItemsTab({
         {skillRows.length === 0 ? (
           <p className="text-sm text-muted-foreground">No skills in this profile yet. Use “Add a skill” to pick some.</p>
         ) : (
-          <ItemList rows={skillRows} onRemove={removeItem} onToggleMode={toggleMode} onExclude={excludeItem} onRemoveExclude={removeItem} />
+          <ItemList
+            rows={skillRows}
+            archivedIds={archivedIds}
+            onRemove={removeItem}
+            onToggleMode={toggleMode}
+            onExclude={excludeItem}
+            onRemoveExclude={removeItem}
+          />
         )}
       </Section>
 
@@ -448,6 +482,7 @@ function ItemsTab({
         ) : (
           <ItemList
             rows={fragmentRows}
+            archivedIds={archivedIds}
             onRemove={removeItem}
             onToggleMode={toggleMode}
             onExclude={excludeItem}
@@ -457,7 +492,7 @@ function ItemsTab({
       </Section>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Button type="button" onClick={() => save.mutate()} disabled={!dirty || save.isPending}>
+        <Button type="button" onClick={() => save.mutate(undefined)} disabled={!dirty || save.isPending}>
           {save.isPending ? 'Saving…' : 'Save items'}
         </Button>
         {dirty && (
@@ -542,12 +577,15 @@ function AddPicker({
 
 function ItemList({
   rows,
+  archivedIds,
   onRemove,
   onToggleMode,
   onExclude,
   onRemoveExclude,
 }: {
   rows: EffectiveItem[]
+  /** `kind:id` of the archived skills and fragments (from the lists with archived included). */
+  archivedIds: ReadonlySet<string>
   onRemove: (item: ProfileItem | undefined) => void
   onToggleMode: (item: ProfileItem | undefined) => void
   onExclude: (kind: ItemKind, ref: { ref_id: string; ref_slug: string; ref_label: string }, existing?: ProfileItem) => void
@@ -576,6 +614,11 @@ function ItemList({
                 {pinned !== null && (
                   <Badge variant="outline" className="ml-2">
                     pinned v {pinned}
+                  </Badge>
+                )}
+                {archivedIds.has(`${row.kind}:${row.ref_id}`) && (
+                  <Badge variant="outline" className="ml-2 border-amber-500 text-amber-700 dark:text-amber-400">
+                    Archived
                   </Badge>
                 )}
               </p>
