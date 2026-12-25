@@ -43,8 +43,11 @@ function NewInstruction() {
       }),
     onSuccess: async (res) => {
       await invalidateLibrary(queryClient)
-      status.announce('Created version 1')
-      await navigate({ to: '/instructions/$slug', params: { slug: res.instruction.slug } })
+      await navigate({
+        to: '/instructions/$slug',
+        params: { slug: res.instruction.slug },
+        state: { announce: 'Created version 1' },
+      })
     },
   })
 

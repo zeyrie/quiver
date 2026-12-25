@@ -41,6 +41,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ErrorMessage } from '@/components/ui'
 import { decodeText, formatBytes, utf8Size } from '@/lib/bytes'
 import { codexBlock, codexLevel } from '@/lib/codex'
+import { useArrivalAnnouncement } from '@/lib/history-state'
 import { agentsNote, canonicalTargets, instructionFile, targetLabel } from '@/lib/targets'
 
 type Tab = 'edit' | 'preview' | 'history' | 'settings'
@@ -87,6 +88,8 @@ function InstructionDetail({ slug }: { slug: string }) {
   const status = useStatus()
   const stepUp = useStepUp()
   const detail = useQuery(instructionQuery(slug))
+  // "Created version 1" from the New page travels in the history state, because that page unmounts first.
+  useArrivalAnnouncement(status.announce)
 
   const [draft, setDraft] = useState<Draft | null>(null)
   const [savedText, setSavedText] = useState<string | null>(null)

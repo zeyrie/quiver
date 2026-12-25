@@ -46,12 +46,12 @@ function Home() {
             </Link>
           </li>
           <li>
-            {/* /skills and /profiles arrive in Parts B and C; plain links keep this page typed before then. */}
-            <a href="/skills" className="block rounded-md border p-3 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">
+            <Link to="/skills" className="block rounded-md border p-3 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <span className="text-lg font-semibold">{skills.data?.length ?? '—'}</span> skills
-            </a>
+            </Link>
           </li>
           <li>
+            {/* /profiles arrives with Part C; a plain link keeps this page typed before then. */}
             <a href="/profiles" className="block rounded-md border p-3 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">
               <span className="text-lg font-semibold">{profiles.data?.length ?? '—'}</span> profiles
             </a>

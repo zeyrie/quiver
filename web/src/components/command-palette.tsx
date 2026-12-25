@@ -4,6 +4,7 @@ import { FileText, FolderTree, Home, Monitor, Plus, KeyRound, BookOpen, type Luc
 import type { ReactNode } from 'react'
 
 import { instructionsQuery } from '@/api/instructions'
+import { skillsQuery } from '@/api/skills'
 import {
   CommandDialog,
   CommandEmpty,
@@ -29,21 +30,31 @@ const pages: PageLink[] = [
   { to: '/sessions', label: 'Sessions', icon: KeyRound },
 ]
 
-// Routes that exist so far; /skills and /profiles arrive with Parts B and C.
-const knownRoutes = ['/', '/instructions', '/machines', '/sessions', '/instructions/new']
-const knowsRoute = (to: string) => knownRoutes.some((r) => to === r || to.startsWith('/instructions/'))
+// Routes that exist so far; /profiles arrives with Part C.
+const knownRoutes = [
+  '/',
+  '/instructions',
+  '/skills',
+  '/machines',
+  '/sessions',
+  '/instructions/new',
+  '/skills/new',
+]
+const knowsRoute = (to: string) =>
+  knownRoutes.some((r) => to === r || to.startsWith('/instructions/') || to.startsWith('/skills/'))
 
 /**
- * The command palette (⌘K). Pages and actions are always listed; the instruction fragments load while it is open.
- * Parts B and C add a group (and a "New …" action) by adding one `CommandGroup` to the list in `renderGroups`.
+ * The command palette (⌘K). Pages and actions are always listed; instruction fragments and skills load while it is
+ * open. Part C adds a Profiles group and a "New profile" action the same way: one more `CommandGroup` in `groups`.
  */
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const navigate = useNavigate()
   const instructions = useQuery({ ...instructionsQuery(false), enabled: open })
+  const skills = useQuery({ ...skillsQuery(false), enabled: open })
 
   const go = (to: string) => {
     onOpenChange(false)
-    // /skills and /profiles arrive with Parts B and C; until then their route types don't exist.
+    // /profiles arrives with Part C; until then its route type doesn't exist.
     if (knowsRoute(to)) void navigate({ to: to as never })
     else window.location.assign(to)
   }
@@ -82,12 +93,37 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       ) : null,
     },
     {
+      key: 'skills',
+      node: (skills.data?.length ?? 0) > 0 ? (
+        <CommandGroup heading="Skills">
+          {skills.data?.map((s) => (
+            <CommandItem
+              key={s.slug}
+              value={`skill ${s.slug} ${s.description}`}
+              keywords={[s.slug]}
+              onSelect={() => go(`/skills/${s.slug}`)}
+            >
+              <BookOpen className="size-4" aria-hidden="true" />
+              <span className="truncate">{s.slug}</span>
+              {s.description && (
+                <span className="ml-auto truncate text-xs text-muted-foreground">{s.description}</span>
+              )}
+            </CommandItem>
+          ))}
+        </CommandGroup>
+      ) : null,
+    },
+    {
       key: 'actions',
       node: (
         <CommandGroup heading="Actions">
           <CommandItem value="New instruction fragment" onSelect={() => go('/instructions/new')}>
             <Plus className="size-4" aria-hidden="true" />
             New instruction fragment
+          </CommandItem>
+          <CommandItem value="New skill" onSelect={() => go('/skills/new')}>
+            <Plus className="size-4" aria-hidden="true" />
+            New skill
           </CommandItem>
         </CommandGroup>
       ),
@@ -96,7 +132,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title="Search" description="Jump to a page or item">
-      <CommandInput placeholder="Search pages, instructions and actions…" aria-label="Search" />
+      <CommandInput placeholder="Search pages, items and actions…" aria-label="Search" />
       <CommandList>
         <CommandEmpty>Nothing found.</CommandEmpty>
         {groups.map((g, i) => (

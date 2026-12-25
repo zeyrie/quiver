@@ -595,6 +595,8 @@ describe('create', () => {
       })
     })
     await waitFor(() => expect(router.state.location.pathname).toBe('/instructions/polite'))
+    // "Created version 1" arrives with the detail page, in its status line.
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Created version 1'))
   })
 
   it('shows the server detail for a 409 slug_taken', async () => {

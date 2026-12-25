@@ -27,9 +27,9 @@ const nav: NavItem[] = [
   { to: '/sessions', label: 'Sessions', icon: KeyRound },
 ]
 
-// Routes that exist so far: /skills and /profiles arrive with Parts B and C. Until then their links are plain
-// anchors, so the router's path types stay honest; Parts B and C switch them to <Link>.
-const existing = new Set(['/', '/instructions', '/machines', '/sessions'])
+// Routes that exist so far: /profiles arrives with Part C. Until then its link is a plain anchor, so the
+// router's path types stay honest; Part C switches it to <Link>.
+const existing = new Set(['/', '/instructions', '/skills', '/machines', '/sessions'])
 
 const linkClass =
   'flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50'
