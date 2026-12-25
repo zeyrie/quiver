@@ -168,7 +168,7 @@ func (d *Deps) Lock() (func(), error) {
 func (d *Deps) lockOnly() (func(), error) {
 	unlock, err := fsx.Lock(d.Paths.Lock())
 	if errors.Is(err, fsx.ErrLocked) {
-		return nil, errors.New("another quiver sync is running on this machine; try again when it's done")
+		return nil, fmt.Errorf("another quiver sync is running on this machine; try again when it's done: %w", err)
 	}
 	return unlock, err
 }

@@ -1,0 +1,743 @@
+package main
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/zeyrie/quiver/internal/client/fsx"
+	"github.com/zeyrie/quiver/internal/client/manifest"
+)
+
+// doctorDoc is the JSON document `quiver doctor --json` prints.
+type doctorDoc struct {
+	Version         int           `json:"version"`
+	Status          string        `json:"status"`
+	ExitCode        int           `json:"exit_code"`
+	Source          string        `json:"source"`
+	Profile         string        `json:"profile"`
+	Revision        int64         `json:"revision"`
+	AppliedRevision int64         `json:"applied_revision"`
+	Checks          []doctorCheck `json:"checks"`
+	Fixed           []doctorFixed `json:"fixed"`
+	FixErrors       []string      `json:"fix_errors"`
+	Reported        bool          `json:"reported"`
+	ReportError     string        `json:"report_error"`
+	Error           string        `json:"error"`
+}
+
+type doctorCheck struct {
+	Name     string          `json:"name"`
+	Status   string          `json:"status"`
+	Summary  string          `json:"summary"`
+	Findings []doctorFinding `json:"findings"`
+}
+
+type doctorFinding struct {
+	Status   string `json:"status"`
+	Kind     string `json:"kind"`
+	Target   string `json:"target"`
+	ItemKind string `json:"item_kind"`
+	Path     string `json:"path"`
+	KeyPath  string `json:"key_path"`
+	Message  string `json:"message"`
+	Fix      string `json:"fix"`
+	Fixable  bool   `json:"fixable"`
+}
+
+type doctorFixed struct {
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+func parseDoctor(t *testing.T, out string) doctorDoc {
+	t.Helper()
+	var doc doctorDoc
+	if err := json.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatalf("doctor --json output isn't JSON: %v\n%s", err, out)
+	}
+	return doc
+}
+
+func (d doctorDoc) check(name string) doctorCheck {
+	for _, c := range d.Checks {
+		if c.Name == name {
+			return c
+		}
+	}
+	return doctorCheck{}
+}
+
+func (c doctorCheck) findings(kind string) []doctorFinding {
+	var out []doctorFinding
+	for _, f := range c.Findings {
+		if kind == "" || f.Kind == kind {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// doctorRand returns n random base62 characters (generated fake secrets, never literals).
+func doctorRand(n int) string {
+	const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	var b strings.Builder
+	max := big.NewInt(int64(len(alphabet)))
+	for range n {
+		v, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			panic(err)
+		}
+		b.WriteByte(alphabet[v.Int64()])
+	}
+	return b.String()
+}
+
+// doctorAllTargets sets up a CLI with the real agent targets and a profile writing to all of them, enrolls
+// and syncs (adopting the user's existing files), with one unmanaged skill other-tool in ~/.agents/skills.
+func doctorAllTargets(t *testing.T) *cli {
+	t.Helper()
+	c := newCLI(t)
+	c.allTargets = true
+	c.sb.WriteFile(t, c.home(".config/opencode/opencode.json"), "// my config\n{\n  \"theme\": \"dark\" // keep\n}\n")
+	if err := os.MkdirAll(c.home(".claude/rules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c.sb.WriteFile(t, c.home(".claude/rules/mine.md"), "# my rule\n")
+	c.sb.WriteFile(t, c.home(".codex/AGENTS.md"), "# my codex notes\n")
+	c.sb.WriteFile(t, c.home(".agents/skills/other-tool/SKILL.md"), "theirs\n")
+	tree := c.srv.AddTree(map[string]string{"SKILL.md": "---\nname: demo\ndescription: d\n---\nBody\n"})
+	instr := func(s ...string) []string {
+		out := make([]string, 0, len(s))
+		for _, b := range s {
+			out = append(out, c.srv.AddBlob([]byte(b)))
+		}
+		return out
+	}
+	c.srv.SetManifest(manifest.Manifest{
+		Revision: 1, Profile: "personal",
+		Targets: []string{manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex},
+		Skills:  []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
+		Instructions: map[string][]string{
+			manifest.TargetOpenCode: instr("Be kind.\n"), manifest.TargetClaudeCode: instr("Be kind.\n"),
+			manifest.TargetCodex: instr("Be kind.\n"), manifest.TargetAgents: instr("Be kind.\n"),
+		},
+	})
+	c.srv.ApproveAfterPolls = 1
+	c.mustRun("enroll", c.srv.URL, "--label", "test")
+	c.mustRun("sync", "--yes", "--adopt")
+	return c
+}
+
+func fileBytesMode(t *testing.T, path string) ([]byte, os.FileMode) {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, fi.Mode().Perm()
+}
+
+// TestDoctorEndToEnd: a clean doctor exits 0 and reports; problems are found with their kinds, paths and fixes;
+// --fix repairs only what quiver safely can (a missing link, a loose state.json) and leaves everything else
+// byte-for-byte alone; the report carries the summary, never a secret or a secret's key path.
+func TestDoctorEndToEnd(t *testing.T) {
+	c := newCLI(t)
+	c.allTargets = true
+	c.sb.WriteFile(t, c.home(".config/opencode/opencode.json"), "// my config\n{\n  \"theme\": \"dark\" // keep\n}\n")
+	if err := os.MkdirAll(c.home(".claude/rules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c.sb.WriteFile(t, c.home(".claude/rules/mine.md"), "# my rule\n")
+	c.sb.WriteFile(t, c.home(".codex/AGENTS.md"), "# my codex notes\n")
+	c.sb.WriteFile(t, c.home(".agents/skills/other-tool/SKILL.md"), "theirs\n")
+	tree := c.srv.AddTree(map[string]string{"SKILL.md": "---\nname: demo\ndescription: d\n---\nBody\n"})
+	instr := func(s ...string) []string {
+		out := make([]string, 0, len(s))
+		for _, b := range s {
+			out = append(out, c.srv.AddBlob([]byte(b)))
+		}
+		return out
+	}
+	c.srv.SetManifest(manifest.Manifest{
+		Revision: 1, Profile: "personal",
+		Targets: []string{manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex},
+		Skills:  []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
+		Instructions: map[string][]string{
+			manifest.TargetOpenCode: instr("Be kind.\n"), manifest.TargetClaudeCode: instr("Be kind.\n"),
+			manifest.TargetCodex: instr("Be kind.\n"), manifest.TargetAgents: instr("Be kind.\n"),
+		},
+	})
+	c.srv.ApproveAfterPolls = 1
+	c.mustRun("enroll", c.srv.URL, "--label", "test")
+	c.mustRun("sync", "--yes", "--adopt")
+
+	// Clean: exit 0, status ok (only info/warn allowed), report with empty lists and plain_text_secrets 0.
+	out, errOut, code := c.run("doctor", "--json")
+	if code != 0 {
+		t.Fatalf("clean doctor --json: exit %d\n%s%s", code, out, errOut)
+	}
+	doc := parseDoctor(t, out)
+	if doc.Version != 1 || doc.Status != "ok" || doc.ExitCode != 0 || doc.Profile != "personal" || doc.Revision != 1 || doc.AppliedRevision != 1 || !doc.Reported {
+		t.Fatalf("clean doctor = %+v", doc)
+	}
+	if len(doc.Fixed) != 0 || doc.Fixed == nil || len(doc.FixErrors) != 0 || doc.FixErrors == nil {
+		t.Errorf("fixed/fix_errors = %v %v, want [] []", doc.Fixed, doc.FixErrors)
+	}
+	wantChecks := []string{"server", "managed", "duplicate_skills", "unmanaged_skills", "codex_override", "import", "permissions", "secrets", "lock"}
+	if len(doc.Checks) != len(wantChecks) {
+		t.Fatalf("checks = %d, want %d", len(doc.Checks), len(wantChecks))
+	}
+	for i, name := range wantChecks {
+		if doc.Checks[i].Name != name {
+			t.Errorf("check %d = %s, want %s", i, doc.Checks[i].Name, name)
+		}
+		if doc.Checks[i].Findings == nil {
+			t.Errorf("check %s findings is null, want []", name)
+		}
+	}
+	if doc.check("managed").Status != "ok" || !strings.Contains(doc.check("managed").Summary, "items match the manifest") {
+		t.Errorf("managed = %+v", doc.check("managed"))
+	}
+	reports := c.srv.Reports()
+	last := reports[len(reports)-1]
+	if last.Doctor.PlainTextSecrets == nil || *last.Doctor.PlainTextSecrets != 0 {
+		t.Errorf("clean report plain_text_secrets = %v, want 0", last.Doctor.PlainTextSecrets)
+	}
+	if len(last.Doctor.Drift)+len(last.Doctor.Conflicts)+len(last.Doctor.Skipped)+len(last.Doctor.Errors) != 0 {
+		t.Errorf("clean report lists = %+v", last.Doctor)
+	}
+	if strings.Join(last.LocalSkills, ",") != "other-tool" {
+		t.Errorf("clean report local_skills = %v, want [other-tool]", last.LocalSkills)
+	}
+
+	// Introduce every kind of problem.
+	rules := c.home(".claude/rules/quiver.md")
+	stateBefore, _ := fileBytesMode(t, c.sb.Paths.StateFile())
+	stBefore, err := os.ReadFile(c.sb.Paths.StateFile()) // #nosec G304 -- test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rules, []byte("my local edit\n"), 0o644); err != nil { // #nosec G306 -- drift edit
+		t.Fatal(err)
+	}
+	// Remove Claude Code's link (the agents link stays so Codex has the ID in both of its directories).
+	if err := os.Remove(c.home(".claude/skills/demo")); err != nil {
+		t.Fatal(err)
+	}
+	// Codex duplicate: ~/.codex/skills/demo has the store content; OpenCode different content in its own dir.
+	c.sb.WriteFile(t, c.home(".codex/skills/demo/SKILL.md"), "---\nname: demo\ndescription: d\n---\nBody\n")
+	c.sb.WriteFile(t, c.home(".config/opencode/skills/demo/SKILL.md"), "---\nname: demo\ndescription: d\n---\nDifferent\n")
+	c.sb.WriteFile(t, c.home(".codex/AGENTS.override.md"), "override\n")
+	secretOC := "sk-" + doctorRand(40)
+	secretCodex := "Bearer " + doctorRand(32)
+	ocPath := c.home(".config/opencode/opencode.json")
+	// Add a secret to the synced OpenCode config (keeping quiver's instructions entry and the user's comments).
+	ocOrig := c.sb.ReadFile(t, ocPath)
+	ocContent := strings.Replace(ocOrig, `"theme": "dark"`, `"theme": "dark", "mcp": {"notes": {"type": "local", "environment": {"NOTES_TOKEN": "`+secretOC+`"}}}`, 1)
+	if ocContent == ocOrig {
+		t.Fatalf("opencode.json wasn't rewritten:\n%s", ocOrig)
+	}
+	c.sb.WriteFile(t, ocPath, ocContent)
+	codexPath := c.home(".codex/config.toml")
+	codexContent := "[mcp_servers.x]\nurl = \"https://x.example/mcp\"\nhttp_headers = { Authorization = \"" + secretCodex + "\" }\n"
+	c.sb.WriteFile(t, codexPath, codexContent)
+	if err := os.Chmod(c.sb.Paths.StateFile(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.sb.WriteFile(t, c.home(".agents/skills/other-tool/SKILL.md"), "theirs\n")
+
+	out, errOut, code = c.run("doctor", "--json")
+	if code != 1 {
+		t.Fatalf("doctor --json with problems: exit %d\n%s%s", code, out, errOut)
+	}
+	doc = parseDoctor(t, out)
+	if doc.Status != "problem" || doc.ExitCode != 1 {
+		t.Errorf("status %s exit_code %d, want problem 1", doc.Status, doc.ExitCode)
+	}
+	// server: ok with the CLI version info line.
+	if s := doc.check("server"); s.Status != "ok" || len(s.findings("cli_version_unchecked")) != 1 || s.findings("")[0].Status != "info" {
+		t.Errorf("server = %+v", s)
+	}
+	// managed: drift on the rules file, missing link fixable.
+	m := doc.check("managed")
+	drift := m.findings("drift")
+	if len(drift) != 1 || drift[0].Status != "problem" || drift[0].Path != "~/.claude/rules/quiver.md" || drift[0].Target != "claude-code" ||
+		drift[0].ItemKind != "file" || drift[0].Message != "local edit kept" || drift[0].Fixable ||
+		!strings.Contains(drift[0].Fix, "rm ~/.claude/rules/quiver.md (or rm -r for a directory), then quiver doctor --fix") {
+		t.Errorf("drift = %+v", drift)
+	}
+	missing := m.findings("missing")
+	if len(missing) != 1 || missing[0].Path != "~/.claude/skills/demo" || missing[0].ItemKind != "symlink" || !missing[0].Fixable || missing[0].Fix != "quiver doctor --fix" || missing[0].Message != "deleted outside quiver" {
+		t.Errorf("missing = %+v", missing)
+	}
+	// duplicate_skills: codex duplicate_id and opencode different_content.
+	d := doc.check("duplicate_skills")
+	dup := d.findings("duplicate_id")
+	if len(dup) != 1 || dup[0].Status != "problem" || dup[0].Target != "codex" || !strings.Contains(dup[0].Message, "Codex lists skill demo twice") ||
+		!strings.Contains(dup[0].Fix, "rm -r ~/.codex/skills/demo") {
+		t.Errorf("duplicate_id = %+v", dup)
+	}
+	dc := d.findings("different_content")
+	if len(dc) != 1 || dc[0].Status != "problem" || dc[0].Target != "opencode" || !strings.Contains(dc[0].Message, "OpenCode reads skill demo from") || !strings.Contains(dc[0].Fix, "keep one copy") {
+		t.Errorf("different_content = %+v", dc)
+	}
+	// unmanaged_skills: other-tool info.
+	u := doc.check("unmanaged_skills")
+	ls := u.findings("local_skill")
+	otherLocal := false
+	for _, f := range ls {
+		if f.Status != "info" || f.Fix != "quiver import" {
+			t.Errorf("local_skill = %+v", f)
+		}
+		if strings.Contains(f.Message, "~/.agents/skills/other-tool") {
+			otherLocal = true
+		}
+	}
+	if u.Status != "ok" || !otherLocal {
+		t.Errorf("local_skill = %+v (check %s), want other-tool as info", ls, u.Status)
+	}
+	// codex_override: warn.
+	ov := doc.check("codex_override").findings("codex_override")
+	if len(ov) != 1 || ov[0].Status != "warn" || ov[0].Path != "~/.codex/AGENTS.override.md" || !strings.Contains(ov[0].Message, "so it ignores quiver's instructions block there") {
+		t.Errorf("codex_override = %+v", ov)
+	}
+	// permissions: state.json 0644, fixable.
+	pm := doc.check("permissions").findings("permissions")
+	if len(pm) != 1 || pm[0].Path != "~/.local/state/quiver/state.json" || pm[0].Message != "is 0644; quiver keeps it 0600" || !pm[0].Fixable {
+		t.Errorf("permissions = %+v", pm)
+	}
+	// secrets: both files, with key paths.
+	sec := doc.check("secrets").findings("plain_text_secret")
+	if len(sec) != 2 {
+		t.Fatalf("plain_text_secret = %+v, want 2", sec)
+	}
+	secByPath := map[string]doctorFinding{}
+	for _, f := range sec {
+		secByPath[f.Path] = f
+	}
+	if f := secByPath["~/.config/opencode/opencode.json"]; f.KeyPath != "mcp.notes.environment.NOTES_TOKEN" || f.Message != "looks like an API key" || f.Status != "problem" || !strings.Contains(f.Fix, "rotate it") {
+		t.Errorf("opencode secret = %+v", f)
+	}
+	if f := secByPath["~/.codex/config.toml"]; f.KeyPath != "mcp_servers.x.http_headers.Authorization" || f.Message != "bearer token in a header value" {
+		t.Errorf("codex secret = %+v", f)
+	}
+
+	// Human output: markers, kinds and the fixable count.
+	out, _, code = c.run("doctor")
+	if code != 1 {
+		t.Fatalf("human doctor: exit %d\n%s", code, out)
+	}
+	for _, want := range []string{
+		"Doctor: profile personal, revision 1", "server", "ok", "managed", "problem", "drift", "missing",
+		"duplicate_skills", "duplicate_id", "different_content", "codex_override", "permissions", "secrets",
+		"plain_text_secret", "mcp.notes.environment.NOTES_TOKEN", "lock", "no sync is running", "problems,", "warning.",
+		"Run quiver doctor --fix to repair what quiver can (2 items).", "Reported to the server.",
+		"fix: to discard your edit: rm ~/.claude/rules/quiver.md",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("human doctor output is missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, secretOC) || strings.Contains(out, secretCodex) {
+		t.Errorf("a secret value appeared in the human output:\n%s", out)
+	}
+
+	// --fix: repairs the missing link and the state.json mode; everything else stays byte-for-byte.
+	codexBefore, codexMode := fileBytesMode(t, codexPath)
+	ocBefore, ocMode := fileBytesMode(t, ocPath)
+	overrideBefore, overrideMode := fileBytesMode(t, c.home(".codex/AGENTS.override.md"))
+	dupCodexBefore, dupCodexMode := fileBytesMode(t, c.home(".codex/skills/demo/SKILL.md"))
+	dupOCBefore, dupOCMode := fileBytesMode(t, c.home(".config/opencode/skills/demo/SKILL.md"))
+	rulesBefore, rulesMode := fileBytesMode(t, rules)
+
+	out, errOut, code = c.run("doctor", "--fix", "--json")
+	if code != 1 {
+		t.Fatalf("doctor --fix --json: exit %d\n%s%s", code, out, errOut)
+	}
+	doc = parseDoctor(t, out)
+	if doc.Status != "problem" || doc.ExitCode != 1 {
+		t.Errorf("after --fix: status %s exit %d, want problem 1", doc.Status, doc.ExitCode)
+	}
+	if len(doc.Fixed) != 2 {
+		t.Errorf("fixed = %+v, want recreated link and tightened state.json", doc.Fixed)
+	}
+	fixedMsg := map[string]string{}
+	for _, f := range doc.Fixed {
+		fixedMsg[f.Path] = f.Message
+	}
+	if fixedMsg["~/.claude/skills/demo"] != "recreated" || fixedMsg["~/.local/state/quiver/state.json"] != "tightened to 0600" {
+		t.Errorf("fixed = %+v", doc.Fixed)
+	}
+	// The link is back to the store dir; state.json is 0600; its bookkeeping is unchanged.
+	if link, err := os.Readlink(c.home(".claude/skills/demo")); err != nil || link != c.sb.Paths.SkillDir("demo") {
+		t.Errorf("claude skill link after --fix: %q %v", link, err)
+	}
+	if _, mode := fileBytesMode(t, c.sb.Paths.StateFile()); mode != 0o600 {
+		t.Errorf("state.json mode after --fix = %04o, want 0600", mode)
+	}
+	stAfter, err := os.ReadFile(c.sb.Paths.StateFile()) // #nosec G304 -- test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st1, st2 struct {
+		AppliedRevision int64 `json:"applied_revision"`
+		Syncs           int   `json:"syncs"`
+	}
+	if err := json.Unmarshal(stBefore, &st1); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(stAfter, &st2); err != nil {
+		t.Fatal(err)
+	}
+	if st1.AppliedRevision != st2.AppliedRevision || st1.Syncs != st2.Syncs {
+		t.Errorf("state.json bookkeeping changed: %+v -> %+v", st1, st2)
+	}
+	_ = stateBefore
+	// Untouched: drift edit, the configs, the override, both duplicate copies.
+	for _, chk := range []struct {
+		path string
+		want []byte
+		mode os.FileMode
+	}{
+		{rules, rulesBefore, rulesMode}, {ocPath, ocBefore, ocMode}, {codexPath, codexBefore, codexMode},
+		{c.home(".codex/AGENTS.override.md"), overrideBefore, overrideMode},
+		{c.home(".codex/skills/demo/SKILL.md"), dupCodexBefore, dupCodexMode},
+		{c.home(".config/opencode/skills/demo/SKILL.md"), dupOCBefore, dupOCMode},
+	} {
+		got, mode := fileBytesMode(t, chk.path)
+		if string(got) != string(chk.want) || mode != chk.mode {
+			t.Errorf("%s changed by --fix (mode %04o -> %04o)", chk.path, chk.mode, mode)
+		}
+	}
+	// After --fix: drift, duplicates, override and secrets remain.
+	if len(doc.check("managed").findings("drift")) != 1 || len(doc.check("managed").findings("missing")) != 0 {
+		t.Errorf("managed after --fix = %+v", doc.check("managed"))
+	}
+	if len(doc.check("permissions").findings("")) != 0 {
+		t.Errorf("permissions after --fix = %+v", doc.check("permissions"))
+	}
+	// The last report: drift = the rules file; errors include duplicate_id and different_content; 2 secrets;
+	// local_skills has other-tool; no secret value and no secret key path in it.
+	reports = c.srv.Reports()
+	last = reports[len(reports)-1]
+	if len(last.Doctor.Drift) != 1 || last.Doctor.Drift[0].Path != "~/.claude/rules/quiver.md" || last.Doctor.Drift[0].Kind != "file" || last.Doctor.Drift[0].Target != "claude-code" {
+		t.Errorf("report drift = %+v", last.Doctor.Drift)
+	}
+	errKinds := map[string]bool{}
+	for _, e := range last.Doctor.Errors {
+		errKinds[e.Kind] = true
+	}
+	if !errKinds["duplicate_id"] || !errKinds["different_content"] {
+		t.Errorf("report errors = %+v, want duplicate_id and different_content", last.Doctor.Errors)
+	}
+	if last.Doctor.PlainTextSecrets == nil || *last.Doctor.PlainTextSecrets != 2 {
+		t.Errorf("report plain_text_secrets = %v, want 2", last.Doctor.PlainTextSecrets)
+	}
+	foundLocal := false
+	for _, id := range last.LocalSkills {
+		if id == "other-tool" {
+			foundLocal = true
+		}
+	}
+	if !foundLocal {
+		t.Errorf("report local_skills = %v, want other-tool", last.LocalSkills)
+	}
+	encoded, err := json.Marshal(reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{secretOC, secretCodex, "NOTES_TOKEN", "http_headers", "mcp.notes"} {
+		if strings.Contains(string(encoded), bad) {
+			t.Errorf("the report contains %q:\n%s", bad, encoded)
+		}
+	}
+	if strings.Contains(c.outputs.String(), secretOC) || strings.Contains(c.outputs.String(), secretCodex) {
+		t.Errorf("a secret value appeared in the CLI's output")
+	}
+}
+
+// TestDoctorOffline: with the server down, doctor checks against the cached manifest (warn, source cache, not
+// reported); with no cached manifest it exits 2 with {"error": …}.
+func TestDoctorOffline(t *testing.T) {
+	c := doctorAllTargets(t)
+	c.srv.Close()
+	out, _, code := c.run("doctor", "--json")
+	if code != 0 && code != 1 {
+		t.Fatalf("offline doctor: exit %d\n%s", code, out)
+	}
+	doc := parseDoctor(t, out)
+	if doc.Source != "cache" || doc.Reported {
+		t.Errorf("offline doctor: source %q reported %v, want cache false", doc.Source, doc.Reported)
+	}
+	srv := doc.check("server")
+	if srv.Status != "warn" || len(srv.Findings) != 1 || srv.Findings[0].Status != "warn" || !strings.Contains(srv.Findings[0].Message, "can't reach the server") ||
+		!strings.Contains(srv.Findings[0].Message, "nothing reported") {
+		t.Errorf("offline server check = %+v", srv)
+	}
+	human, _, code := c.run("doctor")
+	if code != 0 && code != 1 {
+		t.Fatalf("offline human doctor: exit %d\n%s", code, human)
+	}
+	if !strings.Contains(human, "Not reported: offline.") {
+		t.Errorf("offline human output missing the not-reported line:\n%s", human)
+	}
+	// No cached manifest: exit 2 with the error shape.
+	if err := os.Remove(c.sb.Paths.Manifest()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = c.run("doctor", "--json")
+	if code != 2 {
+		t.Fatalf("offline doctor without cache: exit %d, want 2\n%s", code, out)
+	}
+	doc = parseDoctor(t, out)
+	if doc.Error == "" || !strings.Contains(doc.Error, "no cached manifest") {
+		t.Errorf("error = %q, want the no-cached-manifest message", doc.Error)
+	}
+}
+
+// TestDoctorNotEnrolled: exit 2 with the error shape in JSON and on stderr.
+func TestDoctorNotEnrolled(t *testing.T) {
+	c := newCLI(t)
+	out, _, code := c.run("doctor", "--json")
+	if code != 2 || !strings.Contains(out, `"error"`) || !strings.Contains(out, "isn't enrolled") {
+		t.Fatalf("not enrolled doctor --json: exit %d\n%s", code, out)
+	}
+	_, errOut, code := c.run("doctor")
+	if code != 2 || !strings.Contains(errOut, "Error:") || !strings.Contains(errOut, "isn't enrolled") {
+		t.Fatalf("not enrolled doctor: exit %d, stderr %q", code, errOut)
+	}
+}
+
+// TestDoctorRevoked: a revoked machine is wiped and doctor exits 2.
+func TestDoctorRevoked(t *testing.T) {
+	c := doctorAllTargets(t)
+	secret := filepath.Join(c.sb.Paths.Secrets(), "api-key")
+	c.sb.WriteFile(t, secret, "fake-secret-value")
+	if err := c.kc.Set("secret/api-key", []byte("fake-secret-value")); err != nil {
+		t.Fatal(err)
+	}
+	c.srv.Revoke()
+	out, _, code := c.run("doctor", "--json")
+	if code != 2 {
+		t.Fatalf("revoked doctor: exit %d, want 2\n%s", code, out)
+	}
+	doc := parseDoctor(t, out)
+	if !strings.Contains(doc.Error, "revoked") {
+		t.Errorf("error = %q, want the revoked message", doc.Error)
+	}
+	if accts, _ := c.kc.List(); len(accts) != 0 {
+		t.Fatalf("keychain items left after revocation: %v", accts)
+	}
+	if _, err := os.Stat(c.sb.Paths.Secrets()); !os.IsNotExist(err) {
+		t.Fatal("secrets directory left after revocation")
+	}
+	// Files quiver wrote for the agent tools stay.
+	if _, err := os.Lstat(c.home(".claude/rules/quiver.md")); err != nil {
+		t.Errorf("a managed file was removed by the revocation wipe: %v", err)
+	}
+}
+
+// TestDoctorNoReport: --no-report sends nothing to the server.
+func TestDoctorNoReport(t *testing.T) {
+	c := doctorAllTargets(t)
+	before := len(c.srv.Reports())
+	out, _, code := c.run("doctor", "--no-report", "--json")
+	if code != 0 {
+		t.Fatalf("doctor --no-report: exit %d\n%s", code, out)
+	}
+	doc := parseDoctor(t, out)
+	if doc.Reported {
+		t.Errorf("reported = true with --no-report")
+	}
+	if after := len(c.srv.Reports()); after != before {
+		t.Errorf("--no-report sent %d reports", after-before)
+	}
+	human, _, _ := c.run("doctor", "--no-report")
+	if !strings.Contains(human, "Not reported (--no-report).") {
+		t.Errorf("human output missing the no-report line:\n%s", human)
+	}
+}
+
+// TestDoctorLock: a held sync.lock is a warn; --fix says a sync is running and changes nothing.
+func TestDoctorLock(t *testing.T) {
+	c := doctorAllTargets(t)
+	unlock, err := fsx.Lock(c.sb.Paths.Lock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	out, _, code := c.run("doctor", "--json")
+	if code != 0 {
+		t.Fatalf("doctor with the lock held: exit %d\n%s", code, out)
+	}
+	doc := parseDoctor(t, out)
+	l := doc.check("lock")
+	if l.Status != "warn" || len(l.Findings) != 1 || l.Findings[0].Kind != "sync_running" || l.Findings[0].Message != "a sync is running now; results may change" {
+		t.Errorf("lock check = %+v", l)
+	}
+	// --fix while the lock is held: fix_errors has the message and nothing is changed.
+	if err := os.Remove(c.home(".claude/skills/demo")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(c.sb.Paths.StateFile(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = c.run("doctor", "--fix", "--json")
+	if code != 1 {
+		t.Fatalf("doctor --fix with the lock held: exit %d, want 1 (problems remain)\n%s", code, out)
+	}
+	doc = parseDoctor(t, out)
+	if len(doc.FixErrors) != 1 || doc.FixErrors[0] != "a sync is running; run quiver doctor --fix again when it's done" || len(doc.Fixed) != 0 {
+		t.Errorf("fix_errors %v fixed %+v", doc.FixErrors, doc.Fixed)
+	}
+	if _, err := os.Lstat(c.home(".claude/skills/demo")); !os.IsNotExist(err) {
+		t.Errorf("the missing link was recreated while a sync held the lock")
+	}
+	if fi, err := os.Lstat(c.sb.Paths.StateFile()); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("state.json was chmodded while a sync held the lock")
+	}
+}
+
+// TestDoctorSecretsLeak: a fake secret of every kind in all five config files, through doctor, doctor --json,
+// doctor --fix and doctor --json --fix: no secret (nor an 8-byte window of its random part) appears in the
+// output, quiver's state, the cached manifest, the reports or the error strings; the findings are present.
+func TestDoctorSecretsLeak(t *testing.T) {
+	c := doctorAllTargets(t)
+	randBase32 := func(n int) string {
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+		var b strings.Builder
+		max := big.NewInt(int64(len(alphabet)))
+		for range n {
+			v, err := rand.Int(rand.Reader, max)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.WriteByte(alphabet[v.Int64()])
+		}
+		return b.String()
+	}
+	randBase64 := func(n int) string {
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		var b strings.Builder
+		max := big.NewInt(int64(len(alphabet)))
+		for range n {
+			v, err := rand.Int(rand.Reader, max)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.WriteByte(alphabet[v.Int64()])
+		}
+		return b.String()
+	}
+	type sec struct{ value, random string }
+	secs := []sec{
+		{"qv_dev_" + randBase32(52), ""},
+		{"sk-proj-" + doctorRand(40), ""},
+		{"AIza" + doctorRand(35), ""},
+		{"ghp_" + doctorRand(36), ""},
+		{"github_pat_" + doctorRand(40), ""},
+		{"xoxb-" + doctorRand(30), ""},
+		{"glpat-" + doctorRand(30), ""},
+		{"AKIA" + strings.ToUpper(doctorRand(16)), ""},
+		{"-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----"},
+		{"Bearer " + doctorRand(32), ""},
+		{"Basic " + randBase64(24), ""},
+		{"https://user:" + doctorRand(20) + "@host.example/x", ""},
+		{doctorRand(32), ""},
+	}
+	for i := range secs {
+		r := secs[i].random
+		if r == "" {
+			r = secs[i].value
+			for _, p := range []string{"qv_dev_", "sk-proj-", "AIza", "ghp_", "github_pat_", "xoxb-", "glpat-", "AKIA", "Bearer ", "Basic ", "https://user:"} {
+				if strings.HasPrefix(r, p) {
+					r = r[len(p):]
+					break
+				}
+			}
+			if i == len(secs)-2 {
+				r = strings.SplitN(r, "@", 2)[0]
+			}
+			secs[i].random = r
+		}
+	}
+	v := func(i int) string { return secs[i].value }
+	ocJSON := `{"mcp":{"a":{"environment":{"NOTES_TOKEN":"` + v(1) + `"}},"b":{"headers":{"Authorization":"` + v(9) + `"}}}}`
+	ocJSONC := `{"mcp":{"c":{"environment":{"TOKEN":"` + v(0) + `"}}},"k":"` + v(2) + `"}`
+	claudeJSON := `{"mcpServers":{"x":{"env":{"Y":"` + v(3) + `"},"Authorization":"` + v(12) + `"}}}`
+	settings := `{"env":{"Z":"` + v(4) + `","H":"` + v(10) + `"}}`
+	codexTOML := "[a]\nu = \"" + v(5) + "\"\nv = \"" + v(6) + "\"\nw = \"" + v(7) + "\"\nk = \"" + v(8) + "\"\ndsn = \"" + v(11) + "\"\n"
+	paths := map[string]string{
+		c.home(".config/opencode/opencode.json"):  ocJSON,
+		c.home(".config/opencode/opencode.jsonc"): ocJSONC,
+		c.home(".claude.json"):                    claudeJSON,
+		c.home(".claude/settings.json"):           settings,
+		c.home(".codex/config.toml"):              codexTOML,
+	}
+	for p, content := range paths {
+		c.sb.WriteFile(t, p, content)
+	}
+	for _, args := range [][]string{{"doctor"}, {"doctor", "--json"}, {"doctor", "--fix"}, {"doctor", "--json", "--fix"}} {
+		out, errOut, code := c.run(args...)
+		if code != 1 {
+			t.Fatalf("%v: exit %d, want 1\n%s%s", args, code, out, errOut)
+		}
+		if !strings.Contains(out+errOut, "NOTES_TOKEN") || !strings.Contains(out+errOut, "a.u") {
+			t.Errorf("%v: the secret key paths are missing from the output:\n%s", args, out)
+		}
+	}
+	// A malformed config holding a secret: the error must not quote it.
+	bad := `{"env": {"API_KEY": "` + v(1) + `" "broken"}`
+	c.sb.WriteFile(t, c.home(".claude/settings.json"), bad)
+	out, errOut, code := c.run("doctor", "--json")
+	if code != 1 {
+		t.Fatalf("malformed config doctor: exit %d\n%s%s", code, out, errOut)
+	}
+	doc := parseDoctor(t, out)
+	un := doc.check("secrets").findings("unreadable_config")
+	if len(un) != 1 || un[0].Message != "isn't valid JSON" {
+		t.Errorf("unreadable_config = %+v", un)
+	}
+
+	// Collect everything that could hold a value.
+	var blobs []string
+	blobs = append(blobs, c.outputs.String())
+	_ = filepath.WalkDir(c.sb.Paths.StateDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- test sandbox
+			blobs = append(blobs, string(b))
+		}
+		return nil
+	})
+	if b, err := os.ReadFile(c.sb.Paths.Manifest()); err == nil {
+		blobs = append(blobs, string(b))
+	}
+	if rep, err := json.Marshal(c.srv.Reports()); err == nil {
+		blobs = append(blobs, string(rep))
+	}
+	for _, s := range secs {
+		for _, blob := range blobs {
+			if strings.Contains(blob, s.value) {
+				t.Fatalf("a secret value leaked into the output or state")
+			}
+			if len(s.random) >= 8 {
+				for i := 0; i+8 <= len(s.random); i++ {
+					if strings.Contains(blob, s.random[i:i+8]) {
+						t.Fatalf("an 8-byte window of a secret's random part leaked into the output or state")
+					}
+				}
+			}
+		}
+	}
+}

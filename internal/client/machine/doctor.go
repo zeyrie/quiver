@@ -308,7 +308,9 @@ func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check,
 		}
 	}
 
-	// 3. Permissions: re-stat each finding first (FixPerms does), from the first check's list.
+	// 3. Permissions: the first check's list (tilde'd back to absolute paths). Each path is re-stat'ed: one
+	// that is fine already (Repair's state.json save tightened state.json) counts as fixed; FixPerms skips
+	// symlinks and fixes the rest.
 	var perms []doctor.PermIssue
 	for _, c := range checks {
 		if c.Name != doctor.CheckPermissions {
@@ -318,21 +320,35 @@ func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check,
 			if fn.Kind != doctor.KindPermissions || fn.Path == "" {
 				continue
 			}
-			// Finding paths are tilde'd; recover the absolute path.
 			abs := untild(home, fn.Path)
 			fi, lerr := os.Lstat(abs)
 			if lerr != nil || fi.Mode()&os.ModeSymlink != 0 {
 				continue
 			}
-			perms = append(perms, doctor.PermIssue{Path: abs, Mode: fi.Mode().Perm(), Dir: fi.IsDir()})
+			isDir := fi.IsDir()
+			want := os.FileMode(0o600)
+			if isDir {
+				want = 0o700
+			}
+			perms = append(perms, doctor.PermIssue{Path: abs, Mode: fi.Mode().Perm(), Want: want, Dir: isDir})
 		}
 	}
-	permFixed, permErrs := doctor.FixPerms(perms)
-	for _, pf := range permFixed {
-		fixed = append(fixed, doctor.Fixed{Path: apply.Tilde(home, pf.Path), Message: "tightened to " + fmt.Sprintf("%04o", pf.Want.Perm())})
-	}
+	_, permErrs := doctor.FixPerms(perms)
 	for _, pe := range permErrs {
 		fixErrs = append(fixErrs, fmt.Sprintf("couldn't tighten permissions: %v", pe))
+	}
+	// What is fine now was loosened at check time and is fixed (by FixPerms, or by Repair's own state save).
+	fixedPerm := map[string]bool{}
+	for _, is := range perms {
+		fi, lerr := os.Lstat(is.Path)
+		if lerr != nil || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm()&0o077 != 0 {
+			continue
+		}
+		if fixedPerm[is.Path] {
+			continue
+		}
+		fixedPerm[is.Path] = true
+		fixed = append(fixed, doctor.Fixed{Path: apply.Tilde(home, is.Path), Message: "tightened to " + fmt.Sprintf("%04o", is.Want.Perm())})
 	}
 
 	// 4. Import leftovers: finish interrupted retires of the pending takeover whose replacing target has nothing
