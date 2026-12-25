@@ -725,7 +725,7 @@ function SettingsTab({
   const stepUp = useStepUp()
   const [title, setTitle] = useState(initialTitle)
   const [targets, setTargets] = useState<string[] | null>(initialTargets)
-  const [confirm, setConfirm] = useState<'archive' | 'restore' | null>(null)
+  const [confirmArchive, setConfirmArchive] = useState(false)
 
   useEffect(() => {
     setTitle(initialTitle)
@@ -752,16 +752,17 @@ function SettingsTab({
   const archive = useMutation({
     mutationFn: () => stepUp.run(() => archiveInstruction(slug)),
     onSuccess: async () => {
-      setConfirm(null)
+      setConfirmArchive(false)
       announce('Archived')
       await invalidateLibrary(queryClient)
     },
   })
 
+  // Restoring is immediate, like the banner's Restore button (the skill page does the same): only archiving is
+  // confirmed.
   const restore = useMutation({
     mutationFn: () => stepUp.run(() => unarchiveInstruction(slug)),
     onSuccess: async () => {
-      setConfirm(null)
       announce('Restored')
       await invalidateLibrary(queryClient)
     },
@@ -809,36 +810,33 @@ function SettingsTab({
         <Button
           type="button"
           variant={archived ? 'outline' : 'destructive'}
-          onClick={() => setConfirm(archived ? 'restore' : 'archive')}
+          onClick={() => (archived ? restore.mutate() : setConfirmArchive(true))}
+          disabled={archived ? restore.isPending : archive.isPending}
         >
           {archived ? 'Restore' : 'Archive'}
         </Button>
         <ErrorMessage error={error} />
       </Section>
 
-      <AlertDialog open={confirm !== null} onOpenChange={(open) => !open && setConfirm(null)}>
+      <AlertDialog open={confirmArchive} onOpenChange={setConfirmArchive}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {confirm === 'archive' ? 'Archive this fragment?' : 'Restore this fragment?'}
-            </AlertDialogTitle>
+            <AlertDialogTitle>Archive this fragment?</AlertDialogTitle>
             <AlertDialogDescription>
               Archived fragments leave every profile's instructions; their versions stay.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel onClick={() => setConfirm(null)}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel onClick={() => setConfirmArchive(false)}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault()
                 // Close the confirmation first: the step-up dialog (when the server asks for one) sits outside it.
-                const action = confirm
-                setConfirm(null)
-                if (action === 'archive') archive.mutate()
-                else restore.mutate()
+                setConfirmArchive(false)
+                archive.mutate()
               }}
             >
-              {confirm === 'archive' ? 'Archive' : 'Restore'}
+              Archive
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
