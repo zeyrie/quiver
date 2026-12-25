@@ -20,7 +20,8 @@ is the contract for each adapter. Facts were checked against each tool's docs an
 5. **One copy of each skill per tool.** Never place a skill where a tool would see it twice with different
    content. Codex in particular **shows duplicates instead of merging them**.
 6. Never touch reserved paths: `~/.claude/skills/synced/` (claude.ai synced skills), `anthropic-skills*`,
-   `~/.codex/skills/.system`.
+   `~/.codex/skills/.system`. A skill with a reserved ID (`synced`, `.system`, or starting with
+   `anthropic-skills`) is skipped by the skill-linking targets rather than overwritten.
 
 ## Summary
 
@@ -34,7 +35,26 @@ is the contract for each adapter. Facts were checked against each tool's docs an
 | **Stdio secrets** | `environment: {"KEY": "{file:~/.quiver/secrets/<name>}"}` | `command: quiver`, `args: ["run", "--secrets", "<names>", "--", …]` | `command = "quiver"`, `args = ["run", …]` | — |
 | **Reloads** | Config and instructions live | Skills live. MCP: new session | Skills live. MCP: restart | — |
 
-The `~/.agents` target is implied whenever OpenCode or Codex is enabled, because both read skills from there.
+The `~/.agents` target is implied whenever OpenCode or Codex runs, because both read skills from there.
+
+## Which targets run
+
+A machine writes only to targets that are in the profile's `targets` **and** installed on the machine. A tool
+is detected as installed when (checked in this order, any one is enough):
+
+| Target | Installed when |
+|---|---|
+| `opencode` | `~/.config/opencode/` is a directory, `opencode.json` or `opencode.jsonc` exists, or `opencode` is on `PATH` |
+| `claude-code` | `~/.claude/` is a directory, `~/.claude.json` exists, or `claude` is on `PATH` |
+| `codex` | `~/.codex/` is a directory, or `codex` is on `PATH` |
+| `agents` | `~/.agents/` is a directory, or OpenCode or Codex is installed |
+| `store` | always (quiver's own skill store) |
+
+`~/.agents` runs when it's in the profile and installed, or whenever OpenCode or Codex runs (even when the
+profile doesn't list `agents`). The `[targets]` override in `~/.quiver/config.toml` wins over detection
+([05](05-cli-and-sync.md#which-targets-run)): `disable = ["opencode"]` never runs a target even when installed
+and in the profile; `enable = ["codex"]` runs one even when it isn't detected (it still has to be in the
+profile's `targets`). `quiver status` lists every target with whether it runs and why.
 
 ## Skills
 
@@ -60,6 +80,11 @@ The `~/.agents` target is implied whenever OpenCode or Codex is enabled, because
   frontmatter that isn't valid YAML, and a `name` that differs from the ID.
 - **Skills installed by other tools or apps** stay where those tools put them. Quiver links them into the same
   two directories unless they're already there, and records the links.
+- **Ownership of the links:** the `agents` target owns `~/.agents/skills/<id>` (OpenCode and Codex both read it
+  there) and the `claude-code` target owns `~/.claude/skills/<id>`. The `opencode` adapter writes no skill links
+  of its own (OpenCode reads `~/.agents/skills` and `~/.claude/skills`).
+- A link that already points where quiver wants it is recorded without rewriting it. A different file, link or
+  directory at that path is an **adopt**: left alone unless the user confirms replacing it (backed up first).
 
 ## Instructions
 
@@ -81,10 +106,31 @@ from `/api/v1/blobs/{sha256}`.
 | Claude Code | `~/.claude/rules/quiver.md` | User-level rule files apply in every project. No edit to `~/.claude/CLAUDE.md` is needed |
 | Codex | `~/.codex/AGENTS.md`, between `<!-- quiver:begin -->` and `<!-- quiver:end -->` | Codex has no include mechanism. If `~/.codex/AGENTS.override.md` exists, Codex ignores `AGENTS.md`, and `doctor` warns. Rendered size must stay under 32 KiB including project files. The console shows the size for each target |
 
+The manifest has an `instructions` key for each target in the profile (an empty list is allowed). A target
+writes no instructions when its key is absent from the manifest; when the list is empty the file (or block)
+is the header line alone.
+
+- **OpenCode:** the rendered path is written as an **absolute path** in `instructions` (JSON array). Only the
+  entry quiver added is quiver's: the user's own entries in the same array are kept, don't count as drift and
+  are left when quiver's entry is removed. The config file edited is `opencode.jsonc` when it exists,
+  otherwise `opencode.json` (created with the one key if neither exists); when both exist the `.jsonc` one is
+  edited. Removing quiver's entry removes the file if quiver created it and nothing else is left in it.
+- **Claude Code:** `~/.claude/rules/quiver.md` is a whole file quiver owns; the user's other rule files and
+  `~/.claude/CLAUDE.md` are never touched.
+- **Codex:** the block is replaced between the markers; the user's text before and after stays as it is. A
+  body that contains a marker line, or a marker without its partner, is an error for the item (nothing is
+  written). If the result would be **32 KiB or more** (including the user's text in the file), the item is
+  planned as an error with a message saying so, and the sync's revision isn't recorded as applied. Files
+  created by quiver go when the block is removed and the file has nothing else in it; a file the user wrote
+  stays with the block removed.
+- **`~/.agents`:** no tool reads instructions there, so the target has none.
+
 **Watch out for OpenCode's fallback:** OpenCode reads `~/.claude/CLAUDE.md` only when there's no global
 `~/.config/opencode/AGENTS.md`. After import, if `~/.config/opencode/AGENTS.md` is gone and
-`~/.claude/CLAUDE.md` exists, OpenCode would load the Claude file too. The adapter keeps an empty
-`~/.config/opencode/AGENTS.md` (with the managed header only) to make this predictable.
+`~/.claude/CLAUDE.md` exists, OpenCode would load the Claude file too. When `~/.claude/CLAUDE.md` exists the
+OpenCode adapter therefore keeps `~/.config/opencode/AGENTS.md` with the managed header only. The user's own
+`~/.config/opencode/AGENTS.md` is never replaced without the engine's adopt confirmation; edits to quiver's
+placeholder are kept as local drift.
 
 ## MCP servers
 
@@ -199,7 +245,7 @@ the Keychain at the moment it's needed. The machine token is never written to a 
 
 | File | Format | Written by the tool too? | Quiver's approach |
 |---|---|---|---|
-| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths, keep comments, atomic write |
+| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths by splicing the text (comments, order and formatting stay byte-for-byte), atomic write. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
 | `~/.claude.json` | JSON | Constantly | `claude mcp add-json/remove`. Direct patch only as a fallback |
 | `~/.claude/settings.json` | strict JSON | Yes | Phase 5 only (managed settings), JSON patch of owned keys |
 | `~/.codex/config.toml` | TOML | Yes | Format-preserving table edits, owned tables marked |
