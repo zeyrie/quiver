@@ -1,8 +1,8 @@
 // Package keychain stores quiver's machine key, tokens and secrets in the OS keychain under service "quiver".
 //
-// macOS (with cgo): the login keychain through the Security framework, accessible after first unlock, this
-// device only, never synchronised to iCloud. Elsewhere (phase 1 is macOS first): files with 600 permissions in a
-// 700 directory under QUIVER_HOME. Tests use Memory and must never touch the real keychain.
+// macOS (with cgo): the login keychain through the Security framework, accessible after first unlock, this device
+// only, never synchronised to iCloud. Elsewhere (phase 1 is macOS first): files with 600 permissions in a 700
+// directory in quiver's state directory (paths.Keyring). Tests use Memory and must never touch the real keychain.
 package keychain
 
 import (

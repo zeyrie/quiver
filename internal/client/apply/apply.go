@@ -265,7 +265,7 @@ func (e *Engine) applyChange(st *State, bs *backupSet, c Change, rev int64, opts
 		st.drop(c.Prev.key())
 		return Outcome{Change: c, Done: true, Note: "directory isn't empty (it has files quiver didn't write), left in place"}
 	case err != nil:
-		return Outcome{Change: c, Err: fmt.Errorf("%s: %w", c.Item.Describe(e.Home), err)}
+		return Outcome{Change: c, Err: fmt.Errorf("%s: %w", c.Item.Describe(e.Paths.Home), err)}
 	}
 	if c.Action == ActionRemove {
 		st.drop(c.Prev.key())

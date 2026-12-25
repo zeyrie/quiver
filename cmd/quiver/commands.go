@@ -12,6 +12,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/machine"
+	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/client/textdiff"
 )
 
@@ -38,14 +39,18 @@ func (a *app) enrollCmd() *cobra.Command {
 				return err
 			}
 			if a.jsonOut {
-				a.printJSON(map[string]any{"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL, "account": cfg.Account})
+				a.printJSON(map[string]any{
+					"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL, "account": cfg.Account,
+					"config_file": d.Paths.ConfigFile(),
+				})
 				return nil
 			}
 			a.say("Approved. This machine is enrolled as %s on %s.", cfg.MachineID, cfg.ServerURL)
 			if name := (api.Account{Username: cfg.Account, DisplayName: cfg.AccountName}).Name(); name != "" {
 				a.say("Enrolled into %s's account on %s.", name, cfg.ServerURL)
 			}
-			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind()))
+			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind(), apply.Tilde(d.Paths.Home, d.Paths.Keyring())))
+			a.say("Wrote the server URL and machine ID to %s.", apply.Tilde(d.Paths.Home, d.Paths.ConfigFile()))
 			a.say("Next: run `quiver sync --dry-run` to see what quiver would change, then `quiver sync`.")
 			return nil
 		},
@@ -273,6 +278,7 @@ func (a *app) statusCmd() *cobra.Command {
 					"keychain": s.Keychain, "token_present": s.TokenPresent, "applied_revision": s.AppliedRevision,
 					"last_sync": s.LastSync, "syncs": s.Syncs, "managed_items": s.ManagedItems,
 					"cached_revision": s.CachedRevision, "cached_at": s.CachedAt,
+					"locations": locationsJSON(d.Paths), "quiver_home": d.Paths.QuiverHome,
 				}
 				if s.Plan != nil {
 					out["pending"] = planJSON(s.Plan)
@@ -308,7 +314,7 @@ func (a *app) statusCmd() *cobra.Command {
 				if !s.TokenPresent {
 					presence = "MISSING (run quiver unenroll, then enroll again)"
 				}
-				a.say("Token:    %s (in %s)", presence, keychainName(s.Keychain))
+				a.say("Token:    %s (in %s)", presence, keychainName(s.Keychain, apply.Tilde(d.Paths.Home, d.Paths.Keyring())))
 			}
 			if s.Profile != "" {
 				a.say("Profile:  %s (revision %d fetched %s)", s.Profile, s.CachedRevision, when(s.CachedAt))
@@ -338,6 +344,7 @@ func (a *app) statusCmd() *cobra.Command {
 					}
 				}
 			}
+			a.printLocations(d.Paths)
 			return nil
 		},
 	}
@@ -360,7 +367,7 @@ func (a *app) unenrollCmd() *cobra.Command {
 			}
 			defer unlock()
 			if dryRun {
-				st, err := apply.LoadState(d.Paths.State())
+				st, err := apply.LoadState(d.Paths.StateFile())
 				if err != nil {
 					return err
 				}
@@ -414,14 +421,35 @@ func (a *app) unenrollCmd() *cobra.Command {
 	return cmd
 }
 
-// keychainName describes a keychain kind in a sentence.
-func keychainName(kind string) string {
+// keychainName describes a keychain kind in a sentence; keyring is the file fallback's directory.
+func keychainName(kind, keyring string) string {
 	switch kind {
 	case "macos-keychain":
 		return "the macOS login keychain, never in a file"
 	case "file":
-		return "a file readable only by you under ~/.quiver/keyring (no OS keychain available)"
+		return "a file readable only by you in " + keyring + " (no OS keychain available)"
 	default:
 		return kind
 	}
+}
+
+// printLocations prints where quiver keeps its files, and whether QUIVER_HOME put them all in one place.
+func (a *app) printLocations(p paths.Paths) {
+	if p.QuiverHome != "" {
+		a.say("Files:    all in %s (QUIVER_HOME)", apply.Tilde(p.Home, p.QuiverHome))
+		return
+	}
+	a.say("Files:")
+	for _, l := range p.Locations() {
+		a.say("  %-6s %s", l.Kind, apply.Tilde(p.Home, l.Dir))
+	}
+}
+
+// locationsJSON is the four directories by kind, as absolute paths.
+func locationsJSON(p paths.Paths) map[string]string {
+	out := map[string]string{}
+	for _, l := range p.Locations() {
+		out[string(l.Kind)] = l.Dir
+	}
+	return out
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/zeyrie/quiver/internal/client/manifest"
+	"github.com/zeyrie/quiver/internal/client/paths"
 )
 
 // Kind is the kind of a desired item.
@@ -182,10 +183,9 @@ type BlobSource interface {
 
 // Env is what a target gets to compute its desired items.
 type Env struct {
-	Home       string // the user's home directory (agent tool paths resolve from here)
-	QuiverHome string // ~/.quiver
-	Manifest   *manifest.Manifest
-	Blobs      BlobSource
+	Paths    paths.Paths // Paths.Home is where agent tool paths resolve from; the rest is quiver's own layout
+	Manifest *manifest.Manifest
+	Blobs    BlobSource
 
 	state *State // set by Engine.Plan, for Recorded
 }
@@ -206,7 +206,7 @@ func (e Env) Recorded(path string) bool {
 }
 
 // SkillDir is the store directory of a skill: the target of the symlinks adapters create.
-func (e Env) SkillDir(id string) string { return filepath.Join(e.QuiverHome, "skills", id) }
+func (e Env) SkillDir(id string) string { return e.Paths.SkillDir(id) }
 
 // Target is one agent tool's adapter (docs/06-agent-targets.md).
 type Target interface {

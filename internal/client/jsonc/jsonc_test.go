@@ -47,13 +47,13 @@ func TestRoundTripPreservesEverything(t *testing.T) {
 
 func TestSetArrayMember(t *testing.T) {
 	doc := "// top\n{\n  \"theme\": \"dark\", // a comment\n  /* before */\n  \"instructions\": [\n    \"~/mine.md\", // mine\n  ],\n  \"other\": 1\n}\n"
-	out := set(t, doc, "instructions[]", `["~/mine.md", "/home/u/.quiver/rendered/opencode.md"]`)
-	want := "// top\n{\n  \"theme\": \"dark\", // a comment\n  /* before */\n  \"instructions\": [\n    \"~/mine.md\", // mine\n    \"/home/u/.quiver/rendered/opencode.md\",\n  ],\n  \"other\": 1\n}\n"
+	out := set(t, doc, "instructions[]", `["~/mine.md", "/home/u/.local/share/quiver/rendered/opencode.md"]`)
+	want := "// top\n{\n  \"theme\": \"dark\", // a comment\n  /* before */\n  \"instructions\": [\n    \"~/mine.md\", // mine\n    \"/home/u/.local/share/quiver/rendered/opencode.md\",\n  ],\n  \"other\": 1\n}\n"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 	// Idempotent: setting it again changes nothing.
-	if again := set(t, out, "instructions[]", `["~/mine.md", "/home/u/.quiver/rendered/opencode.md"]`); again != out {
+	if again := set(t, out, "instructions[]", `["~/mine.md", "/home/u/.local/share/quiver/rendered/opencode.md"]`); again != out {
 		t.Fatalf("second set changed the doc:\n%s", again)
 	}
 }

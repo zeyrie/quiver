@@ -37,8 +37,8 @@ func TestFreshInstall(t *testing.T) {
 	h.Apply(p, apply.Options{})
 
 	targettest.Golden(t, h, "fresh-opencode.json", h.Read(".config/opencode/opencode.json"))
-	targettest.Golden(t, h, "fresh-rendered.md", h.Read(".quiver/rendered/opencode.md"))
-	if _, ok := h.Link(".quiver/skills/demo/SKILL.md"); ok {
+	targettest.Golden(t, h, "fresh-rendered.md", h.Read(h.RenderedOpenCode()))
+	if _, ok := h.Link(h.Rel(filepath.Join(h.SB.Paths.SkillDir("demo"), "SKILL.md"))); ok {
 		t.Fatal("store file is a symlink")
 	}
 	// The agents target links the skill into the shared ~/.agents/skills (OpenCode reads it there).
@@ -81,7 +81,7 @@ func TestExistingConfigKept(t *testing.T) {
 			t.Errorf("user's content lost: %q missing in\n%s", want, got)
 		}
 	}
-	if !strings.Contains(got, `"`+h.Home(".quiver/rendered/opencode.md")+`"`) {
+	if !strings.Contains(got, `"`+h.Home(h.RenderedOpenCode())+`"`) {
 		t.Fatalf("rendered path not added:\n%s", got)
 	}
 	targettest.Golden(t, h, "existing-config.json", got)
@@ -98,7 +98,7 @@ func TestExistingConfigKept(t *testing.T) {
 	if len(res.Applied()) == 0 {
 		t.Fatal("nothing applied on instruction update")
 	}
-	if !strings.Contains(h.Read(".quiver/rendered/opencode.md"), "Be precise.") {
+	if !strings.Contains(h.Read(h.RenderedOpenCode()), "Be precise.") {
 		t.Fatal("rendered file not updated")
 	}
 	if !strings.Contains(h.Read(".config/opencode/opencode.json"), "~/my-rules.md") {
@@ -110,7 +110,7 @@ func TestExistingConfigKept(t *testing.T) {
 	delete(h.M.Instructions, manifest.TargetOpenCode)
 	h.Rev()
 	h.Sync()
-	if h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("rendered file kept")
 	}
 	got = h.Read(".config/opencode/opencode.json")
@@ -139,7 +139,7 @@ func TestConfigCreatedByQuiverIsRemoved(t *testing.T) {
 	if h.Exists(".config/opencode/opencode.json") {
 		t.Fatalf("config quiver created wasn't removed:\n%s", h.Read(".config/opencode/opencode.json"))
 	}
-	if h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("rendered file wasn't removed")
 	}
 }
@@ -153,7 +153,7 @@ func TestDriftAndConflict(t *testing.T) {
 	h.Sync()
 
 	// User edits quiver's rendered file: drift kept.
-	path := ".quiver/rendered/opencode.md"
+	path := h.RenderedOpenCode()
 	h.Write(path, h.Read(path)+"my note\n")
 	p := h.Plan()
 	c := targettest.Find(p, h.Home(path), "")
@@ -395,7 +395,7 @@ func TestNotInstalledWritesNothing(t *testing.T) {
 		}
 	}
 	h.Apply(p, apply.Options{})
-	if h.Exists(".config/opencode") || h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(".config/opencode") || h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("files written for a tool that isn't installed")
 	}
 }
@@ -432,7 +432,7 @@ func TestOverrideEnableDisable(t *testing.T) {
 		}
 	}
 	h.Sync()
-	if h.Exists(".config/opencode/opencode.json") || h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(".config/opencode/opencode.json") || h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("disabled target's files weren't removed")
 	}
 }
@@ -518,7 +518,7 @@ func TestRenderInstructionsHeaderOnly(t *testing.T) {
 	h.M.Instructions = map[string][]string{manifest.TargetOpenCode: {}}
 	h.Rev()
 	h.Sync()
-	got := h.Read(".quiver/rendered/opencode.md")
+	got := h.Read(h.RenderedOpenCode())
 	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->"
 	if r := strings.TrimRight(got, "\n"); r != want {
 		t.Fatalf("header-only:\n%q\nwant\n%q", got, want)
@@ -535,7 +535,7 @@ func TestInstructionsSeparators(t *testing.T) {
 	h.SetInstructions(manifest.TargetOpenCode, "First.\n", "Second.\n\n", "Third")
 	h.Rev()
 	h.Sync()
-	got := h.Read(".quiver/rendered/opencode.md")
+	got := h.Read(h.RenderedOpenCode())
 	// Same rule as the server's RenderInstructions: each body ends with a newline, bodies are separated by
 	// a blank line; a body's own trailing newlines aren't trimmed.
 	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->\n\nFirst.\n\nSecond.\n\n\nThird\n"
@@ -569,7 +569,7 @@ func TestDecisionsStatus(t *testing.T) {
 	if d.Name() != opencode.Name {
 		t.Fatal("name")
 	}
-	if _, err := d.Desired(context.Background(), apply.Env{Home: h.SB.Paths.Home, QuiverHome: h.SB.Paths.QuiverHome, Manifest: h.M, Blobs: h.Blobs}); err != nil {
+	if _, err := d.Desired(context.Background(), apply.Env{Paths: h.SB.Paths, Manifest: h.M, Blobs: h.Blobs}); err != nil {
 		t.Fatal(err)
 	}
 }

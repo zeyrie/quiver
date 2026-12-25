@@ -74,8 +74,8 @@ func (p Paths) CodexDir() string { return filepath.Join(p.Home, ".codex") }
 // CodexAgentsMD is Codex's global instructions file: ~/.codex/AGENTS.md.
 func (p Paths) CodexAgentsMD() string { return filepath.Join(p.CodexDir(), "AGENTS.md") }
 
-// RenderedDir is where OpenCode's rendered instructions live: ~/.quiver/rendered.
-func RenderedDir(env apply.Env) string { return filepath.Join(env.QuiverHome, "rendered") }
+// RenderedDir is where OpenCode's rendered instructions live: ~/.local/share/quiver/rendered.
+func RenderedDir(env apply.Env) string { return env.Paths.Rendered() }
 
 // OpenCodeRenderedFile is the rendered instruction file for OpenCode.
 func OpenCodeRenderedFile(env apply.Env) string {
@@ -158,11 +158,11 @@ func ReservedPath(home, path string) bool {
 type SkillLink struct {
 	ID     string
 	Path   string // where the symlink lives, e.g. ~/.agents/skills/<id>
-	Target string // the skill's store directory: ~/.quiver/skills/<id>
+	Target string // the skill's store directory: ~/.local/share/quiver/skills/<id>
 }
 
-// SkillLinks returns the symlinks under dir (e.g. ~/.agents/skills) for the manifest's skills that have a
-// tree, which the store target builds in ~/.quiver/skills. Skills without a tree (installed by other tools)
+// SkillLinks returns the symlinks under dir (e.g. ~/.agents/skills) for the manifest's skills that have a tree,
+// which the store target builds in ~/.local/share/quiver/skills. Skills without a tree (installed by other tools)
 // aren't linked yet. Reserved IDs and paths are skipped: quiver never links or replaces them.
 func SkillLinks(m *manifest.Manifest, env apply.Env, dir string) []SkillLink {
 	if m == nil {
@@ -171,7 +171,7 @@ func SkillLinks(m *manifest.Manifest, env apply.Env, dir string) []SkillLink {
 	var out []SkillLink
 	for _, s := range m.Skills {
 		path := filepath.Join(dir, s.ID)
-		if s.Tree == "" || ReservedSkillID(s.ID) || ReservedPath(env.Home, path) {
+		if s.Tree == "" || ReservedSkillID(s.ID) || ReservedPath(env.Paths.Home, path) {
 			continue
 		}
 		out = append(out, SkillLink{ID: s.ID, Path: path, Target: env.SkillDir(s.ID)})
@@ -240,7 +240,7 @@ func RenderInstructions(env apply.Env, target string) ([]byte, error) {
 // OpenCodeAgentsPlaceholder is the whole content of the ~/.config/opencode/AGENTS.md placeholder. It's
 // fixed (no profile, no revision), so it never changes once written: a user's edits to it are drift that's
 // kept, never a conflict. Its first line is how the adapter recognises the file as quiver's.
-const OpenCodeAgentsPlaceholder = "<!-- Managed by quiver: a placeholder so OpenCode doesn't also load ~/.claude/CLAUDE.md. Quiver's instructions for OpenCode are in ~/.quiver/rendered/opencode.md. -->\n"
+const OpenCodeAgentsPlaceholder = "<!-- Managed by quiver: a placeholder so OpenCode doesn't also load ~/.claude/CLAUDE.md. Quiver's instructions for OpenCode are in rendered/opencode.md in quiver's data directory (quiver status shows where). -->\n"
 
 // HasInstructions reports whether the manifest has instruction fragments for target.
 func HasInstructions(m *manifest.Manifest, target string) bool {

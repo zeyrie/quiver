@@ -1,4 +1,4 @@
-// Package blobcache is the CLI's content-addressed store (~/.quiver/store/): blobs keyed by SHA-256, verified
+// Package blobcache is the CLI's content-addressed store (~/.cache/quiver/store/): blobs keyed by SHA-256, verified
 // on the way in and on the way out, shared across profiles and syncs.
 package blobcache
 

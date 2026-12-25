@@ -1,5 +1,5 @@
 // Package store is the built-in target that materialises skill trees into quiver's skill store,
-// ~/.quiver/skills/<id>/ (docs/05, "Skills on disk"). Agent targets then symlink to these directories.
+// ~/.local/share/quiver/skills/<id>/ (docs/05, "Skills on disk"). Agent targets then symlink to these directories.
 //
 // The store copy is read-only by default (files 0444 or 0555, directories 0555) so agents and editors fail
 // loudly instead of drifting quietly; the profile setting `editable: true` makes it writable (0644/0755), and
@@ -30,7 +30,7 @@ func New() Target { return Target{} }
 func (Target) Name() string { return Name }
 
 // Roots implements apply.Target.
-func (Target) Roots(env apply.Env) []string { return []string{filepath.Join(env.QuiverHome, "skills")} }
+func (Target) Roots(env apply.Env) []string { return []string{env.Paths.Skills()} }
 
 // Desired implements apply.Target: a Dir for each skill and each subdirectory, a File for each tree entry.
 func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {

@@ -45,10 +45,10 @@ func TestSkillStore(t *testing.T) {
 	if err := sb.Paths.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	c := blobcache.New(sb.Paths.Store())
+	c := blobcache.New(sb.Paths.BlobStore())
 	e := apply.New(sb.Paths)
 	m := &manifest.Manifest{Revision: 1}
-	env := apply.Env{Home: sb.Paths.Home, QuiverHome: sb.Paths.QuiverHome, Manifest: m, Blobs: c}
+	env := apply.Env{Paths: sb.Paths, Manifest: m, Blobs: c}
 	sync := func() *apply.Result {
 		t.Helper()
 		p, err := e.Plan(context.Background(), env, []apply.Target{store.New()}, []string{store.Name})

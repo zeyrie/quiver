@@ -213,13 +213,13 @@ func TestFileBecomesDirIsAnUpdate(t *testing.T) {
 
 func TestFileFromBlob(t *testing.T) {
 	h := newHarness(t)
-	c := blobcache.New(h.sb.Paths.Store())
+	c := blobcache.New(h.sb.Paths.BlobStore())
 	content := []byte("from the cache\n")
 	sum := blobcache.Sum(content)
 	if err := c.Put(sum, content); err != nil {
 		t.Fatal(err)
 	}
-	env := apply.Env{Home: h.sb.Paths.Home, QuiverHome: h.sb.Paths.QuiverHome, Manifest: &manifest.Manifest{Revision: 1}, Blobs: c}
+	env := apply.Env{Paths: h.sb.Paths, Manifest: &manifest.Manifest{Revision: 1}, Blobs: c}
 	tgt := applytest.Fake{Items: func(apply.Env) []apply.Item {
 		return []apply.Item{apply.FileFromBlob(h.p("blob.txt"), "sha256:"+sum, 0o644)}
 	}}
@@ -309,7 +309,7 @@ func TestMissingBlobMakesNoBackup(t *testing.T) {
 		return []apply.Item{apply.FileFromBlob(h.p("f"), missing, 0o644)}
 	}}
 	env := h.env()
-	env.Blobs = blobcache.New(h.sb.Paths.Store())
+	env.Blobs = blobcache.New(h.sb.Paths.BlobStore())
 	p, err := h.e.Plan(context.Background(), env, []apply.Target{tgt}, []string{applytest.FakeName})
 	if err != nil {
 		t.Fatal(err)

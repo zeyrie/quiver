@@ -1,5 +1,5 @@
-// Package config reads and writes ~/.quiver/config.toml: the server URL, the machine ID and preferences.
-// It never holds tokens or keys; those live in the Keychain.
+// Package config reads and writes config.toml (~/.config/quiver/config.toml): the server URL, the machine ID and
+// preferences. It never holds tokens or keys; those live in the Keychain.
 package config
 
 import (
