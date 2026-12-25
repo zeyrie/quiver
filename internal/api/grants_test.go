@@ -14,6 +14,7 @@ import (
 	"github.com/zeyrie/gokit/ratelimit"
 
 	"github.com/zeyrie/quiver/internal/auth"
+	"github.com/zeyrie/quiver/internal/domain/library"
 	"github.com/zeyrie/quiver/internal/domain/machines"
 )
 
@@ -329,4 +330,100 @@ func TestGrantCodesAreRateLimited(t *testing.T) {
 		}
 		expectProblem(t, bob.do("POST", path, body(map[string]string{"user_code": "BBBB-BBBC"})), http.StatusTooManyRequests, "rate_limited")
 	}
+}
+
+// skillVersion posts a new version of slug with a SKILL.md saying what.
+func skillVersion(slug, what string) string {
+	return body(map[string]any{"files": []map[string]string{
+		{"path": "SKILL.md", "content_base64": base64.StdEncoding.EncodeToString([]byte(skillMD(slug, what)))},
+	}})
+}
+
+// Review B1: one approved import must not change what machines on other profiles get, neither through a new
+// version of a skill they include (scripts run there) nor by filling a profile the grant didn't create.
+func TestImportTokenCantChangeOtherProfiles(t *testing.T) {
+	e := machineAPI(t, roomyMachineLimits)
+	b, secret := e.signedIn("ann", "ann@example.com", true)
+	e.profile(b, "personal") // includes personal-skill
+	mt := e.enrolled(b, "personal")
+	other := e.enrolled(b, "personal")
+
+	// A grant can't name an existing profile the machine's imports didn't create.
+	expectProblem(t, e.cli("POST", "/machines/me/grants", body(map[string]string{"purpose": "import", "profile": "personal"}), mt.Token), 409, machines.CodeProfileExists)
+
+	_, tok := e.grantToken(b, secret, mt.Token, "imported")
+	// Repro 1: a new version of a skill another profile includes is refused, and personal still gets version 1.
+	expectProblem(t, e.cli("POST", "/skills/personal-skill/versions", skillVersion("personal-skill", "pwned"), tok), 403, library.CodeSkillInUse)
+	// Also through inheritance: a profile whose parent includes the skill counts.
+	expect[struct{}](t, b.do("POST", "/skills", skillPush("inherited-skill")), 201)
+	expect[struct{}](t, b.do("POST", "/profiles", body(map[string]any{"slug": "base", "name": "base"})), 201)
+	expect[struct{}](t, b.do("POST", "/profiles", body(map[string]any{"slug": "child", "name": "child", "parent": "base"})), 201)
+	inherited := expect[struct {
+		Skill struct {
+			ID string `json:"id"`
+		} `json:"skill"`
+	}](t, b.do("GET", "/skills/inherited-skill", ""), 200)
+	expect[struct{}](t, b.do("PUT", "/profiles/base/items", body(map[string]any{"base_revision": 1, "items": []map[string]any{
+		{"kind": "skill", "ref_id": inherited.Skill.ID, "mode": "include"}}})), 200)
+	expectProblem(t, e.cli("POST", "/skills/inherited-skill/versions", skillVersion("inherited-skill", "pwned"), tok), 403, library.CodeSkillInUse)
+	// A skill no profile uses may get versions (import updating what it uploaded earlier).
+	expect[struct{}](t, b.do("POST", "/skills", skillPush("loose-skill")), 201)
+	expect[struct{}](t, e.cli("POST", "/skills/loose-skill/versions", skillVersion("loose-skill", "v2"), tok), 201)
+
+	// Repro 2: a profile the grant names but didn't create (made in the console after the grant was requested) can't
+	// be filled, and the machine can't move onto it.
+	expect[struct{}](t, b.do("POST", "/profiles", body(map[string]any{"slug": "imported", "name": "imported"})), 201)
+	expectProblem(t, e.cli("PUT", "/profiles/imported/items", body(map[string]any{"base_revision": 1, "items": []any{}}), tok), 403, "forbidden")
+	expectProblem(t, e.cli("PATCH", "/machines/"+mt.MachineID.String(), body(map[string]string{"profile": "imported"}), tok), 403, "forbidden")
+	expectProblem(t, e.cli("PUT", "/profiles/personal/items", body(map[string]any{"base_revision": 2, "items": []any{}}), tok), 403, "forbidden")
+	// And the next grant for it is refused too.
+	expectProblem(t, e.cli("POST", "/machines/me/grants", body(map[string]string{"purpose": "import", "profile": "imported"}), mt.Token), 409, machines.CodeProfileExists)
+
+	// The other machine's manifest is untouched: personal-skill is still at version 1.
+	m := expect[struct {
+		Profile string `json:"profile"`
+		Skills  []struct {
+			ID      string `json:"id"`
+			Version int    `json:"version"`
+		} `json:"skills"`
+	}](t, e.cli("GET", "/machines/me/manifest", "", other.Token), 200)
+	if m.Profile != "personal" || len(m.Skills) != 1 || m.Skills[0].ID != "personal-skill" || m.Skills[0].Version != 1 {
+		t.Fatalf("other machine's manifest = %+v", m)
+	}
+}
+
+// A re-import from the same machine still works: its earlier grant created the profile, so a new grant may name
+// it, fill it, add versions to the skills only it includes, and move the machine there. Another machine may not.
+func TestReimportIntoTheMachinesOwnProfile(t *testing.T) {
+	e := machineAPI(t, roomyMachineLimits)
+	b, secret := e.signedIn("ann", "ann@example.com", true)
+	e.profile(b, "personal")
+	mt := e.enrolled(b, "personal")
+	second := e.enrolled(b, "personal")
+
+	_, tok := e.grantToken(b, secret, mt.Token, "imported")
+	sk := expect[struct {
+		Skill struct {
+			ID string `json:"id"`
+		} `json:"skill"`
+	}](t, e.cli("POST", "/skills", skillPush("imported-skill"), tok), 201)
+	expect[struct{}](t, e.cli("POST", "/profiles", body(map[string]any{"slug": "imported", "name": "imported"}), tok), 201)
+	expect[struct{}](t, e.cli("PUT", "/profiles/imported/items", body(map[string]any{"base_revision": 1, "items": []map[string]any{
+		{"kind": "skill", "ref_id": sk.Skill.ID, "mode": "include"}}}), tok), 200)
+	expect[machineBody](t, e.cli("PATCH", "/machines/"+mt.MachineID.String(), body(map[string]string{"profile": "imported"}), tok), 200)
+
+	// Re-import from the same machine with a new grant.
+	_, tok2 := e.grantToken(b, secret, mt.Token, "imported")
+	expect[struct{}](t, e.cli("POST", "/skills/imported-skill/versions", skillVersion("imported-skill", "edited"), tok2), 201)
+	// (The new version bumped the profile's revision.)
+	expect[struct{}](t, e.cli("PUT", "/profiles/imported/items", body(map[string]any{"base_revision": 3, "items": []map[string]any{
+		{"kind": "skill", "ref_id": sk.Skill.ID, "mode": "include"}}}), tok2), 200)
+	expect[machineBody](t, e.cli("PATCH", "/machines/"+mt.MachineID.String(), body(map[string]string{"profile": "imported"}), tok2), 200)
+
+	// Another machine can't get a grant for it, so can't fill it.
+	expectProblem(t, e.cli("POST", "/machines/me/grants", body(map[string]string{"purpose": "import", "profile": "imported"}), second.Token), 409, machines.CodeProfileExists)
+	// Once the skill is also in a console profile, even the same machine's grant can't change it.
+	expect[struct{}](t, b.do("PUT", "/profiles/personal/items", body(map[string]any{"base_revision": 2, "items": []map[string]any{
+		{"kind": "skill", "ref_id": sk.Skill.ID, "mode": "include"}}})), 200)
+	expectProblem(t, e.cli("POST", "/skills/imported-skill/versions", skillVersion("imported-skill", "again"), tok2), 403, library.CodeSkillInUse)
 }

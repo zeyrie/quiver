@@ -137,15 +137,16 @@ type MagicLink struct {
 }
 
 type Profile struct {
-	ID        uuid.UUID  `json:"id"`
-	OwnerID   uuid.UUID  `json:"owner_id"`
-	Slug      string     `json:"slug"`
-	Name      string     `json:"name"`
-	ParentID  *uuid.UUID `json:"parent_id"`
-	Targets   []string   `json:"targets"`
-	Revision  int64      `json:"revision"`
-	CreatedAt time.Time  `json:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	ID               uuid.UUID  `json:"id"`
+	OwnerID          uuid.UUID  `json:"owner_id"`
+	Slug             string     `json:"slug"`
+	Name             string     `json:"name"`
+	ParentID         *uuid.UUID `json:"parent_id"`
+	Targets          []string   `json:"targets"`
+	Revision         int64      `json:"revision"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	CreatedByMachine *uuid.UUID `json:"created_by_machine"`
 }
 
 type ProfileItem struct {

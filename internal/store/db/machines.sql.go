@@ -235,7 +235,7 @@ func (q *Queries) GetAccountNames(ctx context.Context, id uuid.UUID) (GetAccount
 }
 
 const getActiveMachineProfile = `-- name: GetActiveMachineProfile :one
-SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at FROM machines m JOIN profiles p ON p.owner_id = m.owner_id AND p.id = m.profile_id
+SELECT p.id, p.owner_id, p.slug, p.name, p.parent_id, p.targets, p.revision, p.created_at, p.updated_at, p.created_by_machine FROM machines m JOIN profiles p ON p.owner_id = m.owner_id AND p.id = m.profile_id
 WHERE m.owner_id = $1 AND m.id = $2 AND m.status = 'active'
 `
 
@@ -258,6 +258,7 @@ func (q *Queries) GetActiveMachineProfile(ctx context.Context, arg GetActiveMach
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 	)
 	return i, err
 }
@@ -589,7 +590,7 @@ func (q *Queries) KeyShareProfileByID(ctx context.Context, arg KeyShareProfileBy
 }
 
 const keyShareProfileBySlug = `-- name: KeyShareProfileBySlug :one
-SELECT id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at FROM profiles WHERE owner_id = $1 AND slug = $2 FOR KEY SHARE
+SELECT id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at, created_by_machine FROM profiles WHERE owner_id = $1 AND slug = $2 FOR KEY SHARE
 `
 
 type KeyShareProfileBySlugParams struct {
@@ -612,6 +613,7 @@ func (q *Queries) KeyShareProfileBySlug(ctx context.Context, arg KeyShareProfile
 		&i.Revision,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CreatedByMachine,
 	)
 	return i, err
 }

@@ -544,16 +544,20 @@ func (a *app) printUploaded(up *importer.Uploaded) {
 	counts := map[string]int{}
 	for _, s := range up.Skills {
 		counts[s.Action]++
-		if s.Action == "skipped" {
+		switch s.Action {
+		case "skipped":
 			a.say("  skipped skill %s: %s", s.ID, s.Reason)
+		case importer.ActionInUse:
+			a.say("  not imported: skill %s %s; the local copy stays where it is", s.ID, s.Reason)
 		}
 	}
 	fc := map[string]int{}
 	for _, f := range up.Fragments {
 		fc[f.Action]++
 	}
-	a.say("Uploaded: %d new skills, %d new versions, %d already in your library; %d new fragments, %d already there.",
-		counts["created"], counts["new-version"], counts["unchanged"], fc["created"], fc["unchanged"])
+	a.say("Uploaded: %s, %s, %d already in your library; %s, %d already there.",
+		plural(counts["created"], "new skill"), plural(counts["new-version"], "new version"), counts["unchanged"],
+		plural(fc["created"], "new fragment"), fc["unchanged"])
 	if up.Replaced > 0 {
 		a.say("Replaced %s an earlier import put in the profile (they stay in your library)%s.", plural(up.Replaced, "fragment"),
 			map[bool]string{true: fmt.Sprintf("; %s kept for tools not imported again", plural(fc["split"], "copy")), false: ""}[fc["split"] > 0])

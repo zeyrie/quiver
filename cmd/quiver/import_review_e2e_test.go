@@ -265,3 +265,48 @@ func TestImportUnenrollRestoresOriginals(t *testing.T) {
 		t.Errorf("restore record after restoring = %+v, %v", rec, err)
 	}
 }
+
+// Review round 2, B1: a local skill with the ID of a library skill that another profile uses, with other content,
+// isn't uploaded (the server refuses an import token a new version of it). Import lists it with the profiles that
+// use it, imports the rest, and leaves the local copy where it is.
+func TestImportLeavesSkillsOtherProfilesUse(t *testing.T) {
+	rs := newRealServer(t)
+	rs.profile() // personal includes demo
+	var outputs strings.Builder
+	m := rs.machine(t, &outputs)
+	m.grantProfile = "mine"
+	localDemo := "---\nname: demo\ndescription: My own demo\n---\n# Mine\n"
+	m.sb.WriteFile(t, m.home(".agents/skills/demo/SKILL.md"), localDemo)
+	m.sb.WriteFile(t, m.home(".agents/skills/solo/SKILL.md"), "---\nname: solo\ndescription: Solo\n---\nSolo\n")
+	m.enroll("personal")
+
+	// A grant for an existing profile that import didn't create is refused before anything is uploaded.
+	m.grantProfile = "personal"
+	if o, code := m.run(false, "", "import", "--yes", "--no-sync", "--profile", "personal", "--prefer", "agents"); code == 0 ||
+		!strings.Contains(o, `profile "personal" already exists and wasn't created by quiver import on this machine`) {
+		t.Fatalf("import into personal (exit %d): %s", code, o)
+	}
+	m.grantProfile = "mine"
+
+	o := m.mustRun(false, "", "import", "--yes", "--no-sync", "--profile", "mine", "--prefer", "agents")
+	want := "not imported: skill demo already exists in your library with different content; it's used by profile(s) personal; " +
+		"update it in the console, or rename the local copy and import again"
+	if !strings.Contains(o, want) || !strings.Contains(o, "Uploaded: 1 new skill, 0 new versions") {
+		t.Fatalf("import: %s", o)
+	}
+	var demo struct {
+		Current struct {
+			Version int `json:"version"`
+		} `json:"current"`
+	}
+	if err := json.Unmarshal(rs.console("GET", "/skills/demo", nil), &demo); err != nil || demo.Current.Version != 1 {
+		t.Fatalf("demo in the library: %+v %v", demo, err)
+	}
+	m.mustRun(false, "", "sync", "--yes", "--adopt")
+	if got := m.sb.ReadFile(t, m.home(".agents/skills/demo/SKILL.md")); got != localDemo {
+		t.Fatalf("the local demo changed: %q", got)
+	}
+	if _, err := os.Lstat(m.home(".agents/skills/solo")); err != nil {
+		t.Fatalf("solo: %v", err)
+	}
+}

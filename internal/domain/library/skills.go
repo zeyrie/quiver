@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 	"uuid"
 
@@ -195,6 +196,11 @@ func (s *Service) AddSkillVersion(ctx context.Context, a actor.Actor, slug strin
 		}
 		if skill.ArchivedAt != nil {
 			return db.SkillVersion{}, apperr.Conflict("skill_archived", fmt.Sprintf("skill %q is archived", slug))
+		}
+		if isImportToken(a) {
+			if err := importMayVersion(ctx, q, a, skill.ID, slug); err != nil {
+				return db.SkillVersion{}, err
+			}
 		}
 		_, treeHash, _, err := s.storeContent(ctx, tx, a.OwnerID, files, now)
 		if err != nil {
@@ -563,4 +569,32 @@ func skillVersionFromRow(row db.SkillVersion) SkillVersion {
 		CreatedFrom: row.CreatedFrom,
 		CreatedAt:   row.CreatedAt,
 	}
+}
+
+// CodeSkillInUse is the refusal of a new version from an import token for a skill another profile uses.
+const CodeSkillInUse = "skill_in_use"
+
+// importMayVersion allows an import token a new version of a skill only when no profile but its grant's own
+// (named by the grant and created by a grant of the same machine) has an item for it: skills can hold scripts, so
+// one approved import must not change what other machines run. The skill row is locked FOR UPDATE, and a profile
+// starting to reference it takes a share lock on it (checkItemRef, ShareSkillByID), so the answer holds until the
+// version is written.
+func importMayVersion(ctx context.Context, q *db.Queries, a actor.Actor, skillID uuid.UUID, slug string) error {
+	rows, err := q.ProfilesIncludingSkill(ctx, db.ProfilesIncludingSkillParams{OwnerID: a.OwnerID, SkillID: &skillID})
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	var others []string
+	for _, r := range rows {
+		if r.Slug == a.GrantProfile && grantMade(a, r.CreatedByMachine) {
+			continue
+		}
+		others = append(others, r.Slug)
+	}
+	if len(others) > 0 {
+		// The CLI shows the part before the first ";" (importer.inUseReason).
+		return apperr.Forbidden(CodeSkillInUse, fmt.Sprintf("it's used by profile(s) %s; an import token can only add versions to skills no other profile uses (skill %q)",
+			strings.Join(others, ", "), slug))
+	}
+	return nil
 }

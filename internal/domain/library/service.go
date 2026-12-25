@@ -150,10 +150,20 @@ func requireWriter(a actor.Actor) error {
 	}
 }
 
+// isImportToken reports whether a is a machine grant's token (scope library:import without library:write).
+func isImportToken(a actor.Actor) bool {
+	return a.Kind == actor.Token && hasScope(a, ScopeLibraryImport) && !hasScope(a, ScopeLibraryWrite)
+}
+
+// grantMade reports whether a profile was created by a grant of the machine behind import token a.
+func grantMade(a actor.Actor, createdBy *uuid.UUID) bool {
+	return createdBy != nil && a.GrantMachine != (uuid.UUID{}) && *createdBy == a.GrantMachine
+}
+
 // requireAdder allows the writers of requireWriter, and import grants: the changes that only add to the library
 // (a blob, a new skill or skill version, a new instruction fragment).
 func requireAdder(a actor.Actor) error {
-	if a.Kind == actor.Token && hasScope(a, ScopeLibraryImport) && !hasScope(a, ScopeLibraryWrite) {
+	if isImportToken(a) {
 		return requireActor(a)
 	}
 	return requireWriter(a)
@@ -162,7 +172,7 @@ func requireAdder(a actor.Actor) error {
 // requireProfileWriter allows the writers of requireWriter on any profile, and an import grant only on the
 // profile it names (creating it and replacing its items).
 func requireProfileWriter(a actor.Actor, slug string) error {
-	if a.Kind == actor.Token && hasScope(a, ScopeLibraryImport) && !hasScope(a, ScopeLibraryWrite) {
+	if isImportToken(a) {
 		if err := requireActor(a); err != nil {
 			return err
 		}

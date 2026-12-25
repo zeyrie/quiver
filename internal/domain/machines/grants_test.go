@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/zeyrie/quiver/internal/actor"
 	"github.com/zeyrie/quiver/internal/apperr"
@@ -140,6 +141,26 @@ func TestImportTokenInTheDomain(t *testing.T) {
 	wantKind(t, e.lib.DeleteProfile(ctx, ta, "imported"), apperr.KindForbidden)
 	_, err = e.lib.UpdateInstruction(ctx, ta, "imp", library.UpdateInstructionInput{Title: &name})
 	wantKind(t, err, apperr.KindForbidden)
+	// Even a token whose grant named an existing profile (as an older server allowed) fills and moves to only a
+	// profile its machine's grants created.
+	named := ta
+	named.GrantProfile = "personal"
+	_, err = e.lib.ReplaceProfileItems(ctx, named, "personal", 1, nil)
+	wantKind(t, err, apperr.KindForbidden)
+	personal := "personal"
+	_, err = e.svc.Update(ctx, named, m.ID, machines.UpdateInput{Profile: &personal})
+	wantKind(t, err, apperr.KindForbidden)
+	// A token of another machine's grant can't fill the profile this machine's grant created.
+	foreign := ta
+	foreign.GrantMachine = uuid.New()
+	_, err = e.lib.ReplaceProfileItems(ctx, foreign, "imported", 2, nil)
+	wantKind(t, err, apperr.KindForbidden)
+	// And a grant for an existing profile is refused, unless this machine's grant created it.
+	_, err = e.svc.RequestGrant(ctx, m, machines.GrantInput{Purpose: machines.GrantPurposeImport, Profile: "personal"})
+	wantCode(t, err, machines.CodeProfileExists)
+	if _, err := e.svc.RequestGrant(ctx, m, machines.GrantInput{Purpose: machines.GrantPurposeImport, Profile: "imported"}); err != nil {
+		t.Fatalf("re-import grant: %v", err)
+	}
 }
 
 // S6: eight machines' worth of parallel pickups of one approved grant hand out exactly one token, every round.

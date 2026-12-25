@@ -160,6 +160,15 @@ func (s *Service) RequestGrant(ctx context.Context, a actor.Actor, in GrantInput
 		if m.Status != "active" {
 			return errRevoked()
 		}
+		// Import makes a new profile. An existing one is allowed only when an earlier grant of this machine
+		// created it (a re-import); any other may have other machines on it.
+		if p, err := q.KeyShareProfileBySlug(ctx, db.KeyShareProfileBySlugParams{OwnerID: a.OwnerID, Slug: in.Profile}); err == nil {
+			if p.CreatedByMachine == nil || *p.CreatedByMachine != a.ID {
+				return apperr.Conflict(CodeProfileExists, fmt.Sprintf("profile %q already exists and wasn't created by quiver import on this machine; choose another name for the new profile", in.Profile))
+			}
+		} else if !noRows(err) {
+			return apperr.Internal(err)
+		}
 		old, err := q.RevokeOpenMachineGrants(ctx, db.RevokeOpenMachineGrantsParams{OwnerID: a.OwnerID, MachineID: a.ID, Now: now})
 		if err != nil {
 			return apperr.Internal(err)
@@ -197,6 +206,9 @@ func (s *Service) RequestGrant(ctx context.Context, a actor.Actor, in GrantInput
 	}
 	return out, nil
 }
+
+// CodeProfileExists refuses a grant for a profile that exists and wasn't created by this machine's grants.
+const CodeProfileExists = "profile_exists"
 
 // Grant outcomes the machine's pickup sees (the API gives them the enrollment poll's statuses).
 var (
@@ -395,7 +407,8 @@ func (s *Service) AuthenticateGrantToken(ctx context.Context, token string) (act
 	if g.Status != "issued" || !s.now().Before(g.ExpiresAt) || row.MachineStatus != "active" {
 		return actor.Actor{}, expired
 	}
-	return actor.Actor{Kind: actor.Token, ID: g.ID, OwnerID: g.OwnerID, Scopes: append([]string(nil), GrantScopes...), GrantProfile: g.Profile}, nil
+	return actor.Actor{Kind: actor.Token, ID: g.ID, OwnerID: g.OwnerID, Scopes: append([]string(nil), GrantScopes...), GrantProfile: g.Profile,
+		GrantMachine: g.MachineID}, nil
 }
 
 // grantForMove checks that a token actor may move machine id to profile: its grant is issued and unexpired, was

@@ -120,9 +120,16 @@ type Uploaded struct {
 // SkillResult is one skill's upload.
 type SkillResult struct {
 	ID     string
-	Action string // created, new-version, unchanged (the library already had it), skipped
-	Reason string // for skipped
+	Action string // created, new-version, unchanged (the library already had it), skipped, in-use
+	Reason string // for skipped and in-use
 }
+
+// ActionInUse is a skill the library has with other content that another profile uses: an import token may not
+// change it (the server refuses with skill_in_use), so import leaves it out and keeps the local copy.
+const ActionInUse = "in-use"
+
+// codeSkillInUse is the server's refusal of a new version for a skill another profile uses.
+const codeSkillInUse = "skill_in_use"
 
 // FragmentResult is one fragment's upload.
 type FragmentResult struct {
@@ -131,7 +138,7 @@ type FragmentResult struct {
 }
 
 // Included reports whether the skill ended up in the profile.
-func (r SkillResult) Included() bool { return r.Action != "skipped" }
+func (r SkillResult) Included() bool { return r.Action != "skipped" && r.Action != ActionInUse }
 
 // UploadInput is everything an upload needs, after every conflict is answered.
 type UploadInput struct {
@@ -282,6 +289,9 @@ func (p *Plan) uploadSkill(ctx context.Context, lib Library, g SkillGroup, in Up
 	}
 	if have != nil {
 		if err := lib.AddSkillVersion(ctx, g.ID, push); err != nil {
+			if api.IsCode(err, codeSkillInUse) {
+				return SkillResult{ID: g.ID, Action: ActionInUse, Reason: inUseReason(err)}, "", nil
+			}
 			return SkillResult{}, "", fmt.Errorf("uploading skill %s: %w", g.ID, err)
 		}
 		return SkillResult{ID: g.ID, Action: "new-version"}, have.ID, nil
@@ -299,6 +309,20 @@ func (p *Plan) uploadSkill(ctx context.Context, lib Library, g SkillGroup, in Up
 		return SkillResult{}, "", fmt.Errorf("uploading skill %s: %w", g.ID, err)
 	}
 	return SkillResult{ID: g.ID, Action: "created"}, s.ID, nil
+}
+
+// inUseReason says why a skill wasn't imported, naming the profiles the server listed.
+func inUseReason(err error) string {
+	used := "another profile uses it"
+	var p *api.Problem
+	if errors.As(err, &p) {
+		// The server's detail starts "it's used by profile(s) a, b; …".
+		if first, _, _ := strings.Cut(p.Detail, ";"); strings.HasPrefix(first, "it's used by profile(s) ") {
+			used = first
+		}
+	}
+	return "already exists in your library with different content; " + used +
+		"; update it in the console, or rename the local copy and import again"
 }
 
 // uploadFragments creates the plan's fragments, reusing any the library has with the same body, targets and

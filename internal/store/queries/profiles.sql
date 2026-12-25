@@ -1,6 +1,6 @@
 -- name: CreateProfile :one
-INSERT INTO profiles (id, owner_id, slug, name, parent_id, targets, revision, created_at, updated_at)
-VALUES (@id, @owner_id, @slug, @name, @parent_id, @targets, @revision, @now, @now)
+INSERT INTO profiles (id, owner_id, slug, name, parent_id, targets, revision, created_by_machine, created_at, updated_at)
+VALUES (@id, @owner_id, @slug, @name, @parent_id, @targets, @revision, sqlc.narg(created_by_machine), @now, @now)
 RETURNING *;
 
 -- name: GetProfileBySlug :one
@@ -99,3 +99,16 @@ WHERE owner_id = @owner_id AND skill_id = @skill_id AND mode = @mode;
 SELECT DISTINCT profile_id
 FROM profile_items
 WHERE owner_id = @owner_id AND fragment_id = @fragment_id AND mode = @mode;
+
+-- name: ProfilesIncludingSkill :many
+-- The profiles with an item for the skill (included or excluded) and every profile inheriting from one of them, for
+-- the import token's skill-version check. Profile chains are acyclic (a parent must exist before its child).
+WITH RECURSIVE using_skill (id) AS (
+    SELECT pi.profile_id FROM profile_items pi WHERE pi.owner_id = @owner_id AND pi.skill_id = @skill_id
+    UNION
+    SELECT c.id FROM profiles c JOIN using_skill u ON c.parent_id = u.id WHERE c.owner_id = @owner_id
+)
+SELECT p.id, p.slug, p.created_by_machine
+FROM profiles p JOIN using_skill u ON p.id = u.id
+WHERE p.owner_id = @owner_id
+ORDER BY p.slug;

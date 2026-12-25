@@ -31,6 +31,9 @@ type Actor struct {
 	// GrantProfile is, for a machine grant's token (scope library:import), the one profile slug it may create,
 	// fill and move its machine to. Empty for every other actor.
 	GrantProfile string
+	// GrantMachine is, for a machine grant's token, the machine that asked for it: the only machine it may move,
+	// and the one whose grants' profiles (profiles.created_by_machine) it may fill. Zero for every other actor.
+	GrantMachine uuid.UUID
 }
 
 // IsZero reports whether a is the zero Actor (nobody).

@@ -215,6 +215,10 @@ func (s *Service) Update(ctx context.Context, a actor.Actor, id uuid.UUID, in Up
 			if err != nil {
 				return apperr.Internal(err)
 			}
+			if a.Kind == actor.Token && (profile.CreatedByMachine == nil || *profile.CreatedByMachine != id) {
+				// Only to a profile a grant of this machine created (grantForMove has checked id is its machine).
+				return apperr.Forbidden("", fmt.Sprintf("this access token may only move its machine to a profile an import from it created; %q wasn't", *in.Profile))
+			}
 		}
 		m, err := q.LockMachine(ctx, db.LockMachineParams{OwnerID: owner, ID: id})
 		if noRows(err) {

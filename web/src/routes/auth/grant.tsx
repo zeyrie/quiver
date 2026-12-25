@@ -177,9 +177,11 @@ function Request({ grant, userCode }: { grant: Grant; userCode: string }) {
         terminal.
       </p>
       <p className="text-neutral-600 dark:text-neutral-400">
-        For one hour, {name} may read your library, add skills, skill versions and instruction fragments to it, create
-        the profile <strong>{grant.profile}</strong> and set what it contains, and move itself to that profile. It
-        can’t change or remove anything else: no other profile, skill or fragment, and no other machine. The import
+        For one hour, {name} may read your library and add new skills and instruction fragments to it. It may create
+        the profile <strong>{grant.profile}</strong>, or, if an earlier import from {name} created it, use it again; set
+        what that profile contains; and move itself to it. It may add a version only to a skill that no other profile
+        uses. It can’t change or remove anything else: no other profile, no skill another profile uses, no fragment,
+        and no other machine (machines you’ve put on <strong>{grant.profile}</strong> get what it sets). The import
         ends the access when it’s done.
       </p>
       <dl className="grid grid-cols-[7rem_1fr] gap-y-1.5">
@@ -189,7 +191,7 @@ function Request({ grant, userCode }: { grant: Grant; userCode: string }) {
         <dd>{grant.machine.hostname}</dd>
         <dt className="text-neutral-500">Platform</dt>
         <dd>{grant.machine.platform}</dd>
-        <dt className="text-neutral-500">New profile</dt>
+        <dt className="text-neutral-500">Profile</dt>
         <dd>{grant.profile}</dd>
         <dt className="text-neutral-500">Expires</dt>
         <dd>{new Date(grant.expires_at).toLocaleString()}</dd>

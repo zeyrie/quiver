@@ -134,15 +134,22 @@ func (s *Service) CreateProfile(ctx context.Context, a actor.Actor, in CreatePro
 			return Profile{}, err
 		}
 		id := s.ids.New()
+		var createdBy *uuid.UUID
+		if isImportToken(a) {
+			// Only this machine's grants may fill or move to it (ReplaceProfileItems, machines.Update).
+			m := a.GrantMachine
+			createdBy = &m
+		}
 		if _, err := q.CreateProfile(ctx, db.CreateProfileParams{
-			ID:       id,
-			OwnerID:  a.OwnerID,
-			Slug:     in.Slug,
-			Name:     in.Name,
-			ParentID: parentID,
-			Targets:  canonical,
-			Revision: 1,
-			Now:      now,
+			ID:               id,
+			OwnerID:          a.OwnerID,
+			Slug:             in.Slug,
+			Name:             in.Name,
+			ParentID:         parentID,
+			Targets:          canonical,
+			Revision:         1,
+			CreatedByMachine: createdBy,
+			Now:              now,
 		}); err != nil {
 			if isUniqueViolation(err) {
 				return Profile{}, apperr.Conflict("slug_taken", fmt.Sprintf("a profile with slug %q already exists", in.Slug))
@@ -431,6 +438,10 @@ func (s *Service) ReplaceProfileItems(ctx context.Context, a actor.Actor, slug s
 				return ProfileItems{}, apperr.NotFound("no such profile")
 			}
 			return ProfileItems{}, apperr.Internal(err)
+		}
+		if isImportToken(a) && !grantMade(a, current.CreatedByMachine) {
+			// The grant names an existing profile: other machines may be on it.
+			return ProfileItems{}, apperr.Forbidden("", fmt.Sprintf("an import token may only fill a profile that an import from this machine created; %q wasn't", slug))
 		}
 		refs := make([]ItemInput, 0, len(items))
 		refs = append(refs, items...)
