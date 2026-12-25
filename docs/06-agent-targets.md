@@ -41,7 +41,9 @@ The `~/.agents` target is implied whenever OpenCode or Codex runs, because both 
 `XDG_CONFIG_HOME` is set to an absolute path, otherwise `~/.config/opencode`. Every `~/.config/opencode` in this
 document means that directory: the adapter's paths, its installed check and its write root all use it. The CLI
 reads `XDG_CONFIG_HOME` once, with the rest of its layout (`internal/client/paths`); the adapter never reads the
-environment itself. `QUIVER_HOME` doesn't change it: it moves only quiver's own files.
+environment itself. `QUIVER_HOME` doesn't change it: it moves only quiver's own files. When the directory
+resolves outside `$HOME`, `quiver status` notes it and `sync` warns on stderr
+([05](05-cli-and-sync.md#files-on-the-machine)).
 
 ## Which targets run
 

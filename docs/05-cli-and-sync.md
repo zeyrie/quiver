@@ -312,13 +312,21 @@ there: machine state, backups, credentials and secrets never do.
   trials. It must be absolute and, like every quiver directory, can't be the home directory or contain it.
   That check compares real directories, not path text: a symlink to the home, a different letter case on a
   case-insensitive file system, or `/var` vs `/private/var` is still the home.
-- Quiver takes over an existing `QUIVER_HOME` (and makes it 700) only if it's empty, holds only quiver's own
-  entries, or already holds quiver's `state.json`. Any other directory (say `~/Documents`) is refused with an
-  error asking for a new or empty directory; nothing is created or changed in it.
+- **`QUIVER_HOME` carries a marker file, `.quiver-home`** (600; one line with a format version and an
+  explanation). Before anything else is created in it, quiver writes the marker when it creates `QUIVER_HOME`
+  or finds it empty (with `O_EXCL`, so concurrent runs agree: one writes it, the others find it). From then on
+  quiver uses (and makes 700) only a `QUIVER_HOME` that is empty or holds the marker as a regular file. Any
+  other directory, even one with files named like quiver's (`config.toml`, `secrets/`, `state.json`), and a
+  marker that's a symlink, is refused with an error asking for a new or empty directory, and nothing in it is
+  created, changed or removed. The XDG directories always end in `/quiver` and need no marker.
 - A file (or a dangling symlink) where one of quiver's directories should be is an error, never replaced. A
   symlink to a directory is fine (e.g. `~/.config/quiver` linked into a dotfiles repository).
 - `quiver status` prints the four directories and whether `QUIVER_HOME` is in effect (`--json`: `locations`
   and `quiver_home`).
+- When OpenCode's config directory ([06](06-agent-targets.md#summary)) resolves outside `$HOME`, `status` adds
+  a note and `sync` prints a one-line warning on stderr (not in `--json`; `status --json` has
+  `opencode_config_dir` and `opencode_config_outside_home`). A fake `HOME` with the real `XDG_CONFIG_HOME`
+  looks like this, and would make quiver write the real OpenCode config.
 - Permissions: quiver creates the config and state directories 700, and `secrets/`, `backups/`, `keyring/` and
   `logs/` 700 (the state directory, `secrets/`, `backups/` and `logs/` are tightened when they exist with looser
   permissions); private files are 600. With `QUIVER_HOME`, that one directory is 700. XDG base directories
@@ -349,6 +357,9 @@ there: machine state, backups, credentials and secrets never do.
 ~/.cache/quiver/
 ├── store/<ab>/<sha256>  blob cache: skill files, trees, instruction documents (content-addressed)
 └── sources/<slug>/      working copies for source checks
+
+$QUIVER_HOME/            only with QUIVER_HOME: every entry above in this one directory (700), plus
+└── .quiver-home         the marker saying quiver owns it (600)
 
 Keychain (service "quiver"): machine-key (X25519 private key), machine-token, vault-key, secret/<name>
 ```
