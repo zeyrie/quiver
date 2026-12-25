@@ -100,7 +100,7 @@
       "files": "^web/src/.*\\.(ts|tsx)$",
       "skip": "\\.test\\.tsx?$",
       "context": "web",
-      "question": "Where this file saves or uploads skill files or instruction text, it sends exactly what the editor holds: no trim(), no newline or whitespace normalisation, no re-encoding, and no rewriting of SKILL.md frontmatter. If the file saves no such content, answer yes."
+      "question": "Where this file saves or uploads skill files or instruction text, it sends exactly what the editor holds (or, for files the user didn't edit, their original bytes): no trim(), no newline or whitespace normalisation, no re-encoding, and no rewriting of SKILL.md frontmatter. String handling of file names, paths, slugs or labels (such as replace() or trim() to build a slug or check a name) doesn't count; only the content bytes matter. If the file saves no such content, answer yes."
     }
   ]
 }
