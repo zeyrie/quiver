@@ -274,12 +274,24 @@ func lcs[A, B any](a []A, b []B, eq func(A, B) bool) [][2]int {
 	return out
 }
 
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
 // Slugify makes a fragment slug from a title: lowercase letters and digits joined by single hyphens, at most 56
 // characters (room for a "-NN" suffix), "fragment" when nothing is left.
 func Slugify(title string) string {
-	s := strings.Trim(nonSlug.ReplaceAllString(strings.ToLower(title), "-"), "-")
+	// Runs of anything but a-z and 0-9 become one hyphen (a loop, not a regexp: it runs for every fragment).
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(title) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r)
+			dash = false
+			continue
+		}
+		dash = true
+	}
+	s := b.String()
 	if len(s) > 56 {
 		s = strings.TrimRight(s[:56], "-")
 	}
