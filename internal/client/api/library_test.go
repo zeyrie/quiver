@@ -31,7 +31,7 @@ func TestQueryStringStaysAQuery(t *testing.T) {
 // Grant pickup outcomes map to the enrollment poll's: pending keeps waiting; the others are errors.
 func TestPickUpGrantOutcomes(t *testing.T) {
 	status, code := 0, ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if status == 200 {
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "qv_pat_x", "expires_in": 3600, "scopes": []string{"library:write"}})
 			return
