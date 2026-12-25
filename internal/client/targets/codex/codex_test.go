@@ -322,3 +322,93 @@ func TestInstructionsKeyPresentEmpty(t *testing.T) {
 		t.Fatalf("header-only block:\n%q\nwant\n%q", got, want)
 	}
 }
+
+// renderedBody returns the instruction body the manifest currently renders for Codex.
+func renderedBody(t *testing.T, h *targettest.Harness) []byte {
+	t.Helper()
+	body, err := targetkit.RenderInstructions(apply.Env{
+		Home: h.SB.Paths.Home, QuiverHome: h.SB.Paths.QuiverHome, Manifest: h.M, Blobs: h.Blobs,
+	}, manifest.TargetCodex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// setFragmentForSize sets the Codex instructions to a single fragment ending in a newline so that, with the
+// harness's current revision, applying the rendered block to existing yields a file of exactly n bytes. It
+// checks the exact size before returning.
+func setFragmentForSize(t *testing.T, h *targettest.Harness, existing []byte, n int) {
+	t.Helper()
+	// Measure with a two-byte placeholder fragment ("x\n", which ends in a newline so RenderInstructions
+	// adds nothing).
+	h.SetInstructions(manifest.TargetCodex, "x\n")
+	probeBody := renderedBody(t, h)
+	probeOut, err := apply.SetBlock(existing, targetkit.CodexBlockBegin, targetkit.CodexBlockEnd, probeBody)
+	if err != nil {
+		t.Fatalf("SetBlock probe: %v", err)
+	}
+	overhead := len(probeOut) - len(probeBody)
+	bodyLen := n - overhead
+	// The fragment contributes all but the 2 bytes of the placeholder and the fixed header/separator.
+	fragLen := bodyLen - (len(probeBody) - 2)
+	if fragLen < 1 {
+		t.Fatalf("size %d: fragment length %d < 1 (overhead %d, body %d)", n, fragLen, overhead, bodyLen)
+	}
+	h.SetInstructions(manifest.TargetCodex, strings.Repeat("c", fragLen-1)+"\n")
+	finalBody := renderedBody(t, h)
+	if len(finalBody) != bodyLen {
+		t.Fatalf("size %d: rendered body is %d bytes, want %d", n, len(finalBody), bodyLen)
+	}
+	out, err := apply.SetBlock(existing, targetkit.CodexBlockBegin, targetkit.CodexBlockEnd, finalBody)
+	if err != nil {
+		t.Fatalf("SetBlock: %v", err)
+	}
+	if len(out) != n {
+		t.Fatalf("SetBlock output is %d bytes, want exactly %d", len(out), n)
+	}
+}
+
+func TestSizeLimitBoundaryWithExistingBlock(t *testing.T) {
+	h := targettest.New(t)
+	h.Install("codex")
+	h.Targets(manifest.TargetCodex)
+	// User text exists before the first sync, so there is an existing block with user text around it.
+	h.Write(".codex/AGENTS.md", "# mine\n")
+	h.SetInstructions(manifest.TargetCodex, "Be kind.\n")
+	h.Rev()
+	h.Sync()
+	existing := h.Read(".codex/AGENTS.md")
+	if !strings.Contains(existing, "quiver:begin") || !strings.HasPrefix(existing, "# mine\n") {
+		t.Fatalf("setup: expected an existing block after user text, got:\n%q", existing)
+	}
+	// Bump the revision once. SetInstructions doesn't change the revision, so the revision used to measure is
+	// the revision used to plan.
+	h.Rev()
+
+	// Exactly 32 KiB minus one byte: allowed, written, and the block is updated in place.
+	setFragmentForSize(t, h, []byte(existing), targetkit.MaxCodexAgentsBytes-1)
+	c := targettest.Find(h.Plan(), h.Home(".codex/AGENTS.md"), "")
+	if c == nil || c.Action == apply.ActionError {
+		t.Fatalf("32 KiB minus one should be allowed: action=%v err=%v", actionOf(c), errOf(c))
+	}
+	h.Sync()
+	got := h.Read(".codex/AGENTS.md")
+	if len(got) != targetkit.MaxCodexAgentsBytes-1 {
+		t.Fatalf("size %d, want %d", len(got), targetkit.MaxCodexAgentsBytes-1)
+	}
+	if !strings.HasPrefix(got, "# mine\n") {
+		t.Fatalf("user text before the block lost:\n%q", got[:20])
+	}
+
+	// Exactly 32 KiB: planned as an error mentioning 32 KiB, and the file on disk is unchanged.
+	before := h.Read(".codex/AGENTS.md")
+	setFragmentForSize(t, h, []byte(before), targetkit.MaxCodexAgentsBytes)
+	c = targettest.Find(h.Plan(), h.Home(".codex/AGENTS.md"), "")
+	if c == nil || c.Action != apply.ActionError || !strings.Contains(c.Err.Error(), "32 KiB") {
+		t.Fatalf("32 KiB exactly should be refused: action=%v err=%v", actionOf(c), errOf(c))
+	}
+	if after := h.Read(".codex/AGENTS.md"); after != before {
+		t.Fatal("file changed after planning an oversized block")
+	}
+}

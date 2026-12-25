@@ -7,18 +7,22 @@
 //   - the `instructions` entry in OpenCode's global config (~/.config/opencode/opencode.json, or .jsonc when
 //     that file exists), added once and removed cleanly through the JSONC editor (comments, formatting and
 //     the user's own entries stay);
-//   - an empty ~/.config/opencode/AGENTS.md (the header line only) when ~/.claude/CLAUDE.md exists and the
-//     user has none, so OpenCode doesn't fall back to the Claude instructions file. A user's own AGENTS.md
-//     is never touched.
+//   - a placeholder ~/.config/opencode/AGENTS.md (one fixed comment line) when ~/.claude/CLAUDE.md exists
+//     and the user has no AGENTS.md of their own, so OpenCode doesn't fall back to the Claude instructions
+//     file. A user's own AGENTS.md is never touched.
 //
 // MCP servers (mcp.servers.<name>) arrive with phase 4 (QVR-1).
 package opencode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/jsonc"
@@ -87,15 +91,37 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 }
 
 // agentsPlaceholder returns the ~/.config/opencode/AGENTS.md placeholder item when ~/.claude/CLAUDE.md
-// exists: OpenCode falls back to the Claude instructions file when there is no global AGENTS.md. The
-// placeholder is the generated header line only. A user's own AGENTS.md is never replaced without the
-// engine's adopt confirmation (and a file quiver wrote that the user edited is drift, kept).
+// exists (OpenCode falls back to the Claude instructions file when there is no global AGENTS.md), and only
+// when AGENTS.md is missing or already quiver's: recorded in state.json, or starting with the placeholder's
+// line. A user's own AGENTS.md is never part of the plan, so it never shows up as an adopt and neither
+// --adopt nor import can replace it. The content is fixed, so edits to the placeholder stay as kept drift.
 func agentsPlaceholder(env apply.Env, p targetkit.Paths) *apply.Item {
 	if _, err := os.Stat(filepath.Join(p.Home, ".claude", "CLAUDE.md")); err != nil {
 		return nil
 	}
-	body := []byte(targetkit.InstructionHeader(env.Manifest.Profile, env.Manifest.Revision) + "\n")
-	it := apply.File(p.OpenCodeAgentsMD(), body, 0o644)
+	path := p.OpenCodeAgentsMD()
+	if !env.Recorded(path) && !missingOrPlaceholder(path) {
+		return nil
+	}
+	it := apply.File(path, []byte(targetkit.OpenCodeAgentsPlaceholder), 0o644)
 	it.Label = "AGENTS.md placeholder"
 	return &it
+}
+
+// missingOrPlaceholder reports whether nothing is at path, or a regular file starting with the placeholder's
+// line. Anything else (the user's file, a symlink, something unreadable) is the user's.
+func missingOrPlaceholder(path string) bool {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	b, err := os.ReadFile(path) // #nosec G304 -- OpenCode's global instructions file
+	if err != nil {
+		return false
+	}
+	line, _, _ := strings.Cut(targetkit.OpenCodeAgentsPlaceholder, "\n")
+	return bytes.HasPrefix(b, []byte(line))
 }

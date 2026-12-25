@@ -108,7 +108,7 @@ func (h *Harness) AddBlob(content string) string {
 	return "sha256:" + bl
 }
 
-// SetInstructions sets a target's instruction bodies (in order) and bumps the revision.
+// SetInstructions sets a target's instruction bodies (in order). It doesn't bump the revision: call Rev.
 func (h *Harness) SetInstructions(target string, bodies ...string) {
 	if h.M.Instructions == nil {
 		h.M.Instructions = map[string][]string{}
@@ -268,6 +268,16 @@ func (h *Harness) State() *apply.State {
 		h.T.Fatal(err)
 	}
 	return st
+}
+
+// AllowAdopt marks state.json the way `quiver import` does: the next sync may adopt without confirmation.
+func (h *Harness) AllowAdopt() {
+	h.T.Helper()
+	st := h.State()
+	st.AdoptAllowed = true
+	if err := st.Save(h.SB.Paths.State(), true); err != nil {
+		h.T.Fatal(err)
+	}
 }
 
 // Owner returns the target recorded in state.json for path, or "".

@@ -1,6 +1,3 @@
-// Package targets is the registry of target adapters the CLI knows (docs/06-agent-targets.md). Each adapter
-// lives in its own subpackage and implements apply.Target. The built-in skill store is always on; the agent
-// tool adapters are opencode, claude-code, codex and agents.
 package targets
 
 import (
@@ -45,8 +42,8 @@ type Decision struct {
 //     when it's listed in the profile and installed (~/.agents exists), or forced on with enable, or when
 //     OpenCode or Codex runs.
 //
-// The store always runs. lookPath finds a tool's binary on PATH (exec.LookPath in production; nil = none,
-// for tests).
+// The store always runs. lookPath finds a tool's binary on PATH: exec.LookPath in production (the caller
+// passes it); nil finds none, so tests detect tools by their files only.
 func Resolve(m *manifest.Manifest, home string, cfg config.Targets, lookPath func(string) (string, error)) []Decision {
 	out := []Decision{{Name: store.Name, Active: true, InProfile: true, Reason: "skill store, always on"}}
 	inProfile := func(name string) bool { return m != nil && slices.Contains(m.Targets, name) }

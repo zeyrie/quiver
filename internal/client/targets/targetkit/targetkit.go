@@ -26,12 +26,12 @@ func (p Paths) AgentsSkills() string { return filepath.Join(p.Home, ".agents", "
 // ClaudeSkills is Claude Code's skill directory: ~/.claude/skills.
 func (p Paths) ClaudeSkills() string { return filepath.Join(p.Home, ".claude", "skills") }
 
-// OpenCodeConfigDir is Where OpenCode keeps its global config: ~/.config/opencode.
+// OpenCodeConfigDir is where OpenCode keeps its global config: ~/.config/opencode.
 func (p Paths) OpenCodeConfigDir() string { return filepath.Join(p.Home, ".config", "opencode") }
 
-// OpenCodeConfigFile returns OpenCode's global config file, preferring opencode.jsonc over opencode.json
-// when both exist (OpenCode reads both; the .jsonc one is the newer default). When neither exists it's the
-// .jsonc path is not created for the user: the adapter creates opencode.json, the name OpenCode documents.
+// OpenCodeConfigFile returns OpenCode's global config file: opencode.jsonc when it exists (also when both
+// exist: OpenCode reads both, and the .jsonc one is the newer default), otherwise opencode.json. When neither
+// exists it's opencode.json, the name OpenCode documents, which the adapter then creates.
 func (p Paths) OpenCodeConfigFile() string {
 	dir := p.OpenCodeConfigDir()
 	jsonc := filepath.Join(dir, "opencode.jsonc")
@@ -55,8 +55,8 @@ func (p Paths) OpenCodeConfigFiles() []string {
 	return out
 }
 
-// OpenCodeAgentsMD is the empty placeholder ~/.config/opencode/AGENTS.md the adapter keeps so OpenCode
-// doesn't fall back to ~/.claude/CLAUDE.md.
+// OpenCodeAgentsMD is ~/.config/opencode/AGENTS.md, OpenCode's global instructions file. The adapter keeps a
+// placeholder there (OpenCodeAgentsPlaceholder) so OpenCode doesn't fall back to ~/.claude/CLAUDE.md.
 func (p Paths) OpenCodeAgentsMD() string { return filepath.Join(p.OpenCodeConfigDir(), "AGENTS.md") }
 
 // ClaudeDir is Claude Code's config directory: ~/.claude.
@@ -84,15 +84,16 @@ func OpenCodeRenderedFile(env apply.Env) string {
 
 // --- installation detection --------------------------------------------------------------------------------
 
-// Installed reports whether tool's files or binary exist on this machine. The rules (docs/06):
+// Installed reports whether tool's files or binary exist on this machine. lookPath finds a binary on PATH:
+// exec.LookPath in production; nil finds none (detection by files only, for tests). The rules (docs/06):
 //
-//   - opencode: ~/.config/opencode exists, or the `opencode` binary is on PATH.
+//   - opencode: ~/.config/opencode exists, opencode.json(c) exists, or the `opencode` binary is on PATH.
 //   - claude-code: ~/.claude exists, ~/.claude.json exists, or the `claude` binary is on PATH.
 //   - codex: ~/.codex exists, or the `codex` binary is on PATH.
 //   - agents: ~/.agents exists, or OpenCode or Codex is installed (both read ~/.agents/skills).
 func Installed(tool string, home string, lookPath func(string) (string, error)) bool {
 	if lookPath == nil {
-		lookPath = lookPathDefault
+		lookPath = noBinaries
 	}
 	dirExists := func(p string) bool {
 		fi, err := os.Stat(p)
@@ -130,8 +131,9 @@ func ReservedSkillID(id string) bool {
 	return id == "synced" || id == ".system" || strings.HasPrefix(id, "anthropic-skills")
 }
 
-// ReservedPath reports whether path is or is inside a reserved location (docs/06 rule 6). Adapters never
-// emit items there, and the engine refuses them if they do. Paths are compared relative to home.
+// ReservedPath reports whether path is or is inside a reserved location (docs/06 rule 6): Claude Code's
+// synced skills, Codex's built-in skills and anthropic-skills* directories. SkillLinks skips such paths, so
+// adapters never emit items there. Paths are compared relative to home.
 func ReservedPath(home, path string) bool {
 	rel, err := filepath.Rel(home, path)
 	if err != nil || strings.HasPrefix(rel, "..") {
@@ -159,19 +161,20 @@ type SkillLink struct {
 	Target string // the skill's store directory: ~/.quiver/skills/<id>
 }
 
-// SkillLinks returns the symlinks for the manifest's skills (those with a tree: own and source skills live
-// in the store, installer and local ones live where their tool put them) under dir (e.g. ~/.agents/skills).
-// Reserved names are skipped: quiver never links or replaces them.
+// SkillLinks returns the symlinks under dir (e.g. ~/.agents/skills) for the manifest's skills that have a
+// tree, which the store target builds in ~/.quiver/skills. Skills without a tree (installed by other tools)
+// aren't linked yet. Reserved IDs and paths are skipped: quiver never links or replaces them.
 func SkillLinks(m *manifest.Manifest, env apply.Env, dir string) []SkillLink {
 	if m == nil {
 		return nil
 	}
 	var out []SkillLink
 	for _, s := range m.Skills {
-		if s.Tree == "" || ReservedSkillID(s.ID) {
+		path := filepath.Join(dir, s.ID)
+		if s.Tree == "" || ReservedSkillID(s.ID) || ReservedPath(env.Home, path) {
 			continue
 		}
-		out = append(out, SkillLink{ID: s.ID, Path: filepath.Join(dir, s.ID), Target: env.SkillDir(s.ID)})
+		out = append(out, SkillLink{ID: s.ID, Path: path, Target: env.SkillDir(s.ID)})
 	}
 	return out
 }
@@ -234,6 +237,11 @@ func RenderInstructions(env apply.Env, target string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// OpenCodeAgentsPlaceholder is the whole content of the ~/.config/opencode/AGENTS.md placeholder. It's
+// fixed (no profile, no revision), so it never changes once written: a user's edits to it are drift that's
+// kept, never a conflict. Its first line is how the adapter recognises the file as quiver's.
+const OpenCodeAgentsPlaceholder = "<!-- Managed by quiver: a placeholder so OpenCode doesn't also load ~/.claude/CLAUDE.md. Quiver's instructions for OpenCode are in ~/.quiver/rendered/opencode.md. -->\n"
+
 // HasInstructions reports whether the manifest has instruction fragments for target.
 func HasInstructions(m *manifest.Manifest, target string) bool {
 	return m != nil && len(m.Instructions[target]) > 0
@@ -253,33 +261,12 @@ const (
 // at least MaxCodexAgentsBytes bytes: Codex only reads the first 32 KiB of its instructions files, and the
 // limit includes project AGENTS.md files. existing is the file's current content (nil when there's none).
 //
-// The result is computed the way the engine's managed block does it (apply.setBlock): the block replaces
-// the text between the markers, or is appended after the user's text with a blank line between.
+// It measures exactly what the engine would write (apply.SetBlock), markers included. A malformed block is
+// left to the engine, which reports it.
 func CheckCodexAgentsSize(existing, body []byte) error {
-	body = normalizeCodexBody(body)
-	next := append([]byte(nil), existing...)
-	if i := bytes.Index(existing, []byte(CodexBlockBegin)); i >= 0 {
-		if j := bytes.Index(existing[i:], []byte(CodexBlockEnd)); j >= 0 {
-			end := i + j + len(CodexBlockEnd)
-			if end < len(existing) && existing[end] == '\n' {
-				end++
-			}
-			next = append(append(next[:i], body...), existing[end:]...)
-		} else {
-			return nil // malformed: the engine's block check reports it
-		}
-	} else {
-		if len(existing) > 0 {
-			if existing[len(existing)-1] != '\n' {
-				next = append(next, '\n')
-			}
-			if !bytes.HasSuffix(next, []byte("\n\n")) {
-				next = append(next, '\n')
-			}
-		}
-		next = append(next, CodexBlockBegin+"\n"...)
-		next = append(next, body...)
-		next = append(next, CodexBlockEnd+"\n"...)
+	next, err := apply.SetBlock(existing, CodexBlockBegin, CodexBlockEnd, body)
+	if err != nil {
+		return nil
 	}
 	if len(next) >= MaxCodexAgentsBytes {
 		return fmt.Errorf("the result would be %d bytes, over the 32 KiB Codex allows for AGENTS.md in total (including project files); shorten the instructions", len(next))
@@ -287,13 +274,5 @@ func CheckCodexAgentsSize(existing, body []byte) error {
 	return nil
 }
 
-// normalizeCodexBody makes a non-empty block body end with a newline (the engine does the same, so the end
-// marker sits on its own line).
-func normalizeCodexBody(body []byte) []byte {
-	if len(body) > 0 && body[len(body)-1] != '\n' {
-		return append(append([]byte(nil), body...), '\n')
-	}
-	return body
-}
-
-func lookPathDefault(name string) (string, error) { return exec.LookPath(name) }
+// noBinaries is the lookPath that finds nothing.
+func noBinaries(string) (string, error) { return "", exec.ErrNotFound }

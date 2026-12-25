@@ -29,11 +29,15 @@ var AllTargets = []string{TargetOpenCode, TargetClaudeCode, TargetCodex, TargetA
 
 // Manifest is the desired state of one machine.
 type Manifest struct {
-	Revision     int64               `json:"revision"`
-	Profile      string              `json:"profile"`
-	Targets      []string            `json:"targets"`
-	Editable     bool                `json:"editable,omitempty"` // profile setting: store copies of skills are writable
-	Skills       []Skill             `json:"skills"`
+	Revision int64    `json:"revision"`
+	Profile  string   `json:"profile"`
+	Targets  []string `json:"targets"`
+	Editable bool     `json:"editable,omitempty"` // profile setting: store copies of skills are writable
+	Skills   []Skill  `json:"skills"`
+	// Instructions maps each target to the ordered hashes ("sha256:<hex>") of its instruction fragment
+	// bodies (docs/02-architecture.md, "Desired state → manifest → apply"). The CLI fetches each body and
+	// renders the file behind the generated header (docs/06, "Instructions"). A target without a key gets no
+	// instructions; an empty list gives the header line alone.
 	Instructions map[string][]string `json:"instructions,omitempty"`
 	MCP          []MCPServer         `json:"mcp,omitempty"`
 	Secrets      []SecretRef         `json:"secrets,omitempty"`
@@ -50,10 +54,6 @@ type Skill struct {
 	Path     string `json:"path,omitempty"`
 	Optional bool   `json:"optional,omitempty"`
 }
-
-// Instructions maps each target to the ordered hashes ("sha256:<hex>") of its instruction fragment bodies
-// (docs/02-architecture.md, "Desired state → manifest → apply"). The CLI fetches each body and renders the
-// file behind the generated header (docs/06, "Instructions").
 
 // MCPServer is one MCP server entry.
 type MCPServer struct {

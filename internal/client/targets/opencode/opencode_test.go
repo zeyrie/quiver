@@ -2,6 +2,7 @@ package opencode_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
 	"github.com/zeyrie/quiver/internal/client/targets/opencode"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit/targettest"
 )
 
@@ -269,61 +271,100 @@ func TestAgentsPlaceholder(t *testing.T) {
 	h.Targets(manifest.TargetOpenCode)
 	h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
 	h.Rev()
+	agentsMD := ".config/opencode/AGENTS.md"
 
 	// No ~/.claude/CLAUDE.md: no placeholder.
 	h.Sync()
-	if h.Exists(".config/opencode/AGENTS.md") {
+	if h.Exists(agentsMD) {
 		t.Fatal("placeholder written without ~/.claude/CLAUDE.md")
 	}
 
-	// ~/.claude/CLAUDE.md exists, AGENTS.md missing: the placeholder appears.
+	// ~/.claude/CLAUDE.md exists, AGENTS.md missing: the placeholder is created, with fixed content.
 	h.Write(".claude/CLAUDE.md", "# Claude rules\n")
 	h.Rev()
 	h.Sync()
-	got := h.Read(".config/opencode/AGENTS.md")
-	if !strings.HasPrefix(got, "<!-- Managed by quiver (profile: personal, revision ") {
+	if got := h.Read(agentsMD); got != targetkit.OpenCodeAgentsPlaceholder {
 		t.Fatalf("placeholder: %q", got)
 	}
-	if strings.Count(got, "\n") != 1 {
-		t.Fatalf("placeholder should be the header line only: %q", got)
+	if strings.Contains(targetkit.OpenCodeAgentsPlaceholder, "revision") || strings.Count(targetkit.OpenCodeAgentsPlaceholder, "\n") != 1 {
+		t.Fatalf("placeholder must be one fixed line: %q", targetkit.OpenCodeAgentsPlaceholder)
 	}
 
-	// The user edits the placeholder: drift, kept. A new revision then conflicts: backed up and replaced.
-	h.Write(".config/opencode/AGENTS.md", "# my own rules\n")
-	p := h.Plan()
-	if c := targettest.Find(p, h.Home(".config/opencode/AGENTS.md"), ""); c == nil || c.Action != apply.ActionDrift {
-		t.Fatalf("edited placeholder: %v", c)
+	// The user edits the placeholder: drift, kept, also after revision bumps (the content never changes, so
+	// it's never a conflict) and with adopt confirmed.
+	h.Write(agentsMD, "# my own rules\n")
+	for i := range 3 {
+		h.SetInstructions(manifest.TargetOpenCode, fmt.Sprintf("Be kind %d.\n", i))
+		h.Rev()
+		p := h.Plan()
+		if c := targettest.Find(p, h.Home(agentsMD), ""); c == nil || c.Action != apply.ActionDrift {
+			t.Fatalf("edited placeholder after a revision bump: %v", c)
+		}
+		res := h.Apply(p, apply.Options{AdoptConfirmed: true})
+		if len(res.Conflicts()) != 0 || len(res.Errors()) != 0 {
+			t.Fatalf("conflicts %v errors %v", res.Conflicts(), res.Errors())
+		}
+		if got := h.Read(agentsMD); got != "# my own rules\n" {
+			t.Fatalf("edited placeholder replaced: %q", got)
+		}
 	}
-	h.Apply(p, apply.Options{})
-	if got := h.Read(".config/opencode/AGENTS.md"); got != "# my own rules\n" {
-		t.Fatalf("user's AGENTS.md replaced: %q", got)
+}
+
+func TestUsersOwnAgentsMDNeverPlanned(t *testing.T) {
+	for _, mode := range []string{"plain", "adopt confirmed", "import (adopt allowed)"} {
+		t.Run(mode, func(t *testing.T) {
+			h := targettest.New(t)
+			h.Install("opencode")
+			h.Targets(manifest.TargetOpenCode)
+			h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
+			h.Rev()
+			h.Write(".claude/CLAUDE.md", "# Claude rules\n")
+			h.Write(".config/opencode/AGENTS.md", "# my own rules\n")
+			if mode == "import (adopt allowed)" {
+				h.AllowAdopt()
+			}
+			p := h.Plan()
+			// Not an adopt prompt: the user's own AGENTS.md isn't in the plan at all.
+			if c := targettest.Find(p, h.Home(".config/opencode/AGENTS.md"), ""); c != nil {
+				t.Fatalf("user's AGENTS.md planned: %v", c)
+			}
+			h.Apply(p, apply.Options{AdoptConfirmed: mode == "adopt confirmed"})
+			if got := h.Read(".config/opencode/AGENTS.md"); got != "# my own rules\n" {
+				t.Fatalf("user's AGENTS.md replaced: %q", got)
+			}
+			if h.Owner(".config/opencode/AGENTS.md") != "" {
+				t.Fatal("user's AGENTS.md recorded in state.json")
+			}
+		})
 	}
+	// A symlinked AGENTS.md is the user's too, even when it points at a missing file.
+	h := targettest.New(t)
+	h.Install("opencode")
+	h.Targets(manifest.TargetOpenCode)
+	h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
 	h.Rev()
-	p = h.Plan()
-	if c := targettest.Find(p, h.Home(".config/opencode/AGENTS.md"), ""); c == nil || c.Action != apply.ActionConflict {
-		t.Fatalf("edited placeholder after a revision bump: %v", c)
+	h.Write(".claude/CLAUDE.md", "# Claude rules\n")
+	if err := os.Symlink(filepath.Join(h.SB.Root, "missing.md"), h.Home(".config/opencode/AGENTS.md")); err != nil {
+		t.Fatal(err)
 	}
-	res := h.Apply(p, apply.Options{})
-	if len(res.Conflicts()) != 1 {
-		t.Fatalf("conflict: %v", res.Conflicts())
+	if c := targettest.Find(h.Plan(), h.Home(".config/opencode/AGENTS.md"), ""); c != nil {
+		t.Fatalf("symlinked AGENTS.md planned: %v", c)
 	}
+}
 
-	// A user's own AGENTS.md that quiver never wrote is an adopt: left alone without confirmation.
-	h2 := targettest.New(t)
-	h2.Install("opencode")
-	h2.Targets(manifest.TargetOpenCode)
-	h2.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
-	h2.Rev()
-	h2.Write(".claude/CLAUDE.md", "# Claude rules\n")
-	h2.Write(".config/opencode/AGENTS.md", "# my own rules\n")
-	p = h2.Plan()
-	c := targettest.Find(p, h2.Home(".config/opencode/AGENTS.md"), "")
-	if c == nil || c.Action != apply.ActionAdopt || !c.NeedsConfirm {
-		t.Fatalf("user's AGENTS.md: %v", c)
-	}
-	h2.Apply(p, apply.Options{})
-	if got := h2.Read(".config/opencode/AGENTS.md"); got != "# my own rules\n" {
-		t.Fatalf("user's AGENTS.md replaced without confirmation: %q", got)
+func TestPlaceholderRecognisedByItsLine(t *testing.T) {
+	// A placeholder quiver wrote whose state.json entry is gone (state.json moved aside) is still quiver's:
+	// planned as record (same content) rather than left out.
+	h := targettest.New(t)
+	h.Install("opencode")
+	h.Targets(manifest.TargetOpenCode)
+	h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
+	h.Rev()
+	h.Write(".claude/CLAUDE.md", "# Claude rules\n")
+	h.Write(".config/opencode/AGENTS.md", targetkit.OpenCodeAgentsPlaceholder)
+	c := targettest.Find(h.Plan(), h.Home(".config/opencode/AGENTS.md"), "")
+	if c == nil || c.Action != apply.ActionRecord {
+		t.Fatalf("existing placeholder: %v", c)
 	}
 }
 
@@ -539,4 +580,63 @@ func configTargets(items ...string) (cfg config.Targets) {
 		}
 	}
 	return cfg
+}
+
+// Review B2: removing quiver's entry never throws away the user's comments, and never leaves a zero-byte
+// config behind.
+func TestConfigRemovalKeepsCommentsAndNeverEmptiesTheFile(t *testing.T) {
+	cfg := ".config/opencode/opencode.json"
+	setup := func(t *testing.T, before string) *targettest.Harness {
+		h := targettest.New(t)
+		h.Install("opencode")
+		h.Targets(manifest.TargetOpenCode)
+		h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
+		h.Rev()
+		if before != "" {
+			h.Write(cfg, before)
+		}
+		h.Sync()
+		return h
+	}
+	remove := func(t *testing.T, h *targettest.Harness) {
+		t.Helper()
+		res := h.Apply(h.PlanEnabled([]string{"store"}, opencode.Name), apply.Options{})
+		for _, o := range res.Errors() {
+			t.Fatal(o.Err)
+		}
+	}
+
+	t.Run("quiver created the file, the user added a comment", func(t *testing.T) {
+		h := setup(t, "")
+		h.Write(cfg, "// my note\n"+h.Read(cfg))
+		remove(t, h)
+		if got := h.Read(cfg); got != "// my note\n{}\n" {
+			t.Fatalf("config after removal: %q", got)
+		}
+	})
+	t.Run("quiver created the file, the user commented inside it", func(t *testing.T) {
+		h := setup(t, "")
+		h.Write(cfg, strings.Replace(h.Read(cfg), "{", "{\n  // keep me\n ", 1))
+		remove(t, h)
+		if got := h.Read(cfg); !strings.Contains(got, "// keep me") || strings.Contains(got, "instructions") {
+			t.Fatalf("config after removal: %q", got)
+		}
+	})
+	t.Run("the user created the file", func(t *testing.T) {
+		h := setup(t, "{}\n")
+		if !strings.Contains(h.Read(cfg), "instructions") {
+			t.Fatal("entry not added")
+		}
+		remove(t, h)
+		if got := h.Read(cfg); got != "{}\n" {
+			t.Fatalf("user's config after removal: %q", got)
+		}
+	})
+	t.Run("the user created the file with comments", func(t *testing.T) {
+		h := setup(t, "{\n  // settings come later\n}\n")
+		remove(t, h)
+		if got := h.Read(cfg); got != "{\n  // settings come later\n}\n" {
+			t.Fatalf("user's config after removal: %q", got)
+		}
+	})
 }

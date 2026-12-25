@@ -29,9 +29,9 @@ type Config struct {
 // Targets is the [targets] table: an override for which agent targets run on this machine (docs/05).
 // Without an override, a target runs when the profile lists it and the tool is installed here.
 type Targets struct {
-	// Enable runs these targets even when they aren't detected as installed on this machine (they still
-	// have to be in the profile's targets, unless Force... see resolve). Names: opencode, claude-code,
-	// codex, agents.
+	// Enable runs these targets even when they aren't detected as installed on this machine. They still have
+	// to be in the profile's targets (agents also runs when OpenCode or Codex does; see targets.Resolve).
+	// Names: opencode, claude-code, codex, agents.
 	Enable []string `toml:"enable,omitempty"`
 	// Disable never runs these targets on this machine, even when installed and in the profile.
 	Disable []string `toml:"disable,omitempty"`
