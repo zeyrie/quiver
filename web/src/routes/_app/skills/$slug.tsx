@@ -394,11 +394,14 @@ function SkillDetail({ slug }: { slug: string }) {
           <HistoryTab
             slug={slug}
             editable={editable}
+            dirty={dirty}
             onRestored={(version) => {
               void (async () => {
                 try {
                   const fresh = await detail.refetch()
-                  if (fresh.data) await resetFrom(fresh.data.current.version, fresh.data.current.tree_sha256)
+                  const data = fresh.data
+                  if (fresh.isError || !data) throw fresh.error ?? new Error('The skill could not be reloaded after restoring.')
+                  await resetFrom(data.current.version, data.current.tree_sha256)
                   status.announce(`Restored version ${version}`)
                 } catch (err) {
                   setConflictRefreshError(err)
@@ -966,7 +969,8 @@ function TreeView({
 
 /**
  * The bytes of the selected file: loaded on demand, decoded when text, and marked binary when they aren't text.
- * Loaded once per blob: the editor's changes don't trigger another fetch.
+ * The effect fetches every time it runs (the blob query cache makes repeats free); only the cancellation flag
+ * stops a stale result, so React's StrictMode double run still delivers the bytes.
  */
 function useOriginal(file: DraftFile, onOriginal: (bytes: Uint8Array) => void): { pending: boolean; error: unknown } {
   const queryClient = useQueryClient()
@@ -974,12 +978,11 @@ function useOriginal(file: DraftFile, onOriginal: (bytes: Uint8Array) => void): 
   const [error, setError] = useState<unknown>(null)
   const onOriginalRef = useRef(onOriginal)
   onOriginalRef.current = onOriginal
-  const loaded = useRef<string | null>(null)
   const blob = file.blob
+  const haveOriginal = !!file.original
 
   useEffect(() => {
-    if (!blob || file.original || loaded.current === blob) return
-    loaded.current = blob
+    if (!blob || haveOriginal) return
     let cancelled = false
     setPending(true)
     setError(null)
@@ -1000,10 +1003,10 @@ function useOriginal(file: DraftFile, onOriginal: (bytes: Uint8Array) => void): 
     return () => {
       cancelled = true
     }
-  }, [blob, file.original, queryClient])
+  }, [blob, haveOriginal, queryClient])
 
-  if (!blob || file.original) return { pending: false, error: null }
-  return { pending: pending || loaded.current !== blob, error }
+  if (!blob || haveOriginal) return { pending: false, error: null }
+  return { pending, error }
 }
 
 function FileView({
@@ -1054,10 +1057,13 @@ function FileView({
 function HistoryTab({
   slug,
   editable,
+  dirty,
   onRestored,
 }: {
   slug: string
   editable: boolean
+  /** The Files tab has unsaved changes that a restore would discard. */
+  dirty: boolean
   onRestored: (version: number) => void
 }) {
   const versions = useQuery(skillVersionsQuery(slug))
@@ -1089,6 +1095,7 @@ function HistoryTab({
                 version={v}
                 isCurrent={v.version === latest}
                 editable={editable}
+                dirty={dirty}
                 onRestored={onRestored}
               />
             ))}
@@ -1105,12 +1112,14 @@ function HistoryRow({
   version,
   isCurrent,
   editable,
+  dirty,
   onRestored,
 }: {
   slug: string
   version: SkillVersion
   isCurrent: boolean
   editable: boolean
+  dirty: boolean
   onRestored: (version: number) => void
 }) {
   const queryClient = useQueryClient()
@@ -1160,6 +1169,7 @@ function HistoryRow({
             <AlertDialogTitle>Restore version {version.version}?</AlertDialogTitle>
             <AlertDialogDescription>
               This creates a new version pointing at version {version.version}&rsquo;s files and makes it current.
+              {dirty && ' Your unsaved changes in the Files tab will be discarded.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -126,18 +126,30 @@ export function isDirty(draft: readonly DraftFile[], base: readonly TreeEntry[])
   return false
 }
 
-/** The full contents of the draft as a push: every file, with its final bytes. */
+/** How many unloaded blobs `dumpDraft` fetches at a time. */
+export const LOAD_CONCURRENCY = 6
+
+/**
+ * The full contents of the draft as a push: every file, with its final bytes. Unloaded blobs are fetched in
+ * parallel, at most `LOAD_CONCURRENCY` at a time, and the output keeps the draft's order.
+ */
 export async function dumpDraft(
   draft: readonly DraftFile[],
   load: (hex: string) => Promise<Uint8Array>,
 ): Promise<DraftFile[]> {
-  const out: DraftFile[] = []
-  for (const f of draft) {
-    if (f.text !== undefined) out.push({ ...f })
-    else if (f.original) out.push({ ...f })
-    else if (f.blob) out.push({ ...f, original: await load(f.blob) })
-    else out.push({ ...f })
+  const out: DraftFile[] = draft.map((f) => ({ ...f }))
+  const missing: number[] = []
+  out.forEach((f, i) => {
+    if (f.text === undefined && !f.original && f.blob) missing.push(i)
+  })
+  let next = 0
+  const worker = async () => {
+    while (next < missing.length) {
+      const i = missing[next++]
+      out[i] = { ...out[i], original: await load(out[i].blob!) }
+    }
   }
+  await Promise.all(Array.from({ length: Math.min(LOAD_CONCURRENCY, missing.length) }, worker))
   return out
 }
 

@@ -8,7 +8,9 @@ import {
   checkPath,
   deletePath,
   draftFromTree,
+  dumpDraft,
   isDirty,
+  LOAD_CONCURRENCY,
   renamePath,
   setExecutable,
   setText,
@@ -161,5 +163,48 @@ describe('isDirty', () => {
     draft = setText(draft, 'SKILL.md', text)
     expect(isDirty(draft, base.slice(0, 1))).toBe(false)
     expect(isDirty(addFile(draftFromTree([]), 'new.md'), [])).toBe(true)
+  })
+})
+
+describe('dumpDraft', () => {
+  it('loads 10 unloaded files with at most 6 in flight at once, keeping the input order', async () => {
+    const blobs = Array.from({ length: 10 }, (_, i) => (i + 1).toString(16).repeat(64))
+    const draft = draftFromTree(blobs.map((blob, i) => ({ path: `f${String(i).padStart(2, '0')}.txt`, mode: '0644' as const, blob })))
+    let inFlight = 0
+    let mostInFlight = 0
+    const loads: string[] = []
+    const out = await dumpDraft(draft, async (hex) => {
+      loads.push(hex)
+      inFlight++
+      mostInFlight = Math.max(mostInFlight, inFlight)
+      // Yield to the event loop so the workers overlap.
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight--
+      return textBytes(`body of ${draft.find((f) => f.blob === hex)!.path}`)
+    })
+    expect(LOAD_CONCURRENCY).toBe(6)
+    expect(mostInFlight).toBeLessThanOrEqual(6)
+    expect(mostInFlight).toBeGreaterThan(1)
+    expect(loads).toHaveLength(10)
+    expect(out.map((f) => f.path)).toEqual(draft.map((f) => f.path))
+    expect(out.map((f) => new TextDecoder().decode(f.original))).toEqual(
+      draft.map((f) => `body of ${f.path}`),
+    )
+  })
+
+  it('does not call load for files whose bytes are already loaded or edited', async () => {
+    let draft = draftFromTree([
+      { path: 'a.txt', mode: '0644', blob: HEX('1') },
+      { path: 'b.txt', mode: '0644', blob: HEX('2') },
+      { path: 'c.txt', mode: '0644', blob: HEX('3') },
+    ])
+    draft = withOriginal(draft, 'a.txt', textBytes('a'))
+    draft = setText(draft, 'c.txt', 'edited')
+    const loaded: string[] = []
+    await dumpDraft(draft, async (hex) => {
+      loaded.push(hex)
+      return textBytes('b')
+    })
+    expect(loaded).toEqual([HEX('2')])
   })
 })

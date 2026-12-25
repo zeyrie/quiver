@@ -431,6 +431,56 @@ describe('history', () => {
       expect(post!.path).toBe('/api/v1/skills/example-skill/versions/1/restore')
     })
   })
+
+  function restoreMock(getAfterPost: () => Response | null) {
+    const t = tree([{ path: 'SKILL.md', text: 'one\n', blob: HEX('a') }], '8')
+    let posts = 0
+    const mock = mockApi({
+      'GET /api/v1/skills/:slug': () => {
+        const failed = getAfterPost()
+        if (failed) return failed
+        return json({ skill: skill({ current_version: 2 }), current: version({ version: posts > 0 ? 3 : 2, tree_sha256: t.treeSha }) })
+      },
+      'GET /api/v1/skills/:slug/versions': () =>
+        json({
+          versions: [
+            version({ id: 'v2id', version: 2, tree_sha256: t.treeSha, message: 'second' }),
+            version({ id: 'v1id', version: 1, tree_sha256: t.treeSha, message: 'first' }),
+          ],
+        }),
+      'GET /api/v1/blobs/:sha256': ({ params }: Record<string, any>) => bytes(blobBytes(params.sha256)),
+      'POST /api/v1/skills/:slug/versions/:version/restore': () => {
+        posts++
+        return json({ version: version({ version: 3 }) }, 201)
+      },
+    })
+    return mock
+  }
+
+  it('the restore dialog says unsaved Files changes will be discarded when there are some', async () => {
+    restoreMock(() => null)
+    const { container, user } = renderApp('/skills/example-skill')
+    await screen.findByRole('heading', { name: /example-skill/ })
+    await waitFor(() => expect(container.querySelector('.cm-editor')).toBeTruthy())
+    typeInto(editorView(container), ', edited')
+    await user.click(screen.getByRole('tab', { name: /History/ }))
+    const row = (await screen.findByText('first')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: 'Restore' }))
+    const confirm = await screen.findByRole('alertdialog')
+    expect(confirm.textContent).toContain('Your unsaved changes in the Files tab will be discarded.')
+  })
+
+  it('a failed refetch after a successful restore shows an alert instead of dropping the error', async () => {
+    let afterPost = false
+    restoreMock(() => (afterPost ? problem(500, 'internal', 'the database is unavailable') : null))
+    const { user } = renderApp('/skills/example-skill?tab=history')
+    const row = (await screen.findByText('first')).closest('tr')!
+    await user.click(within(row).getByRole('button', { name: 'Restore' }))
+    const confirm = await screen.findByRole('alertdialog')
+    afterPost = true
+    await user.click(within(confirm).getByRole('button', { name: 'Restore' }))
+    await waitFor(() => expect(screen.getAllByRole('alert').some((n) => n.textContent?.includes('the database is unavailable'))).toBe(true))
+  })
 })
 
 describe('archive and restore', () => {
