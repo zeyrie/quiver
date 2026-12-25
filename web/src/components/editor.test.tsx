@@ -1,6 +1,7 @@
 import { insertNewlineAndIndent } from '@codemirror/commands'
-import { syntaxTree } from '@codemirror/language'
+import { highlightingFor, syntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
+import { tags as t } from '@lezer/highlight'
 import { render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -8,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { DiffView } from '@/components/diff-view'
 import { editorShadowRoots, editorView, typeInto } from '@/test/editor'
 
-import { Editor, editorExtensions } from './editor'
+import { Editor, darkHighlight, editorExtensions, lightHighlight } from './editor'
 
 describe('editorExtensions', () => {
   it('keeps CRLF, lone CR, trailing spaces, a BOM and blank lines exactly as given', () => {
@@ -62,6 +63,110 @@ describe('markdown with YAML front matter', () => {
     syntaxTree(state).iterate({ enter: (n) => void names.push(n.name) })
     expect(names).toContain('ATXHeading1')
     expect(names).not.toContain('Frontmatter')
+  })
+})
+
+describe('syntax colours follow the color scheme', () => {
+  it('uses the dark highlight style in dark mode and the light one in light mode, switching on the media query', () => {
+    // A matchMedia stub whose listeners can be recorded and fired, for prefers-color-scheme.
+    const listeners: ((e: MediaQueryListEvent) => void)[] = []
+    const mediaState = { matches: true }
+    const media = {
+      get matches() {
+        return mediaState.matches
+      },
+      media: '(prefers-color-scheme: dark)',
+      onchange: null,
+      addEventListener: (_type: string, l: (e: MediaQueryListEvent) => void) => void listeners.push(l),
+      removeEventListener: (_type: string, l: (e: MediaQueryListEvent) => void) => {
+        const i = listeners.indexOf(l)
+        if (i >= 0) listeners.splice(i, 1)
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    } as unknown as MediaQueryList
+    const original = window.matchMedia
+    window.matchMedia = () => media
+    try {
+      const doc = '---\nname: x\n---\n\n# Title\n'
+      const { container, unmount } = render(
+        <Editor label="Body" value={doc} onChange={() => {}} markdown />,
+      )
+      const view = editorView(container)
+      // The YAML key "name" is tags.definition(tags.propertyName) from the yaml parser.
+      const keyTag = t.definition(t.propertyName)
+      const darkClass = darkHighlight.style([keyTag])
+      const lightClass = lightHighlight.style([keyTag])
+      expect(darkClass).toBeTruthy()
+      expect(lightClass).toBeTruthy()
+      expect(darkClass).not.toBe(lightClass)
+      // A tag only our styles define (the default fallback style does not): the active highlighter must be ours.
+      expect(darkHighlight.style([t.propertyName])).toBeTruthy()
+      // Dark: our dark style is the active highlighter; the light one (and the fallback) is not.
+      expect(highlightingFor(view.state, [keyTag])).toBe(darkClass)
+      expect(highlightingFor(view.state, [keyTag])).not.toBe(lightClass)
+      expect(highlightingFor(view.state, [t.propertyName])).toBe(darkHighlight.style([t.propertyName]))
+      // The rendered YAML key span carries the dark class.
+      const keySpan = Array.from(container.querySelectorAll('[data-editor-host]')).flatMap((h) =>
+        Array.from(h.shadowRoot?.querySelectorAll('.cm-line span') ?? []),
+      ).find((el) => el.textContent === 'name')
+      expect(keySpan?.className).toContain(darkClass)
+
+      // Switch the scheme to light: the media-query listener reconfigures the compartment with the light style.
+      mediaState.matches = false
+      for (const l of [...listeners]) l({ matches: false } as MediaQueryListEvent)
+      expect(highlightingFor(view.state, [keyTag])).toBe(lightClass)
+      expect(highlightingFor(view.state, [keyTag])).not.toBe(darkClass)
+      expect(highlightingFor(view.state, [t.propertyName])).toBe(lightHighlight.style([t.propertyName]))
+      const lightSpan = Array.from(container.querySelectorAll('[data-editor-host]')).flatMap((h) =>
+        Array.from(h.shadowRoot?.querySelectorAll('.cm-line span') ?? []),
+      ).find((el) => el.textContent === 'name')
+      expect(lightSpan?.className).toContain(lightClass)
+      expect(lightSpan?.className).not.toContain(darkClass)
+      unmount()
+    } finally {
+      window.matchMedia = original
+    }
+  })
+
+  it('dark and light syntax styles cover the tokens the editor highlights (front matter, marks, code)', () => {
+    const covered = [
+      t.heading,
+      t.emphasis,
+      t.strong,
+      t.link,
+      t.url,
+      t.monospace,
+      t.quote,
+      t.list,
+      t.definition(t.propertyName),
+      t.propertyName,
+      t.string,
+      t.number,
+      t.bool,
+      t.atom,
+      t.keyword,
+      t.comment,
+      t.meta,
+      t.processingInstruction,
+      t.contentSeparator,
+      t.punctuation,
+    ]
+    covered.forEach((tag, i) => {
+      expect(darkHighlight.style([tag]), `dark tag #${i}`).toBeTruthy()
+      expect(lightHighlight.style([tag]), `light tag #${i}`).toBeTruthy()
+    })
+  })
+
+  it('a DiffView gets the same scheme-specific highlighting (it shares editorExtensions)', () => {
+    const doc = '---\nname: x\n---\n# one\n'
+    const state = EditorState.create({
+      doc,
+      extensions: editorExtensions({ markdown: true, readOnly: true }),
+    })
+    // A fresh extension list starts in light (jsdom has no dark preference): the light highlighter is active.
+    expect(highlightingFor(state, [t.definition(t.propertyName)])).toBe(lightHighlight.style([t.definition(t.propertyName)]))
   })
 })
 

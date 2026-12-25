@@ -1,5 +1,7 @@
 import { markdown } from '@codemirror/lang-markdown'
 import { yamlFrontmatter } from '@codemirror/lang-yaml'
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { tags as t } from '@lezer/highlight'
 import { ChangeSet, Compartment, EditorState, Prec, type Extension, type Transaction, type TransactionSpec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { basicSetup } from 'codemirror'
@@ -50,6 +52,93 @@ const theme = EditorView.theme({
 
 const darkTheme = EditorView.theme({ '&': { colorScheme: 'dark' } }, { dark: true })
 const lightTheme = EditorView.theme({}, { dark: false })
+
+// Syntax colours. `basicSetup` registers CodeMirror's `defaultHighlightStyle` only as a *fallback* highlighter
+// (syntaxHighlighting(defaultHighlightStyle, { fallback: true })). A non-fallback one registered here takes
+// precedence: getHighlighters (in @codemirror/language) returns the non-fallback highlighters whenever there are
+// any and ignores the fallback. Both styles live in the same compartment as the theme, swapped together.
+
+/** Light syntax colours: the same choices as CodeMirror's `defaultHighlightStyle`, plus YAML keys. */
+export const lightHighlight = HighlightStyle.define([
+  { tag: t.meta, color: '#404740' },
+  { tag: t.link, textDecoration: 'underline' },
+  { tag: t.heading, textDecoration: 'underline', fontWeight: 'bold' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strong, fontWeight: 'bold' },
+  { tag: t.strikethrough, textDecoration: 'line-through' },
+  // Inline code and code blocks: a subdued blue, as in many light themes.
+  { tag: t.monospace, color: '#116' },
+  { tag: t.quote, color: '#5a5a5a', fontStyle: 'italic' },
+  { tag: t.list, color: '#116' },
+  { tag: t.keyword, color: '#708' },
+  { tag: [t.atom, t.bool, t.url, t.contentSeparator, t.labelName], color: '#219' },
+  { tag: [t.literal, t.inserted], color: '#164' },
+  { tag: [t.string, t.deleted], color: '#a11' },
+  { tag: [t.regexp, t.escape, t.special(t.string)], color: '#e40' },
+  { tag: t.definition(t.variableName), color: '#00f' },
+  { tag: t.local(t.variableName), color: '#30a' },
+  { tag: [t.typeName, t.namespace], color: '#085' },
+  { tag: t.className, color: '#167' },
+  { tag: [t.special(t.variableName), t.macroName], color: '#256' },
+  { tag: [t.definition(t.propertyName), t.propertyName], color: '#00c' },
+  { tag: [t.processingInstruction, t.punctuation, t.separator, t.bracket], color: '#607080' },
+  { tag: t.comment, color: '#940' },
+  { tag: t.invalid, color: '#f00' },
+])
+
+/**
+ * Dark syntax colours, readable on the console's dark background (--background: oklch(0.145 0 0) ≈ #0a0a0a,
+ * relative luminance 0.003). Contrast ratios below are against #0a0a0a; every text colour is at least 6.4:1
+ * (the 4.5:1 target for body text).
+ */
+export const darkHighlight = HighlightStyle.define([
+  // Headings: light near-white, bold (16.8:1); the underline defaultHighlightStyle adds looks heavy in dark.
+  { tag: t.heading, color: '#e6edf3', fontWeight: 'bold' },
+  { tag: t.emphasis, fontStyle: 'italic' },
+  { tag: t.strong, fontWeight: 'bold' },
+  { tag: t.strikethrough, textDecoration: 'line-through' },
+  // Links and URLs: light blue (10.2:1), underlined as links.
+  { tag: [t.link, t.url], color: '#79c0ff', textDecoration: 'underline' },
+  // Inline code and code blocks: very light blue (12.9:1).
+  { tag: t.monospace, color: '#a5d6ff' },
+  // Quotes: muted grey (7.9:1), italic to set them apart from body text.
+  { tag: t.quote, color: '#9aa5b1', fontStyle: 'italic' },
+  // Lists (their marks and text): light violet (10.2:1).
+  { tag: t.list, color: '#d2a8ff' },
+  // YAML keys: the yaml parser emits definition(propertyName) for "Key/Literal Key/QuotedLiteral"; plain
+  // propertyName covers other grammars. Light blue (10.2:1).
+  { tag: [t.definition(t.propertyName), t.propertyName], color: '#79c0ff' },
+  // Strings: very light blue (12.9:1); numbers: warm yellow (12.8:1).
+  { tag: [t.string, t.deleted], color: '#a5d6ff' },
+  { tag: [t.number, t.integer, t.float], color: '#f2cc60' },
+  // Booleans, null and atoms: orange (10.2:1).
+  { tag: [t.atom, t.bool, t.null, t.literal, t.inserted], color: '#ffa657' },
+  // Keywords: soft red (7.9:1).
+  { tag: [t.keyword, t.controlKeyword, t.operatorKeyword, t.modifier], color: '#ff7b72' },
+  // Comments: grey (6.4:1), italic.
+  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: '#8b949e', fontStyle: 'italic' },
+  // ---- markers and markdown marks: the front-matter "---" lines are tags.meta (lang-yaml's DashLine), a markdown
+  // rule is contentSeparator, and heading/list/emphasis/code marks are processingInstruction; punctuation,
+  // separators and brackets are dimmed grey (6.4:1–7.9:1) so the markers stay visible but quiet.
+  { tag: [t.meta, t.processingInstruction], color: '#8b949e' },
+  { tag: [t.contentSeparator, t.punctuation, t.separator, t.bracket], color: '#9aa5b1' },
+  { tag: [t.regexp, t.escape, t.special(t.string)], color: '#ffa657' },
+  { tag: t.definition(t.variableName), color: '#7ee787' },
+  { tag: t.local(t.variableName), color: '#d2a8ff' },
+  { tag: [t.typeName, t.namespace, t.className], color: '#7ee787' },
+  { tag: [t.special(t.variableName), t.macroName, t.labelName], color: '#79c0ff' },
+  // Invalid text: soft red (7.9:1).
+  { tag: t.invalid, color: '#ff7b72' },
+])
+
+/**
+ * What the theme compartment holds: the light or dark editor theme and its syntax colours together. A
+ * non-fallback syntaxHighlighting replaces basicSetup's fallback defaultHighlightStyle, so the light and dark
+ * syntax colours never leak into the other scheme.
+ */
+function themeFor(dark: boolean): Extension {
+  return [dark ? darkTheme : lightTheme, syntaxHighlighting(dark ? darkHighlight : lightHighlight)]
+}
 
 function prefersDark(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches
@@ -114,7 +203,7 @@ export function editorExtensions(opts: EditorExtensionOptions = {}): Extension[]
     crlfInputFilter,
     basicSetup,
     theme,
-    themeCompartment.of(prefersDark() ? darkTheme : lightTheme),
+    themeCompartment.of(themeFor(prefersDark())),
     EditorView.lineWrapping,
     readOnlyCompartment.of(readOnlyExtension(!!opts.readOnly)),
   ]
@@ -149,7 +238,7 @@ export function editorExtensions(opts: EditorExtensionOptions = {}): Extension[]
 export function watchColorScheme(view: EditorView): () => void {
   const media = window.matchMedia?.('(prefers-color-scheme: dark)')
   const onChange = (e: MediaQueryListEvent) => {
-    view.dispatch({ effects: themeCompartment.reconfigure(e.matches ? darkTheme : lightTheme) })
+    view.dispatch({ effects: themeCompartment.reconfigure(themeFor(e.matches)) })
   }
   media?.addEventListener?.('change', onChange)
   return () => media?.removeEventListener?.('change', onChange)
