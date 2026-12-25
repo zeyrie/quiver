@@ -12,11 +12,42 @@ import (
 	"uuid"
 )
 
+const archiveInstruction = `-- name: ArchiveInstruction :one
+UPDATE instruction_fragments
+SET archived_at = COALESCE(archived_at, $1), updated_at = $1
+WHERE owner_id = $2 AND slug = $3
+RETURNING id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at, archived_at
+`
+
+type ArchiveInstructionParams struct {
+	Now     time.Time `json:"now"`
+	OwnerID uuid.UUID `json:"owner_id"`
+	Slug    string    `json:"slug"`
+}
+
+func (q *Queries) ArchiveInstruction(ctx context.Context, arg ArchiveInstructionParams) (InstructionFragment, error) {
+	row := q.db.QueryRow(ctx, archiveInstruction, arg.Now, arg.OwnerID, arg.Slug)
+	var i InstructionFragment
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Slug,
+		&i.Title,
+		&i.CurrentVersionID,
+		&i.Targets,
+		&i.Position,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
 const createInstructionFragment = `-- name: CreateInstructionFragment :one
 INSERT INTO instruction_fragments (id, owner_id, slug, title, current_version_id, targets, position,
                                    created_at, updated_at)
 VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $7)
-RETURNING id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at
+RETURNING id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at, archived_at
 `
 
 type CreateInstructionFragmentParams struct {
@@ -50,6 +81,7 @@ func (q *Queries) CreateInstructionFragment(ctx context.Context, arg CreateInstr
 		&i.Position,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
@@ -97,7 +129,7 @@ func (q *Queries) CreateInstructionVersion(ctx context.Context, arg CreateInstru
 }
 
 const getInstructionByID = `-- name: GetInstructionByID :one
-SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, iv.version AS current_version
+SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
 WHERE f.owner_id = $1 AND f.id = $2
@@ -118,6 +150,7 @@ type GetInstructionByIDRow struct {
 	Position         int32      `json:"position"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
+	ArchivedAt       *time.Time `json:"archived_at"`
 	CurrentVersion   *int32     `json:"current_version"`
 }
 
@@ -134,15 +167,17 @@ func (q *Queries) GetInstructionByID(ctx context.Context, arg GetInstructionByID
 		&i.Position,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
 		&i.CurrentVersion,
 	)
 	return i, err
 }
 
 const getInstructionBySlug = `-- name: GetInstructionBySlug :one
-SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, iv.version AS current_version
+SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version, COALESCE(b.size, 0)::bigint AS current_size
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
+LEFT JOIN blobs b ON b.owner_id = f.owner_id AND b.sha256 = iv.body_sha256
 WHERE f.owner_id = $1 AND f.slug = $2
 `
 
@@ -161,7 +196,9 @@ type GetInstructionBySlugRow struct {
 	Position         int32      `json:"position"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
+	ArchivedAt       *time.Time `json:"archived_at"`
 	CurrentVersion   *int32     `json:"current_version"`
+	CurrentSize      int64      `json:"current_size"`
 }
 
 func (q *Queries) GetInstructionBySlug(ctx context.Context, arg GetInstructionBySlugParams) (GetInstructionBySlugRow, error) {
@@ -177,7 +214,9 @@ func (q *Queries) GetInstructionBySlug(ctx context.Context, arg GetInstructionBy
 		&i.Position,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
 		&i.CurrentVersion,
+		&i.CurrentSize,
 	)
 	return i, err
 }
@@ -316,12 +355,19 @@ func (q *Queries) ListInstructionVersions(ctx context.Context, arg ListInstructi
 }
 
 const listInstructions = `-- name: ListInstructions :many
-SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, iv.version AS current_version
+SELECT f.id, f.owner_id, f.slug, f.title, f.current_version_id, f.targets, f.position, f.created_at, f.updated_at, f.archived_at, iv.version AS current_version, COALESCE(b.size, 0)::bigint AS current_size
 FROM instruction_fragments f
 LEFT JOIN instruction_versions iv ON iv.owner_id = f.owner_id AND iv.id = f.current_version_id
+LEFT JOIN blobs b ON b.owner_id = f.owner_id AND b.sha256 = iv.body_sha256
 WHERE f.owner_id = $1
+  AND ($2::boolean OR f.archived_at IS NULL)
 ORDER BY f.position, f.slug
 `
+
+type ListInstructionsParams struct {
+	OwnerID         uuid.UUID `json:"owner_id"`
+	IncludeArchived bool      `json:"include_archived"`
+}
 
 type ListInstructionsRow struct {
 	ID               uuid.UUID  `json:"id"`
@@ -333,11 +379,13 @@ type ListInstructionsRow struct {
 	Position         int32      `json:"position"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
+	ArchivedAt       *time.Time `json:"archived_at"`
 	CurrentVersion   *int32     `json:"current_version"`
+	CurrentSize      int64      `json:"current_size"`
 }
 
-func (q *Queries) ListInstructions(ctx context.Context, ownerID uuid.UUID) ([]ListInstructionsRow, error) {
-	rows, err := q.db.Query(ctx, listInstructions, ownerID)
+func (q *Queries) ListInstructions(ctx context.Context, arg ListInstructionsParams) ([]ListInstructionsRow, error) {
+	rows, err := q.db.Query(ctx, listInstructions, arg.OwnerID, arg.IncludeArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +403,9 @@ func (q *Queries) ListInstructions(ctx context.Context, ownerID uuid.UUID) ([]Li
 			&i.Position,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ArchivedAt,
 			&i.CurrentVersion,
+			&i.CurrentSize,
 		); err != nil {
 			return nil, err
 		}
@@ -368,7 +418,7 @@ func (q *Queries) ListInstructions(ctx context.Context, ownerID uuid.UUID) ([]Li
 }
 
 const lockInstructionBySlug = `-- name: LockInstructionBySlug :one
-SELECT id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at
+SELECT id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at, archived_at
 FROM instruction_fragments
 WHERE owner_id = $1 AND slug = $2
 FOR UPDATE
@@ -392,6 +442,7 @@ func (q *Queries) LockInstructionBySlug(ctx context.Context, arg LockInstruction
 		&i.Position,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
@@ -438,7 +489,7 @@ func (q *Queries) SetInstructionCurrentVersion(ctx context.Context, arg SetInstr
 }
 
 const shareInstructionByID = `-- name: ShareInstructionByID :one
-SELECT id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at
+SELECT id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at, archived_at
 FROM instruction_fragments
 WHERE owner_id = $1 AND id = $2
 FOR SHARE
@@ -463,6 +514,38 @@ func (q *Queries) ShareInstructionByID(ctx context.Context, arg ShareInstruction
 		&i.Position,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
+	)
+	return i, err
+}
+
+const unarchiveInstruction = `-- name: UnarchiveInstruction :one
+UPDATE instruction_fragments
+SET archived_at = NULL, updated_at = $1
+WHERE owner_id = $2 AND slug = $3
+RETURNING id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at, archived_at
+`
+
+type UnarchiveInstructionParams struct {
+	Now     time.Time `json:"now"`
+	OwnerID uuid.UUID `json:"owner_id"`
+	Slug    string    `json:"slug"`
+}
+
+func (q *Queries) UnarchiveInstruction(ctx context.Context, arg UnarchiveInstructionParams) (InstructionFragment, error) {
+	row := q.db.QueryRow(ctx, unarchiveInstruction, arg.Now, arg.OwnerID, arg.Slug)
+	var i InstructionFragment
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Slug,
+		&i.Title,
+		&i.CurrentVersionID,
+		&i.Targets,
+		&i.Position,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ArchivedAt,
 	)
 	return i, err
 }
@@ -471,7 +554,7 @@ const updateInstructionFragment = `-- name: UpdateInstructionFragment :one
 UPDATE instruction_fragments
 SET title = $1, targets = $2, position = $3, updated_at = $4
 WHERE owner_id = $5 AND slug = $6
-RETURNING id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at
+RETURNING id, owner_id, slug, title, current_version_id, targets, position, created_at, updated_at, archived_at
 `
 
 type UpdateInstructionFragmentParams struct {
@@ -503,6 +586,7 @@ func (q *Queries) UpdateInstructionFragment(ctx context.Context, arg UpdateInstr
 		&i.Position,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ArchivedAt,
 	)
 	return i, err
 }

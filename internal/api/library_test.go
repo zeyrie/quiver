@@ -213,6 +213,9 @@ func TestLibraryEndpointsRequireActor(t *testing.T) {
 		{http.MethodGet, "/api/v1/instructions/x", nil},
 		{http.MethodPatch, "/api/v1/instructions/x", map[string]any{}},
 		{http.MethodPost, "/api/v1/instructions/x/versions", map[string]any{"body": "x", "base_version": 1}},
+		{http.MethodDelete, "/api/v1/instructions/x", nil},
+		{http.MethodPost, "/api/v1/instructions/x/unarchive", nil},
+		{http.MethodGet, "/api/v1/instructions/x/versions", nil},
 		{http.MethodGet, "/api/v1/profiles/p/instructions/opencode", nil},
 		{http.MethodGet, "/api/v1/profiles", nil},
 		{http.MethodPost, "/api/v1/profiles", map[string]any{"slug": "x", "name": "x"}},
@@ -699,10 +702,113 @@ func TestInstructionsAndRenderAPI(t *testing.T) {
 	wantProblem(t, a.json(http.MethodPost, "/api/v1/instructions", "alice", map[string]any{"slug": "x", "title": "x", "targets": []string{"vim"}, "body": "x"}), http.StatusUnprocessableEntity, "invalid")
 	wantProblem(t, a.json(http.MethodGet, "/api/v1/instructions/nope", "alice", nil), http.StatusNotFound, "not_found")
 
+	// Versions newest first.
+	rec = a.json(http.MethodGet, "/api/v1/instructions/rules/versions", "alice", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list versions = %d %s", rec.Code, rec.Body)
+	}
+	versions := decode[struct {
+		Versions []struct {
+			Version    int    `json:"version"`
+			BodySHA256 string `json:"body_sha256"`
+			Message    string `json:"message"`
+		} `json:"versions"`
+	}](t, rec)
+	if len(versions.Versions) != 2 || versions.Versions[0].Version != 2 || versions.Versions[0].BodySHA256 != content.HashBytes([]byte("Hello v2")).Prefixed() ||
+		versions.Versions[0].Message != "v2" || versions.Versions[1].Version != 1 {
+		t.Errorf("versions = %+v", versions)
+	}
+
+	// Size is the current body's length, in the detail and the list.
+	rec = a.json(http.MethodGet, "/api/v1/instructions/rules", "alice", nil)
+	if got := decode[struct {
+		Instruction struct {
+			Size int64 `json:"size"`
+		} `json:"instruction"`
+	}](t, rec); rec.Code != http.StatusOK || got.Instruction.Size != int64(len("Hello v2")) {
+		t.Errorf("detail size = %d %+v", rec.Code, got)
+	}
+
+	// Archive: archived_at is set, the default list leaves it out, include_archived brings it back, and a new
+	// version on it is 409 instruction_archived.
+	rec = a.json(http.MethodDelete, "/api/v1/instructions/rules", "alice", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("archive = %d %s", rec.Code, rec.Body)
+	}
+	archived := decode[struct {
+		Instruction struct {
+			Slug       string     `json:"slug"`
+			Size       int64      `json:"size"`
+			ArchivedAt *time.Time `json:"archived_at"`
+		} `json:"instruction"`
+	}](t, rec)
+	if archived.Instruction.Slug != "rules" || archived.Instruction.ArchivedAt == nil || archived.Instruction.Size != int64(len("Hello v2")) {
+		t.Errorf("archived = %+v", archived)
+	}
+	rec = a.json(http.MethodGet, "/api/v1/instructions", "alice", nil)
+	if got := decode[struct {
+		Instructions []struct {
+			Slug string `json:"slug"`
+		} `json:"instructions"`
+	}](t, rec); len(got.Instructions) != 0 {
+		t.Errorf("default list includes archived: %+v", got)
+	}
+	rec = a.json(http.MethodGet, "/api/v1/instructions?include_archived=true", "alice", nil)
+	if got := decode[struct {
+		Instructions []struct {
+			Slug       string     `json:"slug"`
+			ArchivedAt *time.Time `json:"archived_at"`
+		} `json:"instructions"`
+	}](t, rec); len(got.Instructions) != 1 || got.Instructions[0].ArchivedAt == nil {
+		t.Errorf("include_archived list = %+v", got)
+	}
+	// Archived versions stay readable.
+	rec = a.json(http.MethodGet, "/api/v1/instructions/rules/versions", "alice", nil)
+	if rec.Code != http.StatusOK || len(decode[struct {
+		Versions []struct{} `json:"versions"`
+	}](t, rec).Versions) != 2 {
+		t.Errorf("archived versions = %d %s", rec.Code, rec.Body)
+	}
+	// A new version or a PATCH on an archived fragment conflicts.
+	wantProblem(t, a.json(http.MethodPost, "/api/v1/instructions/rules/versions", "alice", map[string]any{"body": "x", "base_version": 2}), http.StatusConflict, "instruction_archived")
+	wantProblem(t, a.json(http.MethodPatch, "/api/v1/instructions/rules", "alice", map[string]any{"title": "x"}), http.StatusConflict, "instruction_archived")
+	// The render no longer includes it.
+	rec = a.json(http.MethodGet, "/api/v1/profiles/personal/instructions/opencode", "alice", nil)
+	if got := decode[struct {
+		Content string `json:"content"`
+	}](t, rec); rec.Code != http.StatusOK || strings.Contains(got.Content, "Hello v2") {
+		t.Errorf("render of an archived fragment = %d %q", rec.Code, got.Content)
+	}
+
+	// Unarchive: archived_at is gone and the list has it again.
+	rec = a.json(http.MethodPost, "/api/v1/instructions/rules/unarchive", "alice", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unarchive = %d %s", rec.Code, rec.Body)
+	}
+	if got := decode[struct {
+		Instruction struct {
+			ArchivedAt *time.Time `json:"archived_at"`
+		} `json:"instruction"`
+	}](t, rec); got.Instruction.ArchivedAt != nil {
+		t.Errorf("unarchive = %+v", got)
+	}
+	rec = a.json(http.MethodGet, "/api/v1/instructions", "alice", nil)
+	if got := decode[struct {
+		Instructions []struct {
+			Slug string `json:"slug"`
+		} `json:"instructions"`
+	}](t, rec); len(got.Instructions) != 1 || got.Instructions[0].Slug != "rules" {
+		t.Errorf("list after unarchive = %+v", got)
+	}
+
 	// Owner isolation.
 	wantProblem(t, a.json(http.MethodGet, "/api/v1/instructions/rules", "bob", nil), http.StatusNotFound, "not_found")
 	wantProblem(t, a.json(http.MethodPatch, "/api/v1/instructions/rules", "bob", map[string]any{"title": "x"}), http.StatusNotFound, "not_found")
 	wantProblem(t, a.json(http.MethodPost, "/api/v1/instructions/rules/versions", "bob", map[string]any{"body": "x", "base_version": 2}), http.StatusNotFound, "not_found")
+	wantProblem(t, a.json(http.MethodGet, "/api/v1/instructions/rules/versions", "bob", nil), http.StatusNotFound, "not_found")
+	wantProblem(t, a.json(http.MethodDelete, "/api/v1/instructions/rules", "bob", nil), http.StatusNotFound, "not_found")
+	wantProblem(t, a.json(http.MethodPost, "/api/v1/instructions/rules/unarchive", "bob", nil), http.StatusNotFound, "not_found")
+	wantProblem(t, a.json(http.MethodGet, "/api/v1/instructions/nope/versions", "alice", nil), http.StatusNotFound, "not_found")
 }
 
 func TestProfilesAndManifestAPI(t *testing.T) {

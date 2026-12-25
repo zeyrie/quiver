@@ -35,17 +35,19 @@ import (
 
 // Event kinds written by this package.
 const (
-	EventSkillCreated       = "skill.created"
-	EventSkillUpdated       = "skill.updated"
-	EventSkillArchived      = "skill.archived"
-	EventSkillVersion       = "skill.version_created"
-	EventSkillRestored      = "skill.restored"
-	EventInstructionCreated = "instruction.created"
-	EventInstructionUpdated = "instruction.updated"
-	EventInstructionVersion = "instruction.version_created"
-	EventProfileCreated     = "profile.created"
-	EventProfileChanged     = "profile.changed"
-	EventProfileDeleted     = "profile.deleted"
+	EventSkillCreated          = "skill.created"
+	EventSkillUpdated          = "skill.updated"
+	EventSkillArchived         = "skill.archived"
+	EventSkillVersion          = "skill.version_created"
+	EventSkillRestored         = "skill.restored"
+	EventInstructionCreated    = "instruction.created"
+	EventInstructionUpdated    = "instruction.updated"
+	EventInstructionVersion    = "instruction.version_created"
+	EventInstructionArchived   = "instruction.archived"
+	EventInstructionUnarchived = "instruction.unarchived"
+	EventProfileCreated        = "profile.created"
+	EventProfileChanged        = "profile.changed"
+	EventProfileDeleted        = "profile.deleted"
 )
 
 // Values for skill_versions.created_from.

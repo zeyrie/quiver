@@ -23,6 +23,8 @@ type Instruction struct {
 	Targets        []string // nil = all targets
 	Position       int
 	CurrentVersion int
+	ArchivedAt     *time.Time
+	Size           int64 // bytes of the current version's body
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 }
@@ -194,6 +196,9 @@ func (s *Service) UpdateInstruction(ctx context.Context, a actor.Actor, slug str
 			}
 			return Instruction{}, apperr.Internal(err)
 		}
+		if frag.ArchivedAt != nil {
+			return Instruction{}, apperr.Conflict("instruction_archived", fmt.Sprintf("instruction fragment %q is archived", slug))
+		}
 		title, targets, position := frag.Title, frag.Targets, int(frag.Position)
 		changed := false
 		bumped := false
@@ -277,6 +282,9 @@ func (s *Service) AddInstructionVersion(ctx context.Context, a actor.Actor, slug
 			}
 			return db.InstructionVersion{}, apperr.Internal(err)
 		}
+		if frag.ArchivedAt != nil {
+			return db.InstructionVersion{}, apperr.Conflict("instruction_archived", fmt.Sprintf("instruction fragment %q is archived", slug))
+		}
 		current := 0
 		if frag.CurrentVersionID != nil {
 			cur, err := q.GetInstructionVersionByID(ctx, db.GetInstructionVersionByIDParams{OwnerID: a.OwnerID, ID: *frag.CurrentVersionID})
@@ -338,12 +346,13 @@ func (s *Service) AddInstructionVersion(ctx context.Context, a actor.Actor, slug
 	return instructionVersionFromRow(version), nil
 }
 
-// ListInstructions returns the owner's fragments in position order, then slug.
-func (s *Service) ListInstructions(ctx context.Context, a actor.Actor) ([]Instruction, error) {
+// ListInstructions returns the owner's fragments in position order, then slug. Archived fragments are left out
+// unless includeArchived is true.
+func (s *Service) ListInstructions(ctx context.Context, a actor.Actor, includeArchived bool) ([]Instruction, error) {
 	if err := requireReader(a); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.Q.ListInstructions(ctx, a.OwnerID)
+	rows, err := s.store.Q.ListInstructions(ctx, db.ListInstructionsParams{OwnerID: a.OwnerID, IncludeArchived: includeArchived})
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -352,6 +361,110 @@ func (s *Service) ListInstructions(ctx context.Context, a actor.Actor) ([]Instru
 		out = append(out, instructionFromListRow(row))
 	}
 	return out, nil
+}
+
+// ListInstructionVersions returns a fragment's versions, newest first. A missing fragment and another owner's
+// fragment give the same not-found error.
+func (s *Service) ListInstructionVersions(ctx context.Context, a actor.Actor, slug string) ([]InstructionVersion, error) {
+	if err := requireReader(a); err != nil {
+		return nil, err
+	}
+	return inReadTx(ctx, s, func(q *db.Queries) ([]InstructionVersion, error) {
+		row, err := q.GetInstructionBySlug(ctx, db.GetInstructionBySlugParams{OwnerID: a.OwnerID, Slug: slug})
+		if err != nil {
+			if noRows(err) {
+				return nil, apperr.NotFound("no such instruction fragment")
+			}
+			return nil, apperr.Internal(err)
+		}
+		rows, err := q.ListInstructionVersions(ctx, db.ListInstructionVersionsParams{OwnerID: a.OwnerID, FragmentID: row.ID})
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		versions := make([]InstructionVersion, 0, len(rows))
+		for _, v := range rows {
+			versions = append(versions, instructionVersionFromRow(v))
+		}
+		return versions, nil
+	})
+}
+
+// ArchiveInstruction archives a fragment. Archiving an archived fragment is a no-op. Profiles that include the
+// fragment get a new revision because archived fragments drop out of manifests and rendered instructions.
+func (s *Service) ArchiveInstruction(ctx context.Context, a actor.Actor, slug string) (Instruction, error) {
+	if err := requireWriter(a); err != nil {
+		return Instruction{}, err
+	}
+	now := s.clock.Now()
+	instruction, err := inTxValue(ctx, s, func(tx store.Tx) (Instruction, error) {
+		q := tx.Queries()
+		locked, err := q.LockInstructionBySlug(ctx, db.LockInstructionBySlugParams{OwnerID: a.OwnerID, Slug: slug})
+		if err != nil {
+			if noRows(err) {
+				return Instruction{}, apperr.NotFound("no such instruction fragment")
+			}
+			return Instruction{}, apperr.Internal(err)
+		}
+		if locked.ArchivedAt == nil {
+			if _, err := q.ArchiveInstruction(ctx, db.ArchiveInstructionParams{Now: now, OwnerID: a.OwnerID, Slug: slug}); err != nil {
+				return Instruction{}, apperr.Internal(err)
+			}
+			if err := s.emit(ctx, tx, a, EventInstructionArchived, "instruction_fragment", locked.ID, map[string]any{"slug": slug}); err != nil {
+				return Instruction{}, err
+			}
+			if err := touchProfilesForRef(ctx, tx, a.OwnerID, manifest.KindInstructionFragment, locked.ID, now); err != nil {
+				return Instruction{}, err
+			}
+		}
+		fresh, err := q.GetInstructionBySlug(ctx, db.GetInstructionBySlugParams{OwnerID: a.OwnerID, Slug: slug})
+		if err != nil {
+			return Instruction{}, apperr.Internal(err)
+		}
+		return instructionFromRow(fresh), nil
+	})
+	if err != nil {
+		return Instruction{}, err
+	}
+	return instruction, nil
+}
+
+// UnarchiveInstruction restores an archived fragment. Unarchiving one that isn't archived is a no-op. Profiles
+// that include the fragment get a new revision because the fragment comes back into manifests and renders.
+func (s *Service) UnarchiveInstruction(ctx context.Context, a actor.Actor, slug string) (Instruction, error) {
+	if err := requireWriter(a); err != nil {
+		return Instruction{}, err
+	}
+	now := s.clock.Now()
+	instruction, err := inTxValue(ctx, s, func(tx store.Tx) (Instruction, error) {
+		q := tx.Queries()
+		locked, err := q.LockInstructionBySlug(ctx, db.LockInstructionBySlugParams{OwnerID: a.OwnerID, Slug: slug})
+		if err != nil {
+			if noRows(err) {
+				return Instruction{}, apperr.NotFound("no such instruction fragment")
+			}
+			return Instruction{}, apperr.Internal(err)
+		}
+		if locked.ArchivedAt != nil {
+			if _, err := q.UnarchiveInstruction(ctx, db.UnarchiveInstructionParams{Now: now, OwnerID: a.OwnerID, Slug: slug}); err != nil {
+				return Instruction{}, apperr.Internal(err)
+			}
+			if err := s.emit(ctx, tx, a, EventInstructionUnarchived, "instruction_fragment", locked.ID, map[string]any{"slug": slug}); err != nil {
+				return Instruction{}, err
+			}
+			if err := touchProfilesForRef(ctx, tx, a.OwnerID, manifest.KindInstructionFragment, locked.ID, now); err != nil {
+				return Instruction{}, err
+			}
+		}
+		fresh, err := q.GetInstructionBySlug(ctx, db.GetInstructionBySlugParams{OwnerID: a.OwnerID, Slug: slug})
+		if err != nil {
+			return Instruction{}, apperr.Internal(err)
+		}
+		return instructionFromRow(fresh), nil
+	})
+	if err != nil {
+		return Instruction{}, err
+	}
+	return instruction, nil
 }
 
 // GetInstruction returns one fragment with its current version and body, read in one snapshot.
@@ -406,6 +519,8 @@ func instructionFromRow(row db.GetInstructionBySlugRow) Instruction {
 		Targets:        row.Targets,
 		Position:       int(row.Position),
 		CurrentVersion: currentVersion(row.CurrentVersion),
+		ArchivedAt:     row.ArchivedAt,
+		Size:           row.CurrentSize,
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}
@@ -419,6 +534,8 @@ func instructionFromListRow(row db.ListInstructionsRow) Instruction {
 		Targets:        row.Targets,
 		Position:       int(row.Position),
 		CurrentVersion: currentVersion(row.CurrentVersion),
+		ArchivedAt:     row.ArchivedAt,
+		Size:           row.CurrentSize,
 		CreatedAt:      row.CreatedAt,
 		UpdatedAt:      row.UpdatedAt,
 	}

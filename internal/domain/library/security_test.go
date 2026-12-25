@@ -44,12 +44,16 @@ func TestActorKinds(t *testing.T) {
 		"list skills":    func(a actor.Actor) error { _, err := e.svc.ListSkills(ctx, a, false); return err },
 		"get skill":      func(a actor.Actor) error { _, _, err := e.svc.GetSkill(ctx, a, "demo"); return err },
 		"skill versions": func(a actor.Actor) error { _, err := e.svc.ListSkillVersions(ctx, a, "demo"); return err },
-		"list fragments": func(a actor.Actor) error { _, err := e.svc.ListInstructions(ctx, a); return err },
+		"list fragments": func(a actor.Actor) error { _, err := e.svc.ListInstructions(ctx, a, false); return err },
 		"get fragment":   func(a actor.Actor) error { _, err := e.svc.GetInstruction(ctx, a, "rules"); return err },
-		"list profiles":  func(a actor.Actor) error { _, err := e.svc.ListProfiles(ctx, a); return err },
-		"get profile":    func(a actor.Actor) error { _, err := e.svc.GetProfile(ctx, a, "base"); return err },
-		"profile items":  func(a actor.Actor) error { _, err := e.svc.GetProfileItems(ctx, a, "base"); return err },
-		"manifest":       func(a actor.Actor) error { _, err := e.svc.ResolveManifest(ctx, a, "base"); return err },
+		"fragment versions": func(a actor.Actor) error {
+			_, err := e.svc.ListInstructionVersions(ctx, a, "rules")
+			return err
+		},
+		"list profiles": func(a actor.Actor) error { _, err := e.svc.ListProfiles(ctx, a); return err },
+		"get profile":   func(a actor.Actor) error { _, err := e.svc.GetProfile(ctx, a, "base"); return err },
+		"profile items": func(a actor.Actor) error { _, err := e.svc.GetProfileItems(ctx, a, "base"); return err },
+		"manifest":      func(a actor.Actor) error { _, err := e.svc.ResolveManifest(ctx, a, "base"); return err },
 		"render": func(a actor.Actor) error {
 			_, err := e.svc.RenderInstructions(ctx, a, "base", "opencode")
 			return err
@@ -116,6 +120,14 @@ func TestActorKinds(t *testing.T) {
 		},
 		"delete profile": func(a actor.Actor) error { return e.svc.DeleteProfile(ctx, a, "does-not-exist") },
 		"archive":        func(a actor.Actor) error { _, err := e.svc.ArchiveSkill(ctx, a, "does-not-exist"); return err },
+		"archive fragment": func(a actor.Actor) error {
+			_, err := e.svc.ArchiveInstruction(ctx, a, "does-not-exist")
+			return err
+		},
+		"unarchive fragment": func(a actor.Actor) error {
+			_, err := e.svc.UnarchiveInstruction(ctx, a, "does-not-exist")
+			return err
+		},
 	}
 	getBlob := func(a actor.Actor) error { _, err := e.svc.GetBlob(ctx, a, blobHash); return err }
 

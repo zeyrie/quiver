@@ -7,7 +7,7 @@
 //     item, and replaces an inherited item for the same kind and ref (for example to change its pin).
 //   - Parent profiles have no parent themselves: one level of inheritance only.
 //   - An item's pin {"version": N} selects that version; without a pin the current version is used.
-//   - Archived skills are left out.
+//   - Archived skills and fragments are left out.
 //   - Fragments are rendered in position order, then by slug. A fragment with no targets applies to every
 //     target; otherwise only to the targets it names.
 //   - Skills are sorted by ID; the output is deterministic.
@@ -122,6 +122,7 @@ type Fragment struct {
 	Position int
 	Targets  []string // nil or empty = all targets
 	Current  int
+	Archived bool
 	Versions map[int]FragmentVersion
 }
 
@@ -226,6 +227,9 @@ func Resolve(p Profile, cat Catalog) (Manifest, error) {
 			if !ok {
 				return Manifest{}, apperr.Conflict("missing_item",
 					fmt.Sprintf("profile %q includes instruction fragment %s, which doesn't exist", p.Slug, item.RefID))
+			}
+			if fragment.Archived {
+				continue
 			}
 			version, err := resolveVersion(p.Slug, "instruction fragment", fragment.Slug, fragment.Current, func(v int) bool {
 				_, ok := fragment.Versions[v]

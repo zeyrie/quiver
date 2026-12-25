@@ -600,6 +600,9 @@ func checkItemRef(ctx context.Context, q *db.Queries, ownerID uuid.UUID, it Item
 			}
 			return apperr.Internal(err)
 		}
+		if it.Mode == manifest.ModeInclude && frag.ArchivedAt != nil {
+			return apperr.Invalid("items", fmt.Sprintf("fragment %q is archived", frag.Slug))
+		}
 		if it.Pin != nil {
 			missing := apperr.Invalid("pin", fmt.Sprintf("instruction fragment %q has no version %d", frag.Slug, it.Pin.Version))
 			if it.Pin.Version > math.MaxInt32 {

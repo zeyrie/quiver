@@ -158,7 +158,7 @@ naming those profiles: skills can hold scripts, so one approved import must not 
 `PATCH /machines/{id}` to move the machine that asked to that profile, on the same condition. Everything else is
 403 `forbidden`. So it can't rename, retarget, empty or delete any profile, fill a profile it didn't create (even
 one created in the console under the grant's name after the request), change a skill another profile uses, archive
-or restore skills, edit or version existing fragments, or touch another machine. Machines the owner has put on the
+or restore skills, archive or restore fragments, edit or version existing fragments, or touch another machine. Machines the owner has put on the
 import's own profile do get what a re-import from its machine sets there.
 
 ```
@@ -284,21 +284,35 @@ GET  /api/v1/blobs/{sha256}                raw bytes, application/octet-stream
 #### Instructions
 
 ```
-GET    /api/v1/instructions                                  → {instructions: [Instruction]}
+GET    /api/v1/instructions?include_archived=false           → {instructions: [Instruction]}
 POST   /api/v1/instructions                                  {slug, title, targets?, position?, body, message?} → 201 {instruction, version}
 GET    /api/v1/instructions/{slug}                           → {instruction, current, body}
 PATCH  /api/v1/instructions/{slug}                           {title?, targets?, position?} → {instruction}
+DELETE /api/v1/instructions/{slug}                           archives → {instruction}
+POST   /api/v1/instructions/{slug}/unarchive                 restores → {instruction}
+GET    /api/v1/instructions/{slug}/versions                  newest first → {versions: [InstructionVersion]}
 POST   /api/v1/instructions/{slug}/versions                 {body, message?, base_version} → 201 {version}
 ```
 
-- An `Instruction` is `{id, slug, title, targets, position, current_version, created_at, updated_at}`.
-  `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`, `agents`, in canonical
-  order. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?, created_at}`.
+- An `Instruction` is `{id, slug, title, targets, position, current_version, archived_at?, size, created_at,
+  updated_at}`. `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`, `agents`,
+  in canonical order. `size` is the byte length of the current version's body. `archived_at` is present only
+  on archived fragments. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?,
+  created_at}`.
 - `position` is between -1,000,000 and 1,000,000 (otherwise 422).
-- `GET /instructions` is in `position` order, then slug. `GET /instructions/{slug}` includes the current
-  version and its `body`.
+- `GET /instructions` is in `position` order, then slug, with archived fragments left out unless
+  `include_archived=true`. `GET /instructions/{slug}` includes the current version and its `body`.
+- `GET /instructions/{slug}/versions` lists the fragment's versions newest first. Versions of an archived
+  fragment stay readable.
 - `PATCH` changes only the fields sent; send `"targets": []` to apply the fragment to all targets. Changing
   `targets` or `position` bumps the revision of profiles that include it; changing `title` doesn't.
+- `DELETE` archives the fragment: it leaves manifests, rendered instructions and the default list, and
+  profiles that include it get a new revision. Archiving twice is a no-op. `POST .../unarchive` clears
+  `archived_at` and brings the fragment back into manifests, renders and the default list, bumping those
+  revisions again; unarchiving one that isn't archived is a no-op.
+- An archived fragment can't be edited or versioned: `PATCH` and `POST .../versions` answer **409
+  problem+json with code `instruction_archived`**. Including an archived fragment in a profile's items is 422
+  `invalid`; excluding one is allowed.
 - `POST .../versions` is optimistic: `base_version` is required and must be the current version, otherwise the
   answer is **409 problem+json with code `stale_version`**. A new version bumps the revision of profiles that
   include the fragment.

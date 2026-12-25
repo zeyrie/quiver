@@ -12,14 +12,16 @@ import (
 )
 
 type instructionResponse struct {
-	ID             uuid.UUID `json:"id"`
-	Slug           string    `json:"slug"`
-	Title          string    `json:"title"`
-	Targets        []string  `json:"targets" doc:"Targets this fragment applies to; null means all"`
-	Position       int       `json:"position" doc:"Order within the rendered document"`
-	CurrentVersion int       `json:"current_version"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             uuid.UUID  `json:"id"`
+	Slug           string     `json:"slug"`
+	Title          string     `json:"title"`
+	Targets        []string   `json:"targets" doc:"Targets this fragment applies to; null means all"`
+	Position       int        `json:"position" doc:"Order within the rendered document"`
+	CurrentVersion int        `json:"current_version"`
+	ArchivedAt     *time.Time `json:"archived_at,omitempty" doc:"When the fragment was archived"`
+	Size           int64      `json:"size" doc:"Bytes of the current version's body"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 type instructionVersionResponse struct {
@@ -39,6 +41,8 @@ func instructionToResponse(i library.Instruction) instructionResponse {
 		Targets:        i.Targets,
 		Position:       i.Position,
 		CurrentVersion: i.CurrentVersion,
+		ArchivedAt:     i.ArchivedAt,
+		Size:           i.Size,
 		CreatedAt:      i.CreatedAt,
 		UpdatedAt:      i.UpdatedAt,
 	}
@@ -61,7 +65,7 @@ func (h apiHandlers) registerInstructions(api huma.API) {
 		Method:      http.MethodGet,
 		Path:        "/instructions",
 		Summary:     "List instruction fragments",
-		Description: "In position order, then slug.",
+		Description: "In position order, then slug. Archived fragments are left out unless include_archived=true.",
 		Tags:        []string{"Library"},
 	}), h.listInstructions)
 	huma.Register(api, libraryOp(huma.Operation{
@@ -94,11 +98,42 @@ func (h apiHandlers) registerInstructions(api huma.API) {
 		Method:        http.MethodPost,
 		Path:          "/instructions/{slug}/versions",
 		Summary:       "Add a new instruction version",
-		Description:   "base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment.",
+		Description:   "base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment. An archived fragment answers 409 instruction_archived.",
 		Tags:          []string{"Library"},
 		DefaultStatus: http.StatusCreated,
 		Errors:        []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity},
 	}), h.addInstructionVersion)
+	huma.Register(api, libraryOp(huma.Operation{
+		OperationID: "archive-instruction",
+		Method:      http.MethodDelete,
+		Path:        "/instructions/{slug}",
+		Summary:     "Archive an instruction fragment",
+		Description: "Soft-deletes the fragment: it leaves manifests, renders and the default list, but its versions stay readable. Profiles that include it get a new revision. Archiving twice is a no-op.",
+		Tags:        []string{"Library"},
+		Errors:      []int{http.StatusUnauthorized, http.StatusNotFound},
+	}), h.archiveInstruction)
+	huma.Register(api, libraryOp(huma.Operation{
+		OperationID: "unarchive-instruction",
+		Method:      http.MethodPost,
+		Path:        "/instructions/{slug}/unarchive",
+		Summary:     "Restore an archived instruction fragment",
+		Description: "Clears archived_at: the fragment comes back into manifests, renders and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op.",
+		Tags:        []string{"Library"},
+		Errors:      []int{http.StatusUnauthorized, http.StatusNotFound},
+	}), h.unarchiveInstruction)
+	huma.Register(api, libraryOp(huma.Operation{
+		OperationID: "list-instruction-versions",
+		Method:      http.MethodGet,
+		Path:        "/instructions/{slug}/versions",
+		Summary:     "List an instruction fragment's versions",
+		Description: "Newest first.",
+		Tags:        []string{"Library"},
+		Errors:      []int{http.StatusUnauthorized, http.StatusNotFound},
+	}), h.listInstructionVersions)
+}
+
+type listInstructionsInput struct {
+	IncludeArchived bool `query:"include_archived" doc:"Include archived instruction fragments"`
 }
 
 type listInstructionsOutput struct {
@@ -107,12 +142,12 @@ type listInstructionsOutput struct {
 	}
 }
 
-func (h apiHandlers) listInstructions(ctx context.Context, _ *struct{}) (*listInstructionsOutput, error) {
+func (h apiHandlers) listInstructions(ctx context.Context, in *listInstructionsInput) (*listInstructionsOutput, error) {
 	a, err := requireActor(ctx)
 	if err != nil {
 		return nil, err
 	}
-	list, err := h.svc.ListInstructions(ctx, a)
+	list, err := h.svc.ListInstructions(ctx, a, in.IncludeArchived)
 	if err != nil {
 		return nil, h.fail(ctx, err)
 	}
@@ -255,6 +290,63 @@ func (h apiHandlers) addInstructionVersion(ctx context.Context, in *addInstructi
 	}
 	out := &addInstructionVersionOutput{}
 	out.Body.Version = instructionVersionToResponse(version)
+	return out, nil
+}
+
+type archiveInstructionOutput struct {
+	Body struct {
+		Instruction instructionResponse `json:"instruction"`
+	}
+}
+
+func (h apiHandlers) archiveInstruction(ctx context.Context, in *instructionSlugInput) (*archiveInstructionOutput, error) {
+	a, err := requireActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	frag, err := h.svc.ArchiveInstruction(ctx, a, in.Slug)
+	if err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	out := &archiveInstructionOutput{}
+	out.Body.Instruction = instructionToResponse(frag)
+	return out, nil
+}
+
+func (h apiHandlers) unarchiveInstruction(ctx context.Context, in *instructionSlugInput) (*archiveInstructionOutput, error) {
+	a, err := requireActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	frag, err := h.svc.UnarchiveInstruction(ctx, a, in.Slug)
+	if err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	out := &archiveInstructionOutput{}
+	out.Body.Instruction = instructionToResponse(frag)
+	return out, nil
+}
+
+type listInstructionVersionsOutput struct {
+	Body struct {
+		Versions []instructionVersionResponse `json:"versions"`
+	}
+}
+
+func (h apiHandlers) listInstructionVersions(ctx context.Context, in *instructionSlugInput) (*listInstructionVersionsOutput, error) {
+	a, err := requireActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := h.svc.ListInstructionVersions(ctx, a, in.Slug)
+	if err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	out := &listInstructionVersionsOutput{}
+	out.Body.Versions = make([]instructionVersionResponse, 0, len(versions))
+	for _, v := range versions {
+		out.Body.Versions = append(out.Body.Versions, instructionVersionToResponse(v))
+	}
 	return out, nil
 }
 

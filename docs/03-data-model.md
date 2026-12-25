@@ -157,7 +157,8 @@ instruction_fragments (
   id, owner_id, slug, title,
   current_version_id,
   targets text[] null,                    -- null = all tools; or a subset (e.g. only claude-code)
-  position int                            -- order within the rendered document
+  position int,                           -- order within the rendered document
+  archived_at null                        -- archived fragments leave manifests and renders; their versions stay
 )
 instruction_versions (id, fragment_id, version, body_sha256, message, author_id)
 ```
