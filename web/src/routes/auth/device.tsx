@@ -15,7 +15,7 @@ import {
   profilesQuery,
   rememberDeviceCode,
 } from '@/api/machines'
-import { useStepUp } from '@/components/step-up'
+import { isCancelled, useStepUp } from '@/components/step-up'
 import { AuthCard, Button, ErrorMessage, Field, SecondaryButton } from '@/components/ui'
 
 export const Route = createFileRoute('/auth/device')({
@@ -128,7 +128,6 @@ function Approval({ userCode, onOtherCode }: { userCode: string; onOtherCode: ()
   return <Request enrollment={claim.data} userCode={userCode} />
 }
 
-const isCancel = (err: unknown) => err instanceof Error && err.message === 'Cancelled.'
 
 function Request({ enrollment, userCode }: { enrollment: Enrollment; userCode: string }) {
   const profiles = useQuery(profilesQuery)
@@ -209,7 +208,7 @@ function Request({ enrollment, userCode }: { enrollment: Enrollment; userCode: s
       </dl>
 
       {/* Cancelling the step-up dialog isn't an error to show. */}
-      <ErrorMessage error={profiles.error ?? (isCancel(approve.error) ? null : approve.error) ?? deny.error} />
+      <ErrorMessage error={profiles.error ?? (isCancelled(approve.error) ? null : approve.error) ?? deny.error} />
 
       {decided && (
         <p role="alert" className="rounded-md bg-neutral-100 px-3 py-2 dark:bg-neutral-800">

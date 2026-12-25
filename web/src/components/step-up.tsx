@@ -13,6 +13,11 @@ interface Pending {
 
 const asError = (err: unknown) => (err instanceof Error ? err : new Error(String(err)))
 
+/** Whether err is the step-up dialog being cancelled: not an error to show. */
+export function isCancelled(err: unknown): boolean {
+  return err instanceof Error && err.message === 'Cancelled.'
+}
+
 /**
  * Runs a sensitive action, asking for a fresh TOTP code first when the server answers 403 step_up_required.
  * Put `dialog` in the caller's JSX. `run` resolves or rejects with the action's own result.

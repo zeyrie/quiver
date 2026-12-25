@@ -13,7 +13,7 @@ import {
   pendingGrantCode,
   rememberGrantCode,
 } from '@/api/machines'
-import { useStepUp } from '@/components/step-up'
+import { isCancelled, useStepUp } from '@/components/step-up'
 import { AuthCard, Button, ErrorMessage, Field, SecondaryButton } from '@/components/ui'
 
 // Approving a machine grant (docs/04-api.md#machine-grants): `quiver import` on an enrolled machine asks for a
@@ -131,7 +131,6 @@ function Lookup({ userCode, onOtherCode }: { userCode: string; onOtherCode: () =
   return <Request grant={find.data} userCode={userCode} />
 }
 
-const isCancel = (err: unknown) => err instanceof Error && err.message === 'Cancelled.'
 
 function Request({ grant, userCode }: { grant: Grant; userCode: string }) {
   const [decision, setDecision] = useState<'approved' | 'denied' | null>(null)
@@ -198,7 +197,7 @@ function Request({ grant, userCode }: { grant: Grant; userCode: string }) {
       </dl>
 
       {/* Cancelling the step-up dialog isn't an error to show. */}
-      <ErrorMessage error={(isCancel(approve.error) ? null : approve.error) ?? deny.error} />
+      <ErrorMessage error={(isCancelled(approve.error) ? null : approve.error) ?? deny.error} />
 
       <div className="flex gap-2">
         <Button disabled={approve.isPending || deny.isPending} onClick={() => approve.mutate()}>
