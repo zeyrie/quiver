@@ -19,6 +19,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/blobcache"
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/fsx"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/keychain"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/paths"
@@ -111,6 +112,9 @@ func (d *Deps) WipeRevoked(ctx context.Context) error {
 		errs = append(errs, fmt.Errorf("secrets: %w", err))
 	}
 	if err := removeIfExists(d.Paths.Manifest()); err != nil {
+		errs = append(errs, err)
+	}
+	if err := importer.RemoveJournal(d.Paths.StateDir); err != nil {
 		errs = append(errs, err)
 	}
 	if cfg, err := config.Load(d.Paths.ConfigFile()); err == nil {

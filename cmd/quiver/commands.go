@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -153,14 +155,14 @@ func (a *app) syncCmd() *cobra.Command {
 					a.printJSON(out)
 					return nil
 				}
-				a.printPlan(p)
+				a.printPlan(machine.WithoutDeferred(p, pending))
 				if pending != nil {
 					a.printRetire(pending)
 				}
 				a.say("Dry run: nothing was changed.")
 				return nil
 			}
-			a.printPlan(p)
+			a.printPlan(machine.WithoutDeferred(p, pending))
 			if pending != nil {
 				a.printRetire(pending)
 			}
@@ -203,11 +205,11 @@ func (a *app) syncCmd() *cobra.Command {
 			}
 
 			if pending != nil && opts.AdoptConfirmed {
-				retired, sr, err := d.SwitchOver(ctx, f, e, pending, opts)
+				sw, err := d.SwitchOver(ctx, f, e, p, pending, opts)
 				if err != nil {
 					return err
 				}
-				return a.reportSwitchOver(retired, sr, map[string]any{"source": f.Source, "reported": sr.Reported})
+				return a.reportSwitchOver(sw, map[string]any{"source": f.Source, "reported": sw.Sync.Reported})
 			}
 			sr, err := d.Apply(ctx, f, e, p, opts)
 			if err != nil {
@@ -335,6 +337,7 @@ func (a *app) statusCmd() *cobra.Command {
 				if s.TargetsErr != nil {
 					out["targets_error"] = s.TargetsErr.Error()
 				}
+				out["restorable_originals"] = s.Restorable
 				if s.Targets != nil {
 					ts := make([]map[string]any, 0, len(s.Targets))
 					for _, t := range s.Targets {
@@ -390,6 +393,9 @@ func (a *app) statusCmd() *cobra.Command {
 					}
 				}
 			}
+			if s.Restorable > 0 {
+				a.say("Originals: %d files and skills quiver import replaced are kept; quiver unenroll can put them back.", s.Restorable)
+			}
 			a.printLocations(d.Paths)
 			return nil
 		},
@@ -397,7 +403,7 @@ func (a *app) statusCmd() *cobra.Command {
 }
 
 func (a *app) unenrollCmd() *cobra.Command {
-	var keepFiles, yes, dryRun bool
+	var keepFiles, yes, dryRun, restore, noRestore bool
 	cmd := &cobra.Command{
 		Use:   "unenroll",
 		Short: "Remove the machine token, the keychain items and (by default) everything quiver wrote",
@@ -413,6 +419,13 @@ func (a *app) unenrollCmd() *cobra.Command {
 				return err
 			}
 			defer unlock()
+			if restore && noRestore {
+				return errors.New("use --restore or --no-restore, not both")
+			}
+			originals, err := d.Originals()
+			if err != nil {
+				return err
+			}
 			if dryRun {
 				st, err := apply.LoadState(d.Paths.StateFile())
 				if err != nil {
@@ -426,6 +439,9 @@ func (a *app) unenrollCmd() *cobra.Command {
 					a.say("Would back up and remove the %d items quiver wrote.", len(st.Items))
 				}
 				a.say("Would delete quiver's keychain items, %s, config.toml and the cached manifest.", apply.Tilde(d.Paths.Home, d.Paths.Secrets()))
+				if n := len(originals.Items); n > 0 && !noRestore {
+					a.say("Would offer to put back %s that quiver import replaced.", plural(n, "original"))
+				}
 				a.say("Dry run: nothing was changed.")
 				return nil
 			}
@@ -443,6 +459,20 @@ func (a *app) unenrollCmd() *cobra.Command {
 					return nil
 				}
 			}
+			// Asked before anything changes, so the answer can't be lost to a failed removal.
+			doRestore := restore
+			if n := len(originals.Items); n > 0 && !restore && !noRestore {
+				if !a.isTTY() || a.jsonOut {
+					return fmt.Errorf("quiver import replaced %s on this machine; run again with --restore to put them back or --no-restore to keep quiver's copies", plural(n, "original"))
+				}
+				a.say("quiver import replaced these with quiver's managed files:")
+				for _, it := range originals.Items {
+					a.say("  %s", apply.Tilde(d.Paths.Home, it.Path))
+				}
+				if doRestore, err = a.confirm("Put the originals back (where nothing else is there now)?"); err != nil {
+					return err
+				}
+			}
 			res, err := d.Unenroll(cmd.Context(), keepFiles)
 			if res != nil && res.Removed != nil && !a.jsonOut {
 				a.printResult(res.Removed)
@@ -450,21 +480,53 @@ func (a *app) unenrollCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var restored []importer.Restored
+			if doRestore {
+				if restored, err = d.RestoreOriginals(); err != nil {
+					return fmt.Errorf("unenrolled, but putting the originals back failed: %w", err)
+				}
+			}
+			left := 0
+			for _, r := range restored {
+				if !r.Done {
+					left++
+				}
+			}
 			if a.jsonOut {
 				out := map[string]any{"unenrolled": true}
 				if res.Removed != nil {
 					out["removed"] = resultJSON(res.Removed)
 				}
+				rs := make([]map[string]any, 0, len(restored))
+				for _, r := range restored {
+					rs = append(rs, map[string]any{"path": r.Path, "restored": r.Done, "reason": r.Reason})
+				}
+				out["restored"] = rs
 				a.printJSON(out)
-				return nil
+			} else {
+				for _, r := range restored {
+					if r.Done {
+						a.say("  restored %s", apply.Tilde(d.Paths.Home, r.Path))
+					} else {
+						a.say("  kept     %s: %s", apply.Tilde(d.Paths.Home, r.Path), r.Reason)
+					}
+				}
+				if left > 0 {
+					a.say("The originals not put back are in %s.", apply.Tilde(d.Paths.Home, filepath.Join(d.Paths.StateDir, importer.OriginalsDir)))
+				}
+				a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
 			}
-			a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
+			if left > 0 {
+				return fmt.Errorf("%s couldn't be put back", plural(left, "original"))
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&keepFiles, "keep-files", false, "leave the files quiver wrote in place")
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "don't ask for confirmation")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "show what would be removed without changing anything")
+	cmd.Flags().BoolVar(&restore, "restore", false, "put back the originals quiver import replaced (where the path is free or holds only quiver's file)")
+	cmd.Flags().BoolVar(&noRestore, "no-restore", false, "don't put back the originals quiver import replaced (they stay in quiver's state directory)")
 	return cmd
 }
 

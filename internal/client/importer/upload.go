@@ -10,6 +10,7 @@ import (
 
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/content"
+	libmanifest "github.com/zeyrie/quiver/internal/manifest"
 )
 
 // Library is the part of the API client import uses, with a machine grant's access token.
@@ -21,7 +22,7 @@ type Library interface {
 	Blob(ctx context.Context, sha256hex string) ([]byte, error)
 	ListInstructions(ctx context.Context) ([]api.Instruction, error)
 	GetInstruction(ctx context.Context, slug string) (*api.InstructionDetail, error)
-	CreateInstruction(ctx context.Context, in api.NewInstruction) (*api.Instruction, error)
+	CreateInstruction(ctx context.Context, in api.NewInstruction) (*api.CreatedInstruction, error)
 	GetProfile(ctx context.Context, slug string) (*api.Profile, error)
 	CreateProfile(ctx context.Context, slug, name string) (*api.Profile, error)
 	ProfileItems(ctx context.Context, slug string) (int64, []api.ProfileItem, error)
@@ -106,8 +107,11 @@ func skillMDOf(ctx context.Context, lib Library, tree content.Hash) ([]byte, err
 
 // Uploaded is what an upload did.
 type Uploaded struct {
-	Skills         []SkillResult
-	Fragments      []FragmentResult
+	Skills    []SkillResult
+	Fragments []FragmentResult
+	// Replaced is how many of import's earlier fragments left the profile because this run imported their
+	// tools' files again (they stay in the library).
+	Replaced       int
 	Profile        string
 	ProfileCreated bool
 	Revision       int64
@@ -123,7 +127,7 @@ type SkillResult struct {
 // FragmentResult is one fragment's upload.
 type FragmentResult struct {
 	Slug   string
-	Action string // created, unchanged (the library already had it)
+	Action string // created, unchanged (the library already had it), split (a copy for the tools not re-imported)
 }
 
 // Included reports whether the skill ended up in the profile.
@@ -142,11 +146,15 @@ type UploadInput struct {
 }
 
 // Upload stores the plan in the library, idempotently: a skill or fragment the library already has with the same
-// content is reused, so running import again after an interruption creates no duplicates. Then it adds everything
-// to the profile (creating it, unless the journal says an earlier run of import did) and moves the machine to it.
+// content is reused, so running import again after an interruption creates no duplicates. Then it puts everything
+// in the profile (creating it, unless the journal says an earlier run of import did) and moves the machine to it.
+//
+// In a profile import created, the instruction fragments an earlier run put there for the tools whose files this
+// run imports are replaced, not added to: each tool's fragments in the profile are exactly its file's sections
+// again. A fragment shared with a tool whose file isn't imported this time gets a copy limited to that tool.
 func (p *Plan) Upload(ctx context.Context, lib Library, in UploadInput) (*Uploaded, error) {
 	up := &Uploaded{Profile: in.Profile}
-	var items []api.ProfileItem
+	var skills []api.ProfileItem
 	for _, g := range p.Skills.Groups {
 		res, ref, err := p.uploadSkill(ctx, lib, g, in)
 		if err != nil {
@@ -154,43 +162,93 @@ func (p *Plan) Upload(ctx context.Context, lib Library, in UploadInput) (*Upload
 		}
 		up.Skills = append(up.Skills, res)
 		if ref != "" {
-			items = append(items, api.ProfileItem{Kind: "skill", RefID: ref, Mode: "include"})
+			skills = append(skills, api.ProfileItem{Kind: "skill", RefID: ref, Mode: "include"})
 		}
 	}
-	frags, refs, err := p.uploadFragments(ctx, lib, in.Message)
+
+	profileID, err := p.ensureProfile(ctx, lib, in, up)
 	if err != nil {
 		return up, err
 	}
-	up.Fragments = frags
-	for _, ref := range refs {
-		items = append(items, api.ProfileItem{Kind: "instruction_fragment", RefID: ref, Mode: "include"})
+	_, items, err := lib.ProfileItems(ctx, in.Profile)
+	if err != nil {
+		return up, fmt.Errorf("reading profile %s: %w", in.Profile, err)
 	}
-
-	if _, err := lib.GetProfile(ctx, in.Profile); api.IsStatus(err, http.StatusNotFound) {
-		if _, err := lib.CreateProfile(ctx, in.Profile, in.Profile); err != nil {
-			return up, fmt.Errorf("creating profile %s: %w", in.Profile, err)
+	earlier := map[string]bool{}
+	for _, it := range items {
+		if it.Kind == "instruction_fragment" && slices.Contains(in.Journal.Fragments[profileID], it.RefID) {
+			earlier[it.RefID] = true
 		}
-		up.ProfileCreated = true
-		in.Journal.ProfilesCreated = appendNew(in.Journal.ProfilesCreated, in.Profile)
+	}
+	frags, refs, drop, err := p.uploadFragments(ctx, lib, in.Message, earlier)
+	if err != nil {
+		return up, err
+	}
+	up.Fragments, up.Replaced = frags, len(drop)
+	add := skills
+	for _, ref := range refs {
+		add = append(add, api.ProfileItem{Kind: "instruction_fragment", RefID: ref, Mode: "include"})
+	}
+	rev, err := setItems(ctx, lib, in.Profile, drop, add)
+	if err != nil {
+		return up, err
+	}
+	up.Revision = rev
+	if len(refs) > 0 || len(drop) > 0 {
+		if in.Journal.Fragments == nil {
+			in.Journal.Fragments = map[string][]string{}
+		}
+		var mine []string
+		for id := range earlier {
+			if !drop[id] {
+				mine = append(mine, id)
+			}
+		}
+		for _, ref := range refs {
+			if !slices.Contains(mine, ref) {
+				mine = append(mine, ref)
+			}
+		}
+		slices.Sort(mine)
+		in.Journal.Fragments[profileID] = mine
 		if in.SaveJournal != nil {
 			if err := in.SaveJournal(in.Journal); err != nil {
 				return up, err
 			}
 		}
-	} else if err != nil {
-		return up, fmt.Errorf("looking up profile %s: %w", in.Profile, err)
-	} else if !slices.Contains(in.Journal.ProfilesCreated, in.Profile) {
-		return up, fmt.Errorf("profile %s already exists and wasn't created by quiver import on this machine; choose another name", in.Profile)
 	}
-	rev, err := addItems(ctx, lib, in.Profile, items)
-	if err != nil {
-		return up, err
-	}
-	up.Revision = rev
 	if err := lib.MoveMachine(ctx, in.MachineID, in.Profile); err != nil {
 		return up, fmt.Errorf("moving this machine to profile %s: %w", in.Profile, err)
 	}
 	return up, nil
+}
+
+// ensureProfile creates the profile, or checks that the existing one is the profile an earlier run of import
+// created for this enrollment (same slug and server ID), and returns its ID.
+func (p *Plan) ensureProfile(ctx context.Context, lib Library, in UploadInput, up *Uploaded) (string, error) {
+	prof, err := lib.GetProfile(ctx, in.Profile)
+	if api.IsStatus(err, http.StatusNotFound) {
+		created, err := lib.CreateProfile(ctx, in.Profile, in.Profile)
+		if err != nil {
+			return "", fmt.Errorf("creating profile %s: %w", in.Profile, err)
+		}
+		up.ProfileCreated = true
+		in.Journal.Profiles = append(slices.DeleteFunc(in.Journal.Profiles, func(c CreatedProfile) bool { return c.Slug == in.Profile }),
+			CreatedProfile{Slug: in.Profile, ID: created.ID})
+		if in.SaveJournal != nil {
+			if err := in.SaveJournal(in.Journal); err != nil {
+				return "", err
+			}
+		}
+		return created.ID, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("looking up profile %s: %w", in.Profile, err)
+	}
+	if id, ok := in.Journal.Created(in.Profile); !ok || id != prof.ID {
+		return "", fmt.Errorf("profile %s already exists and wasn't created by quiver import on this machine; choose another name", in.Profile)
+	}
+	return prof.ID, nil
 }
 
 // uploadSkill stores one skill as decided and returns its library ID ("" when skipped).
@@ -244,14 +302,18 @@ func (p *Plan) uploadSkill(ctx context.Context, lib Library, g SkillGroup, in Up
 }
 
 // uploadFragments creates the plan's fragments, reusing any the library has with the same body, targets and
-// position (an earlier run of import), and returns their IDs in position order.
-func (p *Plan) uploadFragments(ctx context.Context, lib Library, message string) ([]FragmentResult, []string, error) {
-	if len(p.Fragments) == 0 {
-		return nil, nil, nil
+// position (an earlier run of import), and returns their IDs in position order. earlier are the fragments an
+// earlier run of import put in the profile: drop are those that leave it, because every tool they're for has its
+// file imported again; one also shared with a tool whose file isn't imported now leaves it too, replaced by a copy
+// for that tool alone (among refs). Every body the server stores is checked against the file's.
+func (p *Plan) uploadFragments(ctx context.Context, lib Library, message string, earlier map[string]bool) ([]FragmentResult, []string, map[string]bool, error) {
+	drop := map[string]bool{}
+	if len(p.Fragments) == 0 && len(earlier) == 0 {
+		return nil, nil, drop, nil
 	}
 	existing, err := lib.ListInstructions(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("listing your instruction fragments: %w", err)
+		return nil, nil, nil, fmt.Errorf("listing your instruction fragments: %w", err)
 	}
 	taken := map[string]bool{}
 	type known struct {
@@ -263,57 +325,128 @@ func (p *Plan) uploadFragments(ctx context.Context, lib Library, message string)
 		taken[e.Slug] = true
 		d, err := lib.GetInstruction(ctx, e.Slug)
 		if err != nil {
-			return nil, nil, fmt.Errorf("reading fragment %s: %w", e.Slug, err)
+			return nil, nil, nil, fmt.Errorf("reading fragment %s: %w", e.Slug, err)
 		}
 		have = append(have, known{inst: d.Instruction, body: d.Current.BodySHA256})
 	}
 	var results []FragmentResult
 	var refs []string
-	for _, f := range p.Fragments {
+	// ensure returns the ID of a fragment with this content, creating it when the library has none.
+	ensure := func(f Fragment, action string) (string, error) {
 		body := hashOf(f.Body)
-		found := ""
 		for _, k := range have {
 			if k.body == body && k.inst.Position == f.Position && slices.Equal(k.inst.Targets, f.Targets) {
-				found = k.inst.ID
 				results = append(results, FragmentResult{Slug: k.inst.Slug, Action: "unchanged"})
-				break
+				return k.inst.ID, nil
 			}
 		}
-		if found == "" {
-			slug := f.Slug
-			for n := 2; taken[slug]; n++ {
-				slug = fmt.Sprintf("%s-%d", f.Slug, n)
-			}
-			created, err := lib.CreateInstruction(ctx, api.NewInstruction{
-				Slug: slug, Title: f.Title, Targets: f.Targets, Position: f.Position, Body: string(f.Body), Message: message,
-			})
-			if err != nil {
-				return results, refs, fmt.Errorf("uploading fragment %s: %w", slug, err)
-			}
-			taken[slug] = true
-			found = created.ID
-			results = append(results, FragmentResult{Slug: slug, Action: "created"})
+		slug := f.Slug
+		for n := 2; taken[slug]; n++ {
+			slug = fmt.Sprintf("%s-%d", f.Slug, n)
 		}
-		refs = append(refs, found)
+		created, err := lib.CreateInstruction(ctx, api.NewInstruction{
+			Slug: slug, Title: f.Title, Targets: f.Targets, Position: f.Position, Body: string(f.Body), Message: message,
+		})
+		if err != nil {
+			return "", fmt.Errorf("uploading fragment %s: %w", slug, err)
+		}
+		if created.BodySHA256 != body {
+			return "", fmt.Errorf("uploading fragment %s: the server stored a different body than the file's (%s, not %s); nothing on this machine is changed", slug, created.BodySHA256, body)
+		}
+		taken[slug] = true
+		have = append(have, known{inst: created.Instruction, body: body})
+		results = append(results, FragmentResult{Slug: slug, Action: action})
+		return created.ID, nil
 	}
-	return results, refs, nil
+
+	imported := map[string]bool{} // the tools whose files this run imports
+	for _, f := range p.Instructions {
+		imported[f.Tool] = true
+	}
+	for _, k := range have {
+		if !earlier[k.inst.ID] {
+			continue
+		}
+		var rest []string // the tools it's for whose files aren't imported now
+		hit := false
+		for _, tool := range fragmentTools(k.inst.Targets) {
+			if imported[tool] {
+				hit = true
+			} else {
+				rest = append(rest, tool)
+			}
+		}
+		if !hit {
+			continue
+		}
+		drop[k.inst.ID] = true
+		if len(rest) == 0 {
+			continue
+		}
+		d, err := lib.GetInstruction(ctx, k.inst.Slug)
+		if err != nil {
+			return results, refs, drop, fmt.Errorf("reading fragment %s: %w", k.inst.Slug, err)
+		}
+		if hashOf([]byte(d.Body)) != k.body {
+			return results, refs, drop, fmt.Errorf("fragment %s: the body doesn't match its hash", k.inst.Slug)
+		}
+		targets, _ := libmanifest.CanonicalTargets(rest) // tools are known target names
+		id, err := ensure(Fragment{Slug: Slugify(k.inst.Title + " " + strings.Join(targets, " ")), Title: k.inst.Title,
+			Body: []byte(d.Body), Targets: targets, Position: k.inst.Position}, "split")
+		if err != nil {
+			return results, refs, drop, err
+		}
+		refs = append(refs, id)
+	}
+	for _, f := range p.Fragments {
+		id, err := ensure(f, "created")
+		if err != nil {
+			return results, refs, drop, err
+		}
+		refs = append(refs, id)
+	}
+	for _, id := range refs {
+		delete(drop, id) // the same fragment again: it stays
+	}
+	return results, refs, drop, nil
 }
 
-// addItems adds items to the profile (keeping what it holds), retrying once when someone changed it meanwhile.
-func addItems(ctx context.Context, lib Library, profile string, add []api.ProfileItem) (int64, error) {
+// fragmentTools are the instruction tools a fragment with these targets is rendered for (nil: all).
+func fragmentTools(targets []string) []string {
+	if targets == nil {
+		return InstructionTools
+	}
+	var out []string
+	for _, t := range InstructionTools {
+		if slices.Contains(targets, t) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// setItems takes drop out of the profile and adds add (keeping everything else it holds), retrying once when
+// someone changed it meanwhile.
+func setItems(ctx context.Context, lib Library, profile string, drop map[string]bool, add []api.ProfileItem) (int64, error) {
 	for attempt := 0; ; attempt++ {
 		rev, items, err := lib.ProfileItems(ctx, profile)
 		if err != nil {
 			return 0, fmt.Errorf("reading profile %s: %w", profile, err)
 		}
 		has := map[string]bool{}
+		changed := false
+		kept := items[:0:0]
 		for _, it := range items {
+			if it.Kind == "instruction_fragment" && drop[it.RefID] {
+				changed = true
+				continue
+			}
+			kept = append(kept, it)
 			has[it.Kind+"/"+it.RefID] = true
 		}
-		changed := false
 		for _, it := range add {
 			if !has[it.Kind+"/"+it.RefID] {
-				items = append(items, it)
+				kept = append(kept, it)
 				has[it.Kind+"/"+it.RefID] = true
 				changed = true
 			}
@@ -321,22 +454,15 @@ func addItems(ctx context.Context, lib Library, profile string, add []api.Profil
 		if !changed {
 			return rev, nil
 		}
-		rev, err = lib.SetProfileItems(ctx, profile, rev, items)
+		rev, err = lib.SetProfileItems(ctx, profile, rev, kept)
 		if api.IsCode(err, "stale_revision") && attempt == 0 {
 			continue
 		}
 		if err != nil {
-			return 0, fmt.Errorf("adding the imported items to profile %s: %w", profile, err)
+			return 0, fmt.Errorf("putting the imported items in profile %s: %w", profile, err)
 		}
 		return rev, nil
 	}
-}
-
-func appendNew(list []string, s string) []string {
-	if slices.Contains(list, s) {
-		return list
-	}
-	return append(list, s)
 }
 
 // SuggestProfile turns a hostname into a profile slug ("Ann's MacBook.local" → "anns-macbook"), or "main".

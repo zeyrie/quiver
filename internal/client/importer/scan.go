@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/zeyrie/quiver/internal/apperr"
+	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/paths"
@@ -96,13 +97,19 @@ type Skipped struct {
 type SkillScan struct {
 	Groups   []SkillGroup // sorted by ID
 	External []External
-	Managed  []string // paths that are already quiver's links into its store
-	Skipped  []Skipped
-	Ignored  []string // files left out of skills (.DS_Store, .git): never uploaded
+	// Local are skills kept where they are like local external ones: a skill with a .git directory is the
+	// user's own checkout, so import never uploads, adopts or retires it, nor any other copy of its ID.
+	Local   []Skipped
+	Managed []string // paths that are already quiver's links into its store
+	Skipped []Skipped
+	Ignored []string // files left out of skills (.DS_Store): never uploaded
 }
 
-// ignoredNames are left out of an imported skill: Finder metadata and version control.
-var ignoredNames = map[string]bool{".DS_Store": true, ".git": true}
+// ignoredNames are left out of an imported skill: Finder metadata.
+var ignoredNames = map[string]bool{".DS_Store": true}
+
+// reasonGit is readSkill's reason for a skill with a .git directory (or file, for a worktree) anywhere in it.
+const reasonGit = "kept: has a .git directory"
 
 // ScanSkills reads every skill directory. Unreadable or invalid skills are skipped with a reason; only an error
 // that stops the whole scan is returned.
@@ -138,6 +145,9 @@ func ScanSkills(p targetkit.Paths, own paths.Paths) (*SkillScan, error) {
 			case ext != nil:
 				out.External = append(out.External, *ext)
 				continue
+			case skip == reasonGit:
+				out.Local = append(out.Local, Skipped{Path: path, ID: id, Reason: skip})
+				continue
 			case skip != "":
 				out.Skipped = append(out.Skipped, Skipped{Path: path, ID: id, Reason: skip})
 				continue
@@ -164,8 +174,25 @@ func ScanSkills(p targetkit.Paths, own paths.Paths) (*SkillScan, error) {
 			}
 		}
 	}
+	// Every other copy of a skill kept for its .git directory stays too: replacing one would put another
+	// version next to the user's checkout.
+	kept := map[string]string{}
+	for _, l := range out.Local {
+		if _, ok := kept[l.ID]; !ok {
+			kept[l.ID] = l.Path
+		}
+	}
 	sort.Strings(order)
 	for _, id := range order {
+		if gitPath, ok := kept[id]; ok {
+			for _, v := range byID[id].Variants {
+				for _, c := range v.Copies {
+					out.Local = append(out.Local, Skipped{Path: c.Path, ID: id,
+						Reason: "kept: another copy (" + apply.Tilde(p.Home, gitPath) + ") has a .git directory"})
+				}
+			}
+			continue
+		}
 		out.Groups = append(out.Groups, *byID[id])
 	}
 	sort.Strings(out.Ignored)
@@ -245,6 +272,10 @@ func readSkill(dir string, ignored *[]string) (files []content.File, size int64,
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, p)
+		if e.Name() == ".git" {
+			reason = reasonGit
+			return errStop
+		}
 		if ignoredNames[e.Name()] {
 			*ignored = append(*ignored, e.Name())
 			if e.IsDir() {

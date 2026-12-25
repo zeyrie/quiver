@@ -104,7 +104,7 @@ func agentsPlaceholder(env apply.Env, p targetkit.Paths) *apply.Item {
 		return nil
 	}
 	it := apply.File(path, []byte(targetkit.OpenCodeAgentsPlaceholder), 0o644)
-	it.Label = "AGENTS.md placeholder"
+	it.Label = targetkit.OpenCodePlaceholderLabel
 	return &it
 }
 

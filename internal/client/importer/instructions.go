@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
@@ -54,7 +55,9 @@ func ScanInstructions(p targetkit.Paths) ([]InstructionFile, []Skipped) {
 		case reason == "absent":
 			return
 		case reason != "":
-			skipped = append(skipped, Skipped{Path: path, Reason: reason})
+			if !slices.ContainsFunc(skipped, func(k Skipped) bool { return k.Path == path }) { // OpenCode's fallback is the same file
+				skipped = append(skipped, Skipped{Path: path, Reason: reason})
+			}
 			return
 		}
 		f := InstructionFile{Tool: tool, Path: path, Content: b, Retire: retire, Note: note}
@@ -116,6 +119,10 @@ func readInstructions(path string) ([]byte, string) {
 	if len(bytes.TrimSpace(b)) == 0 {
 		return nil, "empty"
 	}
+	if !utf8.Valid(b) {
+		// The library stores text; another encoding wouldn't come back byte for byte.
+		return nil, "not UTF-8; save it as UTF-8 and run import again"
+	}
 	if hasQuiverBlock(b) || bytes.HasPrefix(b, []byte("<!-- Managed by quiver")) {
 		return nil, "already written by quiver"
 	}
@@ -156,29 +163,50 @@ const fragmentStep = 10
 // rendering the profile for that tool gives back its file.
 //
 // The order is built like a merge of sequences: the first file's segments, then for each next file the longest
-// common subsequence with the list so far is shared and the rest is inserted between its neighbours.
-func MergeFragments(files []InstructionFile) []Fragment {
+// common subsequence with the list so far is shared and the rest is inserted between its neighbours. A tool that
+// reads the same file as an earlier one (OpenCode falling back to ~/.claude/CLAUDE.md) shares all of that file's
+// fragments without comparing it to itself. Above MaxShareSegments segments in a file, or on the list so far, its
+// segments aren't compared and stay that tool's own fragments (notes says so): comparing costs their product in
+// time and memory.
+func MergeFragments(files []InstructionFile) (frags []Fragment, notes []string) {
 	type node struct {
 		seg   Segment
 		tools []string
 	}
 	var list []*node
+	byPath := map[string][]*node{} // the nodes of each file merged so far, in its order
 	for _, tool := range InstructionTools {
 		var segs []Segment
+		path := ""
 		for _, f := range files {
 			if f.Tool == tool {
-				segs = f.Segments
+				segs, path = f.Segments, f.Path
 			}
 		}
 		if len(segs) == 0 {
 			continue
 		}
-		pairs := lcs(segs, list, func(s Segment, n *node) bool { return bytes.Equal(s.Body, n.seg.Body) })
+		if same, ok := byPath[path]; ok && path != "" && len(same) == len(segs) {
+			for _, n := range same {
+				n.tools = append(n.tools, tool)
+			}
+			continue
+		}
+		var pairs [][2]int
+		if len(list) > 0 && (len(segs) > MaxShareSegments || len(list) > MaxShareSegments) {
+			notes = append(notes, fmt.Sprintf("%s has %d sections; above %d, quiver doesn't look for sections shared with the other tools' files, so its fragments are its own",
+				tool, len(segs), MaxShareSegments))
+		} else {
+			pairs = lcs(segs, list, func(s Segment, n *node) bool { return bytes.Equal(s.Body, n.seg.Body) })
+		}
+		var mine []*node
 		var next []*node
 		li, si := 0, 0
 		for _, pr := range append(pairs, [2]int{len(segs), len(list)}) {
 			for ; si < pr[0]; si++ { // segments of this file before the next shared one
-				next = append(next, &node{seg: segs[si], tools: []string{tool}})
+				n := &node{seg: segs[si], tools: []string{tool}}
+				next = append(next, n)
+				mine = append(mine, n)
 			}
 			for ; li < pr[1]; li++ { // earlier files' fragments before it
 				next = append(next, list[li])
@@ -186,10 +214,12 @@ func MergeFragments(files []InstructionFile) []Fragment {
 			if pr[0] < len(segs) {
 				list[pr[1]].tools = append(list[pr[1]].tools, tool)
 				next = append(next, list[pr[1]])
+				mine = append(mine, list[pr[1]])
 				si, li = pr[0]+1, pr[1]+1
 			}
 		}
 		list = next
+		byPath[path] = mine
 	}
 
 	out := make([]Fragment, 0, len(list))
@@ -206,8 +236,11 @@ func MergeFragments(files []InstructionFile) []Fragment {
 		f.Slug = uniqueSlug(base, used)
 		out = append(out, f)
 	}
-	return out
+	return out, notes
 }
+
+// MaxShareSegments is the most sections per file that MergeFragments compares with the other files.
+const MaxShareSegments = 2000
 
 // lcs returns the index pairs (into a, into b) of a longest common subsequence, in increasing order.
 func lcs[A, B any](a []A, b []B, eq func(A, B) bool) [][2]int {

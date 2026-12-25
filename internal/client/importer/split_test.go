@@ -163,7 +163,7 @@ func TestMergeFragmentsRenderParity(t *testing.T) {
 		{Tool: manifest.TargetOpenCode, Content: []byte(opencode), Segments: Split([]byte(opencode))},
 		{Tool: manifest.TargetCodex, Content: []byte(codex), Segments: Split([]byte(codex))},
 	}
-	frags := MergeFragments(files)
+	frags, _ := MergeFragments(files)
 	for _, f := range files {
 		var bodies [][]byte
 		for _, fr := range frags { // positions ascend in the slice already
@@ -213,7 +213,7 @@ func TestMergeFragmentsAllShared(t *testing.T) {
 	for _, tool := range InstructionTools {
 		files = append(files, InstructionFile{Tool: tool, Content: []byte(doc), Segments: Split([]byte(doc))})
 	}
-	frags := MergeFragments(files)
+	frags, _ := MergeFragments(files)
 	if len(frags) != 2 || frags[0].Targets != nil || frags[1].Targets != nil || frags[0].Slug != "a" {
 		t.Errorf("frags: %+v", frags)
 	}

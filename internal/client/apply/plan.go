@@ -107,13 +107,16 @@ type Engine struct {
 	// Only limits a plan to these targets (sync --target): other targets' items are neither planned nor
 	// removed. Empty means every target.
 	Only []string
+	// ShareBackups makes every Apply and Retire on this engine back up into one directory (import's
+	// switch-over: apply, retire, apply). Otherwise each Apply gets its own.
+	ShareBackups bool
 
 	editors map[string]ConfigEditor
 	roots   map[string][]string
 	blobs   BlobSource
 	// madeDirs are directories created implicitly (as parents) during this apply.
 	madeDirs map[string]bool
-	// retired is the backup directory Retire used; the next Apply keeps backing up into it.
+	// retired is the backup directory the last Retire or Apply used; the next one keeps backing up into it.
 	retired *backupSet
 	// enabled are the targets the last Plan planned for (Retire only retires what a planned target replaces).
 	enabled map[string]bool

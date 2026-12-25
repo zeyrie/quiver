@@ -292,7 +292,7 @@ func TestImportAgainstRealServer(t *testing.T) {
 	a.checkSwitchedOver(claudeJSONBefore)
 
 	// The pending switch-over is done; import finds nothing more.
-	if j, err := importer.LoadJournal(a.sb.Paths.StateDir); err != nil || j.Pending != nil || len(j.ProfilesCreated) != 1 {
+	if j, err := journalOf(a); err != nil || j.Pending != nil || len(j.Profiles) != 1 || j.MachineID == "" || j.Server == "" {
 		t.Fatalf("journal = %+v, %v", j, err)
 	}
 	if o := a.mustRun(false, "", "import", "--dry-run"); !strings.Contains(o, "Skills: none to import") || !strings.Contains(o, "Instructions: none to import") {
@@ -340,7 +340,7 @@ func TestImportAgainstRealServer(t *testing.T) {
 	if link, err := os.Readlink(c.home(".claude/skills/delta")); err != nil || link != c.sb.Paths.SkillDir("delta") {
 		t.Errorf("delta: %q %v", link, err)
 	}
-	if j, err := importer.LoadJournal(c.sb.Paths.StateDir); err != nil || j.Pending != nil {
+	if j, err := journalOf(c); err != nil || j.Pending != nil {
 		t.Errorf("journal after import --yes = %+v, %v", j, err)
 	}
 
@@ -348,7 +348,7 @@ func TestImportAgainstRealServer(t *testing.T) {
 	for _, m := range []*realMachine{a, b, c} {
 		_ = filepath.WalkDir(m.sb.Root, func(p string, d os.DirEntry, err error) error {
 			if err == nil && d.Type().IsRegular() {
-				if data, _ := os.ReadFile(p); bytes.Contains(data, []byte("qv_pat_")) || bytes.Contains(data, []byte(fakeMCPSecret)) && !strings.HasSuffix(p, ".json") {
+				if data, _ := os.ReadFile(p); bytes.Contains(data, []byte("qv_pat_")) || (bytes.Contains(data, []byte(fakeMCPSecret)) && !strings.HasSuffix(p, ".json")) {
 					t.Errorf("%s holds a grant token or the MCP secret", p)
 				}
 			}
@@ -449,4 +449,14 @@ func (m *realMachine) checkSwitchedOver(claudeJSONBefore string) {
 			t.Errorf("backup of %s: %v %q", rel, err, got)
 		}
 	}
+}
+
+// journalOf reads a machine's import.json as written (whatever enrollment it's bound to).
+func journalOf(m *realMachine) (*importer.Journal, error) {
+	data, err := os.ReadFile(filepath.Join(m.sb.Paths.StateDir, importer.JournalFile))
+	if err != nil {
+		return nil, err
+	}
+	var j importer.Journal
+	return &j, json.Unmarshal(data, &j)
 }

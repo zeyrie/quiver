@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -100,4 +101,29 @@ func (s *State) drop(key string) {
 	if i, _ := s.find(key); i >= 0 {
 		s.Items = append(s.Items[:i], s.Items[i+1:]...)
 	}
+}
+
+// WroteExactly reports whether path holds exactly a file or symlink quiver wrote there: recorded in the state and
+// unchanged since. Restoring an original over it loses nothing.
+func (s *State) WroteExactly(path string) bool {
+	path = filepath.Clean(path)
+	for _, it := range s.Items {
+		if filepath.Clean(it.Path) != path || it.KeyPath != "" {
+			continue
+		}
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return false
+		}
+		switch {
+		case it.Kind == KindSymlink && fi.Mode()&fs.ModeSymlink != 0:
+			t, err := os.Readlink(path)
+			return err == nil && hashBytes([]byte("link:"+t)) == it.Hash
+		case it.Kind == KindFile && fi.Mode().IsRegular():
+			data, err := os.ReadFile(path) // #nosec G304 -- a path quiver recorded writing
+			return err == nil && fileHash(data, fi.Mode().Perm()) == it.Hash
+		}
+		return false
+	}
+	return false
 }

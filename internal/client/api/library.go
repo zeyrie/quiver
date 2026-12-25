@@ -216,6 +216,13 @@ type InstructionDetail struct {
 	Current     struct {
 		BodySHA256 string `json:"body_sha256"`
 	} `json:"current"`
+	Body string `json:"body"` // the current version's body
+}
+
+// CreatedInstruction is POST /instructions' answer: the fragment and the hash of the body the server stored.
+type CreatedInstruction struct {
+	Instruction
+	BodySHA256 string
 }
 
 // NewInstruction is POST /instructions.
@@ -247,14 +254,17 @@ func (c *Client) GetInstruction(ctx context.Context, slug string) (*InstructionD
 }
 
 // CreateInstruction is POST /instructions.
-func (c *Client) CreateInstruction(ctx context.Context, in NewInstruction) (*Instruction, error) {
+func (c *Client) CreateInstruction(ctx context.Context, in NewInstruction) (*CreatedInstruction, error) {
 	var out struct {
 		Instruction Instruction `json:"instruction"`
+		Version     struct {
+			BodySHA256 string `json:"body_sha256"`
+		} `json:"version"`
 	}
 	if err := c.jsonCall(ctx, http.MethodPost, "/api/v1/instructions", in, &out); err != nil {
 		return nil, err
 	}
-	return &out.Instruction, nil
+	return &CreatedInstruction{Instruction: out.Instruction, BodySHA256: out.Version.BodySHA256}, nil
 }
 
 // Profile is a profile.

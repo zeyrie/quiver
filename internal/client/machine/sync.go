@@ -142,14 +142,19 @@ func (d *Deps) Apply(ctx context.Context, f *Fetched, e *apply.Engine, p *apply.
 		return nil, err
 	}
 	out := &SyncResult{Result: res}
+	return out, d.report(ctx, f, out)
+}
+
+// report sends the result to the server when it's reachable; only a revoked machine is an error.
+func (d *Deps) report(ctx context.Context, f *Fetched, out *SyncResult) error {
 	if f.client != nil {
-		err := f.client.SendReport(ctx, buildReport(d.Paths.Home, res))
+		err := f.client.SendReport(ctx, buildReport(d.Paths.Home, out.Result))
 		if errors.Is(err, api.ErrMachineRevoked) {
-			return out, d.revoked(ctx, err)
+			return d.revoked(ctx, err)
 		}
 		out.Reported, out.ReportErr = err == nil, err
 	}
-	return out, nil
+	return nil
 }
 
 func buildReport(home string, res *apply.Result) api.Report {

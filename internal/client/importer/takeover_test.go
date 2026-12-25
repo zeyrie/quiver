@@ -305,13 +305,13 @@ func TestTakeoverFromPlan(t *testing.T) {
 	}
 
 	// Retirements carry the same paths, targets and replacement targets, each with its unchanged check.
-	rs := tk.Retirements()
+	rs := tk.Retirements(nil, nil)
 	if len(rs) != len(tk.Retire) {
 		t.Fatalf("Retirements = %d, want %d", len(rs), len(tk.Retire))
 	}
 	for i, r := range rs {
 		e := tk.Retire[i]
-		if r.Target != e.Target || r.Path != e.Path || r.Label != e.Label || r.ReplacedBy != e.ReplacedBy || r.Unchanged == nil {
+		if r.Target != e.Target || r.Path != e.Path || r.Label != e.Label || r.ReplacedBy != e.ReplacedBy || r.Verify == nil || (r.Leave != nil) != e.Block {
 			t.Errorf("retirement %d = %+v, want from %+v", i, r, e)
 		}
 	}
@@ -326,17 +326,19 @@ func TestJournalRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	j, err := LoadJournal(dir)
-	if err != nil {
-		t.Fatalf("LoadJournal on empty dir: %v", err)
+	bind := Binding{Server: "https://q.example", Account: "ann", MachineID: "m-1"}
+	j, cleared, err := LoadJournal(dir, bind)
+	if err != nil || cleared {
+		t.Fatalf("LoadJournal on empty dir: %v, %v", cleared, err)
 	}
-	if j.Version != 1 || j.Pending != nil || len(j.ProfilesCreated) != 0 {
+	if j.Version != 1 || j.Pending != nil || len(j.Profiles) != 0 || j.Binding != bind {
 		t.Fatalf("empty journal = %+v, want version 1 with nothing pending", j)
 	}
 
 	want := &Journal{
-		Version:         1,
-		ProfilesCreated: []string{"prof-a", "prof-b"},
+		Version:  1,
+		Binding:  bind,
+		Profiles: []CreatedProfile{{Slug: "prof-a", ID: "id-a"}, {Slug: "prof-b", ID: "id-b"}},
 		Pending: &Takeover{
 			Profile: "prof-a",
 			Adopt:   []string{"/x/.agents/skills/a"},
@@ -356,12 +358,12 @@ func TestJournalRoundTrip(t *testing.T) {
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("journal mode = %v, want 0600", fi.Mode().Perm())
 	}
-	got, err := LoadJournal(dir)
+	got, _, err := LoadJournal(dir, bind)
 	if err != nil {
 		t.Fatalf("LoadJournal after Save: %v", err)
 	}
-	if len(got.ProfilesCreated) != 2 || got.ProfilesCreated[0] != "prof-a" || got.ProfilesCreated[1] != "prof-b" {
-		t.Errorf("ProfilesCreated = %v, want [prof-a prof-b]", got.ProfilesCreated)
+	if id, ok := got.Created("prof-b"); len(got.Profiles) != 2 || !ok || id != "id-b" {
+		t.Errorf("Profiles = %v, want prof-a and prof-b", got.Profiles)
 	}
 	if got.Pending == nil || got.Pending.Profile != "prof-a" || len(got.Pending.Adopt) != 1 || len(got.Pending.Retire) != 1 {
 		t.Fatalf("Pending = %+v, want the saved takeover", got.Pending)
@@ -374,12 +376,12 @@ func TestJournalRoundTrip(t *testing.T) {
 
 	// A damaged file is an error that says so.
 	sb.WriteFile(t, filepath.Join(dir, JournalFile), "{not json\n")
-	if _, err := LoadJournal(dir); err == nil || !strings.Contains(err.Error(), "damaged") {
+	if _, _, err := LoadJournal(dir, bind); err == nil || !strings.Contains(err.Error(), "damaged") {
 		t.Errorf("damaged journal: err = %v, want an error mentioning damaged", err)
 	}
 	// A journal from a newer quiver is refused.
 	sb.WriteFile(t, filepath.Join(dir, JournalFile), `{"version":2}`+"\n")
-	if _, err := LoadJournal(dir); err == nil || !strings.Contains(err.Error(), "newer") {
+	if _, _, err := LoadJournal(dir, bind); err == nil || !strings.Contains(err.Error(), "newer") {
 		t.Errorf("newer journal: err = %v, want an error mentioning newer", err)
 	}
 }

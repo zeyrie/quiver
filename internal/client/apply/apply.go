@@ -159,6 +159,9 @@ func (e *Engine) Apply(ctx context.Context, plan *Plan, opts Options) (*Result, 
 		return res, fmt.Errorf("saving state.json: %w", err)
 	}
 	res.BackupDir = bs.dir
+	if e.ShareBackups {
+		e.retired = bs
+	}
 	pruned, err := PruneBackups(e.BackupDir, e.Clock.Now())
 	if err != nil {
 		res.Outcomes = append(res.Outcomes, Outcome{Change: Change{Action: ActionError}, Err: fmt.Errorf("pruning old backups: %w", err)})

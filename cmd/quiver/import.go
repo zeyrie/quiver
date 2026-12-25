@@ -206,7 +206,7 @@ func (a *app) importSwitchOver(ctx context.Context, d *machine.Deps, t *importer
 	if !a.jsonOut {
 		a.say("")
 		a.say("Next, sync switches this machine over to profile %s:", t.Profile)
-		a.printPlan(p)
+		a.printPlan(machine.WithoutDeferred(p, t))
 		a.printRetire(t)
 		a.say("Originals are backed up in %s first.", apply.Tilde(d.Paths.Home, d.Paths.Backups()))
 	}
@@ -220,18 +220,19 @@ func (a *app) importSwitchOver(ctx context.Context, d *machine.Deps, t *importer
 			return nil
 		}
 	}
-	retired, sr, err := d.SwitchOver(ctx, f, e, t, apply.Options{AdoptConfirmed: true, AdoptOnly: t.AdoptOnly()})
+	sw, err := d.SwitchOver(ctx, f, e, p, t, apply.Options{AdoptConfirmed: true, AdoptOnly: t.AdoptOnly()})
 	if err != nil {
 		return err
 	}
-	return a.reportSwitchOver(retired, sr, out)
+	return a.reportSwitchOver(sw, out)
 }
 
-// reportSwitchOver prints what the switch-over did.
-func (a *app) reportSwitchOver(retired []apply.Outcome, sr *machine.SyncResult, out map[string]any) error {
-	failed := len(sr.Result.Errors())
-	for _, o := range retired {
-		if o.Err != nil || !o.Done {
+// reportSwitchOver prints what the switch-over did. Retirements left in place are reported here once (they've
+// left the pending takeover) with the duplicates warning; only failures make it an error.
+func (a *app) reportSwitchOver(sw *machine.SwitchResult, out map[string]any) error {
+	failed := len(sw.Sync.Result.Errors())
+	for _, o := range sw.Retired {
+		if o.Err != nil {
 			failed++
 		}
 	}
@@ -239,11 +240,13 @@ func (a *app) reportSwitchOver(retired []apply.Outcome, sr *machine.SyncResult, 
 		if out == nil {
 			out = map[string]any{}
 		}
-		out["retired"] = outcomesJSON(retired)
-		out["sync"] = resultJSON(sr.Result)
+		out["retired"] = outcomesJSON(sw.Retired)
+		out["sync"] = resultJSON(sw.Sync.Result)
+		out["duplicates"] = nonNil(sw.Duplicates)
+		out["pending"] = sw.Pending
 		a.printJSON(out)
 	} else {
-		for _, o := range retired {
+		for _, o := range sw.Retired {
 			switch {
 			case o.Err != nil:
 				a.say("  error    %v", o.Err)
@@ -253,15 +256,32 @@ func (a *app) reportSwitchOver(retired []apply.Outcome, sr *machine.SyncResult, 
 				a.say("  retired  %s", o.Change.Item.Describe(a.home()))
 			}
 		}
-		a.printResult(sr.Result)
-		if sr.Reported {
-			a.say("Reported revision %d to the server.", sr.Result.AppliedRevision)
+		a.printResult(sw.Sync.Result)
+		if sw.Sync.Reported {
+			a.say("Reported revision %d to the server.", sw.Sync.Result.AppliedRevision)
 		}
+	}
+	for _, path := range sw.Duplicates {
+		a.warn("%s now reads these instructions twice: quiver's and %s. Delete %s, or run quiver import again after undoing your edit.",
+			toolForInstructions(path), apply.Tilde(a.home(), path), apply.Tilde(a.home(), path))
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d items didn't switch over; fix them and run quiver sync again", failed)
 	}
 	return nil
+}
+
+// toolForInstructions names the tool that reads an instructions file import kept.
+func toolForInstructions(path string) string {
+	switch {
+	case strings.Contains(path, "/.claude/"):
+		return "Claude Code"
+	case strings.Contains(path, "/.codex/"):
+		return "Codex"
+	case strings.Contains(path, "opencode"):
+		return "OpenCode"
+	}
+	return "Your tool"
 }
 
 // printRetire lists the paths import retires.
@@ -426,6 +446,12 @@ func (a *app) printImportPlan(plan *importer.Plan, lib map[string]*importer.Libr
 			a.say("  %-6s %-28s %s → %s", e.Origin, e.ID, plan.Tilde(e.Path), plan.Tilde(e.Target))
 		}
 	}
+	if len(s.Local) > 0 {
+		a.say("Kept where they are (not uploaded, adopted or removed):")
+		for _, l := range s.Local {
+			a.say("  %-28s %s: %s", l.ID, plan.Tilde(l.Path), l.Reason)
+		}
+	}
 	if len(s.Managed) > 0 {
 		a.say("Already quiver's: %d skill links.", len(s.Managed))
 	}
@@ -459,6 +485,9 @@ func (a *app) printImportPlan(plan *importer.Plan, lib map[string]*importer.Libr
 				who = "only " + strings.Join(fr.Targets, ", ")
 			}
 			a.say("    %-36s %-40s %s", fr.Slug, quoteTitle(fr.Title), who)
+		}
+		for _, n := range plan.FragmentNotes {
+			a.say("  Note: %s.", n)
 		}
 	}
 	m := plan.MCP
@@ -525,6 +554,10 @@ func (a *app) printUploaded(up *importer.Uploaded) {
 	}
 	a.say("Uploaded: %d new skills, %d new versions, %d already in your library; %d new fragments, %d already there.",
 		counts["created"], counts["new-version"], counts["unchanged"], fc["created"], fc["unchanged"])
+	if up.Replaced > 0 {
+		a.say("Replaced %s an earlier import put in the profile (they stay in your library)%s.", plural(up.Replaced, "fragment"),
+			map[bool]string{true: fmt.Sprintf("; %s kept for tools not imported again", plural(fc["split"], "copy")), false: ""}[fc["split"] > 0])
+	}
 	created := "existing"
 	if up.ProfileCreated {
 		created = "new"
@@ -569,6 +602,10 @@ func importJSON(plan *importer.Plan, lib map[string]*importer.LibrarySkill, prof
 	for _, e := range plan.Skills.External {
 		external = append(external, map[string]any{"id": e.ID, "path": e.Path, "target": e.Target, "origin": e.Origin})
 	}
+	local := []map[string]any{}
+	for _, l := range plan.Skills.Local {
+		local = append(local, map[string]any{"id": l.ID, "path": l.Path, "reason": l.Reason})
+	}
 	files := []map[string]any{}
 	for _, f := range plan.Instructions {
 		files = append(files, map[string]any{"tool": f.Tool, "path": f.Path, "bytes": len(f.Content), "retire": f.Retire, "note": f.Note})
@@ -586,9 +623,9 @@ func importJSON(plan *importer.Plan, lib map[string]*importer.LibrarySkill, prof
 		mcpFiles = append(mcpFiles, map[string]any{"tool": f.Tool, "path": f.Path, "servers": f.Servers, "with_inline_secrets": f.WithSecrets, "problem": f.Problem})
 	}
 	out := map[string]any{
-		"skills": skills, "external_skills": external, "managed_skill_links": len(plan.Skills.Managed),
+		"skills": skills, "external_skills": external, "local_skills": local, "managed_skill_links": len(plan.Skills.Managed),
 		"ignored_files": nonNil(plan.Skills.Ignored),
-		"instructions":  map[string]any{"files": files, "fragments": frags},
+		"instructions":  map[string]any{"files": files, "fragments": frags, "notes": nonNil(plan.FragmentNotes)},
 		"mcp":           map[string]any{"servers": plan.MCP.Servers, "with_inline_secrets": plan.MCP.WithSecrets, "files": mcpFiles},
 		"skipped":       skipped, "profile": profile,
 	}
@@ -634,6 +671,9 @@ func nonNil(s []string) []string {
 func plural(n int, noun string) string {
 	if n == 1 {
 		return "1 " + noun
+	}
+	if strings.HasSuffix(noun, "y") {
+		return fmt.Sprintf("%d %sies", n, strings.TrimSuffix(noun, "y"))
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
 }

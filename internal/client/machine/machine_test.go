@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/fakeserver"
+	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/keychain"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets/store"
@@ -145,5 +147,42 @@ func TestEnrollThenSyncAndRevoke(t *testing.T) {
 	st, err := d.Status(ctx)
 	if err != nil || st.Enrolled || st.TokenPresent || st.AppliedRevision != 4 {
 		t.Fatalf("status: %+v %v", st, err)
+	}
+}
+
+// S3: the import journal belongs to one enrollment. Read under another account (or server, or machine) it's
+// cleared, file and all, so a same-named profile in that account is never taken for import's own.
+func TestJournalIsBoundToTheEnrollment(t *testing.T) {
+	d, _ := newDeps(t, keychain.NewMemory())
+	if err := d.Paths.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(d.Paths.ConfigFile(), config.Config{ServerURL: "https://q.example", MachineID: "m-1", Account: "ann"}); err != nil {
+		t.Fatal(err)
+	}
+	j, err := d.Journal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Profiles = []importer.CreatedProfile{{Slug: "work", ID: "ann-work"}}
+	if err := d.SaveJournal(j); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := d.Journal(); err != nil || len(j.Profiles) != 1 {
+		t.Fatalf("same enrollment: %+v, %v", j, err)
+	}
+
+	if err := config.Save(d.Paths.ConfigFile(), config.Config{ServerURL: "https://q.example", MachineID: "m-2", Account: "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	j, err = d.Journal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := j.Created("work"); ok || j.Account != "bob" || j.MachineID != "m-2" {
+		t.Fatalf("another account's journal = %+v; want an empty one for bob", j)
+	}
+	if _, err := os.Stat(filepath.Join(d.Paths.StateDir, importer.JournalFile)); !os.IsNotExist(err) {
+		t.Fatalf("the other enrollment's import.json is still there: %v", err)
 	}
 }

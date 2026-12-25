@@ -14,8 +14,8 @@ import (
 	"github.com/zeyrie/quiver/internal/client/apply/applytest"
 )
 
-// alwaysSame is an Unchanged check that says the path still holds what was imported.
-func alwaysSame() (bool, error) { return true, nil }
+// alwaysSame is a Verify check that says the path still holds what was imported.
+func alwaysSame(string) (bool, string, error) { return true, "", nil }
 
 // retire runs the engine's Retire and fails the test on a returned error.
 func (h *harness) retire(rs ...apply.Retirement) []apply.Outcome {
@@ -66,8 +66,8 @@ func TestRetireBacksUpAndRemoves(t *testing.T) {
 	h.plan()
 
 	out := h.retire(
-		apply.Retirement{Target: applytest.FakeName, Path: notes, Label: "instructions", ReplacedBy: applytest.FakeName, Unchanged: alwaysSame},
-		apply.Retirement{Target: applytest.FakeName, Path: skill, Label: "skill skill", ReplacedBy: applytest.FakeName, Unchanged: alwaysSame},
+		apply.Retirement{Target: applytest.FakeName, Path: notes, Label: "instructions", ReplacedBy: applytest.FakeName, Verify: alwaysSame},
+		apply.Retirement{Target: applytest.FakeName, Path: skill, Label: "skill skill", ReplacedBy: applytest.FakeName, Verify: alwaysSame},
 	)
 	if len(out) != 2 {
 		t.Fatalf("outcomes = %+v, want 2", out)
@@ -147,9 +147,9 @@ func TestRetireLeavesChangedAndMissing(t *testing.T) {
 	h.sb.WriteFile(t, checkErr, "kept\n")
 
 	out := h.retire(
-		apply.Retirement{Target: applytest.FakeName, Path: changed, Unchanged: func() (bool, error) { return false, nil }},
-		apply.Retirement{Target: applytest.FakeName, Path: missing, Unchanged: alwaysSame},
-		apply.Retirement{Target: applytest.FakeName, Path: checkErr, Unchanged: func() (bool, error) { return false, errors.New("check failed") }},
+		apply.Retirement{Target: applytest.FakeName, Path: changed, Verify: func(string) (bool, string, error) { return false, "changed since it was imported", nil }},
+		apply.Retirement{Target: applytest.FakeName, Path: missing, Verify: alwaysSame},
+		apply.Retirement{Target: applytest.FakeName, Path: checkErr, Verify: func(string) (bool, string, error) { return false, "", errors.New("check failed") }},
 	)
 	if len(out) != 3 {
 		t.Fatalf("outcomes = %+v, want 3", out)
@@ -198,7 +198,7 @@ func TestRetireRefusesOutsideRootsAndUnknownTarget(t *testing.T) {
 	elsewhere := filepath.Join(h.sb.Paths.Home, "elsewhere.md")
 	h.sb.WriteFile(t, elsewhere, "not the fake target's\n")
 	out := h.retire(
-		apply.Retirement{Target: applytest.FakeName, Path: elsewhere, Unchanged: alwaysSame},
+		apply.Retirement{Target: applytest.FakeName, Path: elsewhere, Verify: alwaysSame},
 	)
 	if len(out) != 1 {
 		t.Fatalf("outcomes = %+v, want 1", out)
@@ -212,7 +212,7 @@ func TestRetireRefusesOutsideRootsAndUnknownTarget(t *testing.T) {
 	known := h.p("known.md")
 	h.sb.WriteFile(t, known, "kept\n")
 	out = h.retire(
-		apply.Retirement{Target: "nope", Path: known, Unchanged: alwaysSame},
+		apply.Retirement{Target: "nope", Path: known, Verify: alwaysSame},
 	)
 	if len(out) != 1 {
 		t.Fatalf("outcomes = %+v, want 1", out)
@@ -233,7 +233,7 @@ func TestRetireNeedsReplacingTargetEnabled(t *testing.T) {
 
 	path := h.p("old/SKILL.md")
 	h.sb.WriteFile(t, path, "---\nname: old\n---\nOld\n")
-	out := h.retire(apply.Retirement{Target: applytest.FakeName, Path: path, ReplacedBy: "other-target", Unchanged: alwaysSame})
+	out := h.retire(apply.Retirement{Target: applytest.FakeName, Path: path, ReplacedBy: "other-target", Verify: alwaysSame})
 	if len(out) != 1 {
 		t.Fatalf("outcomes = %+v, want 1", out)
 	}
@@ -257,7 +257,7 @@ func TestRetireSharesBackupDirWithApply(t *testing.T) {
 	h.items = []apply.Item{apply.File(adopted, []byte("quiver's\n"), 0o644)}
 	h.plan()
 
-	out := h.retire(apply.Retirement{Target: applytest.FakeName, Path: retired, Unchanged: alwaysSame})
+	out := h.retire(apply.Retirement{Target: applytest.FakeName, Path: retired, Verify: alwaysSame})
 	if len(out) != 1 || out[0].Err != nil || !out[0].Done {
 		t.Fatalf("retire outcome = %+v", out)
 	}

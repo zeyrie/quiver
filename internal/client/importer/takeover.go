@@ -83,6 +83,16 @@ func (p *Plan) Takeover(profile string, up *Uploaded) *Takeover {
 	return t
 }
 
+// RetiresClaudeMD reports whether the takeover retires Claude Code's instructions file.
+func (t *Takeover) RetiresClaudeMD() bool {
+	for _, e := range t.Retire {
+		if e.Kind == "file" && e.Target == manifest.TargetClaudeCode {
+			return true
+		}
+	}
+	return false
+}
+
 // AdoptOnly is the apply option that confirms only the adopted paths.
 func (t *Takeover) AdoptOnly() func(string) bool {
 	set := map[string]bool{}
@@ -92,83 +102,198 @@ func (t *Takeover) AdoptOnly() func(string) bool {
 	return func(p string) bool { return set[filepath.Clean(p)] }
 }
 
-// Retirements turns the entries into the engine's retirements, each checking the path still holds what was
-// imported.
-func (t *Takeover) Retirements() []apply.Retirement {
+// Retirements turns the entries into the engine's retirements. Each checks that the path still holds what was
+// imported and, for an instructions file, that quiver's rendering for its tool (render, from the manifest being
+// applied) is the same text: the header line, a blank line, then exactly the file (a final newline added if it
+// had none). Otherwise the file stays, since removing it would change what the tool reads. Codex's AGENTS.md
+// keeps quiver's block. preserve (optional) keeps each original before it goes (the restore record): src is the
+// path renamed aside; original, for Codex's AGENTS.md, is the file as imported (without the block quiver added
+// since), nil otherwise.
+func (t *Takeover) Retirements(render func(target string) ([]byte, error), preserve func(e RetireEntry, src string, original []byte) error) []apply.Retirement {
 	out := make([]apply.Retirement, 0, len(t.Retire))
 	for _, e := range t.Retire {
-		out = append(out, apply.Retirement{Target: e.Target, Path: e.Path, Label: e.Label, ReplacedBy: e.ReplacedBy, Unchanged: e.unchanged})
+		r := apply.Retirement{Target: e.Target, Path: e.Path, Label: e.Label, ReplacedBy: e.ReplacedBy}
+		r.Verify = func(src string) (bool, string, error) {
+			same, original, err := e.unchangedAt(src)
+			if err != nil || !same {
+				return false, "changed since it was imported; left in place", err
+			}
+			if e.Kind != "file" {
+				return true, "", nil
+			}
+			if render == nil {
+				return false, "", errors.New("no rendering to compare it with")
+			}
+			rendered, err := render(e.ReplacedBy)
+			if err != nil {
+				return false, "", err
+			}
+			if !bytes.Equal(RenderedBody(rendered), Rendered(original)) {
+				return false, fmt.Sprintf("quiver's instructions for %s aren't exactly this file's text; left in place", e.ReplacedBy), nil
+			}
+			return true, "", nil
+		}
+		if e.Block {
+			r.Leave = func(src string) ([]byte, error) {
+				b, err := os.ReadFile(src) // #nosec G304 -- the renamed instructions file
+				if err != nil {
+					return nil, err
+				}
+				return blockLines(b), nil
+			}
+		}
+		if preserve != nil {
+			r.Preserve = func(src string) error {
+				var original []byte
+				if e.Block {
+					same, b, err := e.unchangedAt(src)
+					if err != nil {
+						return err
+					}
+					if !same {
+						return errors.New("changed while it was being retired")
+					}
+					original = b
+				}
+				return preserve(e, src, original)
+			}
+		}
+		out = append(out, r)
 	}
 	return out
 }
 
+// RenderedBody is what a rendering of instructions holds below its header line and the blank line after it.
+func RenderedBody(rendered []byte) []byte {
+	i := bytes.IndexByte(rendered, '\n')
+	if i < 0 {
+		return nil
+	}
+	return bytes.TrimPrefix(rendered[i+1:], []byte("\n"))
+}
+
 func (e RetireEntry) unchanged() (bool, error) {
+	ok, _, err := e.unchangedAt(e.Path)
+	return ok, err
+}
+
+// unchangedAt checks that path (the entry's path, or where the switch-over renamed it) holds what was imported.
+// For a file, original is its content as imported (without a quiver block added since).
+func (e RetireEntry) unchangedAt(path string) (ok bool, original []byte, err error) {
 	switch e.Kind {
 	case "file":
-		b, err := os.ReadFile(e.Path) // #nosec G304 -- the instructions file import took over
+		b, err := os.ReadFile(path) // #nosec G304 -- the instructions file import took over
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if e.Block {
 			b = withoutBlockLines(b)
+			if hashOf(b) == e.Hash {
+				return true, b, nil
+			}
 			// Appending the block adds a final newline to a file without one.
-			return hashOf(b) == e.Hash || hashOf(bytes.TrimSuffix(b, []byte("\n"))) == e.Hash, nil
+			b = bytes.TrimSuffix(b, []byte("\n"))
 		}
-		return hashOf(b) == e.Hash, nil
+		return hashOf(b) == e.Hash, b, nil
 	case "link":
-		target, err := filepath.EvalSymlinks(e.Path)
+		target, err := filepath.EvalSymlinks(path)
 		if err != nil {
-			return false, nil //nolint:nilerr // a broken link isn't what was imported
+			return false, nil, nil //nolint:nilerr // a broken link isn't what was imported
 		}
-		return target == e.Hash, nil
+		return target == e.Hash, nil, nil
 	case "skill":
 		var ignored []string
-		files, _, reason := readSkill(e.Path, &ignored)
+		files, _, reason := readSkill(path, &ignored)
 		if reason != "" {
-			return false, nil
+			return false, nil, nil
 		}
 		tree, err := content.BuildTree(files)
 		if err != nil {
-			return false, nil //nolint:nilerr // content that can't be stored isn't what was imported
+			return false, nil, nil //nolint:nilerr // content that can't be stored isn't what was imported
 		}
 		h, err := tree.Hash()
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
-		return h.Prefixed() == e.Hash, nil
+		return h.Prefixed() == e.Hash, nil, nil
 	}
-	return false, fmt.Errorf("unknown kind %q", e.Kind)
+	return false, nil, fmt.Errorf("unknown kind %q", e.Kind)
 }
 
-// Journal is import.json in quiver's state directory: the profiles import created (so a re-run reuses them) and
-// the takeover a sync hasn't switched over yet.
+// Journal is import.json in quiver's state directory: the profiles import created and the fragments it put in
+// them (so a re-run reuses and replaces them), and the takeover a sync hasn't switched over yet. It belongs to one
+// enrollment (Binding): read for another server, account or machine, it's ignored and starts over, so a profile
+// with the same name in another account is never taken for import's own.
 type Journal struct {
-	Version         int       `json:"version"`
-	ProfilesCreated []string  `json:"profiles_created,omitempty"`
-	Pending         *Takeover `json:"pending,omitempty"`
+	Version int `json:"version"`
+	Binding
+	Profiles []CreatedProfile `json:"profiles,omitempty"`
+	// Fragments are, per profile ID, the instruction fragments import put in that profile.
+	Fragments map[string][]string `json:"fragments,omitempty"`
+	Pending   *Takeover           `json:"pending,omitempty"`
+}
+
+// Binding is the enrollment a journal belongs to.
+type Binding struct {
+	Server    string `json:"server,omitempty"`
+	Account   string `json:"account,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+}
+
+// CreatedProfile is a profile import created: its slug and the server's ID for it.
+type CreatedProfile struct {
+	Slug string `json:"slug"`
+	ID   string `json:"id"`
+}
+
+// Created returns the ID of the profile import created under slug, if it did.
+func (j *Journal) Created(slug string) (string, bool) {
+	for _, p := range j.Profiles {
+		if p.Slug == slug {
+			return p.ID, true
+		}
+	}
+	return "", false
+}
+
+func (j *Journal) empty() bool {
+	return len(j.Profiles) == 0 && len(j.Fragments) == 0 && j.Pending == nil
 }
 
 // JournalFile is the journal's name in the state directory.
 const JournalFile = "import.json"
 
-// LoadJournal reads the journal; a missing file is an empty journal.
-func LoadJournal(stateDir string) (*Journal, error) {
+// LoadJournal reads the journal for the enrollment b. A missing file, or one written for another enrollment
+// (cleared is true then), is an empty journal for b; the caller saves it to clear the old one.
+func LoadJournal(stateDir string, b Binding) (j *Journal, cleared bool, err error) {
 	data, err := os.ReadFile(filepath.Join(stateDir, JournalFile)) // #nosec G304 -- quiver's own file
 	if errors.Is(err, fs.ErrNotExist) {
-		return &Journal{Version: 1}, nil
+		return &Journal{Version: 1, Binding: b}, false, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var j Journal
-	if err := json.Unmarshal(data, &j); err != nil {
-		return nil, fmt.Errorf("%s is damaged (%w); move it aside to start over", JournalFile, err)
+	var got Journal
+	if err := json.Unmarshal(data, &got); err != nil {
+		return nil, false, fmt.Errorf("%s is damaged (%w); move it aside to start over", JournalFile, err)
 	}
-	if j.Version > 1 {
-		return nil, fmt.Errorf("%s was written by a newer quiver; update the CLI", JournalFile)
+	if got.Version > 1 {
+		return nil, false, fmt.Errorf("%s was written by a newer quiver; update the CLI", JournalFile)
 	}
-	j.Version = 1
-	return &j, nil
+	if got.Binding != b {
+		return &Journal{Version: 1, Binding: b}, !got.empty(), nil
+	}
+	got.Version = 1
+	return &got, false, nil
+}
+
+// RemoveJournal deletes the journal (unenroll, and a revoked machine's wipe). The restore record stays.
+func RemoveJournal(stateDir string) error {
+	err := fsx.Remove(filepath.Join(stateDir, JournalFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // Save writes the journal atomically (600).
@@ -178,6 +303,32 @@ func (j *Journal) Save(stateDir string) error {
 		return err
 	}
 	return fsx.WriteFileAtomic(filepath.Join(stateDir, JournalFile), append(data, '\n'), 0o600, true)
+}
+
+// blockLines is quiver's managed block in b: the lines from its begin marker through its end marker.
+func blockLines(b []byte) []byte {
+	var out []byte
+	in := false
+	for len(b) > 0 {
+		line := b
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			line = b[:i+1]
+		}
+		b = b[len(line):]
+		trimmed := string(bytes.TrimSpace(line))
+		switch {
+		case !in && trimmed == targetkit.CodexBlockBegin:
+			in = true
+			out = append(out, line...)
+		case in:
+			out = append(out, line...)
+			in = trimmed != targetkit.CodexBlockEnd
+		}
+	}
+	if len(out) > 0 && !bytes.HasSuffix(out, []byte("\n")) {
+		out = append(out, '\n')
+	}
+	return out
 }
 
 // withoutBlockLines is b without quiver's managed block: the lines from its begin marker through its end marker.

@@ -69,7 +69,12 @@ func (b *backupSet) ensure() error {
 // save copies path (file, symlink or directory tree) into the backup directory, keeping its path relative to
 // home (or the absolute path under "root/" for paths outside home).
 func (b *backupSet) save(path string, reason Action, target string) error {
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+	return b.saveAs(path, path, reason, target)
+}
+
+// saveAs backs up src as if it were at path (a retirement backs up the file it renamed aside).
+func (b *backupSet) saveAs(src, path string, reason Action, target string) error {
+	if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err := b.ensure(); err != nil {
@@ -87,7 +92,7 @@ func (b *backupSet) save(path string, reason Action, target string) error {
 	if err := fsx.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	if err := fsx.CopyTree(path, dst); err != nil {
+	if err := fsx.CopyTree(src, dst); err != nil {
 		return fmt.Errorf("backing up %s: %w", path, err)
 	}
 	// Make the new directory entries durable up to the backup directory before the original is touched.

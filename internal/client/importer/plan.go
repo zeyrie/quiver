@@ -18,6 +18,7 @@ type Plan struct {
 	Instructions       []InstructionFile
 	InstructionSkipped []Skipped
 	Fragments          []Fragment
+	FragmentNotes      []string // e.g. a file too long to look for shared sections in
 	MCP                MCPCount
 }
 
@@ -29,9 +30,10 @@ func NewPlan(p targetkit.Paths, own paths.Paths) (*Plan, error) {
 		return nil, err
 	}
 	files, skipped := ScanInstructions(p)
+	frags, notes := MergeFragments(files)
 	return &Plan{
 		Home: p.Home, Skills: skills, Instructions: files, InstructionSkipped: skipped,
-		Fragments: MergeFragments(files), MCP: ScanMCP(p),
+		Fragments: frags, FragmentNotes: notes, MCP: ScanMCP(p),
 	}, nil
 }
 
