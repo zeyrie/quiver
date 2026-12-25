@@ -98,6 +98,36 @@ describe('instructions list', () => {
     await waitFor(() => expect(listGets()).toBeGreaterThan(before))
     expect(await screen.findByText('Order saved')).toBeTruthy()
   })
+
+  it('with "Show archived" on, a move renumbers only the non-archived fragments', async () => {
+    // All positions 0, an archived fragment between the two others: a renumber would touch it (409
+    // instruction_archived) if it were part of the list.
+    const rows = [
+      fragment({ slug: 'first', title: 'First rules', position: 0 }),
+      fragment({ slug: 'old', title: 'Old rules', position: 0, archived_at: '2026-01-02T00:00:00Z' }),
+      fragment({ slug: 'third', title: 'Third rules', position: 0 }),
+    ]
+    const mock = mockApi({
+      'GET /api/v1/instructions': () => json({ instructions: rows }),
+      'PATCH /api/v1/instructions/:slug': ({ params, json: read }) =>
+        json({ instruction: { ...rows.find((r) => r.slug === params.slug), position: read().position } }),
+    })
+    const { user } = renderApp('/instructions?archived=true')
+    expect(await screen.findByRole('link', { name: 'First rules' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Old rules' })).toBeTruthy()
+    // Archived rows can't be moved.
+    expect((screen.getByRole('button', { name: 'Move Old rules up' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: 'Move Old rules down' }) as HTMLButtonElement).disabled).toBe(true)
+
+    await user.click(screen.getByRole('button', { name: 'Move First rules down' }))
+    await waitFor(() => expect(mock.calls.some((c) => c.method === 'PATCH')).toBe(true))
+    const patches = mock.calls.filter((c) => c.method === 'PATCH').map((c) => ({ path: c.path, body: JSON.parse(c.text) }))
+    // first moves after third in the non-archived list: third stays at 0 and first gets 1000; old is never
+    // patched (a renumber over all three rows would have sent it, and the server would answer 409).
+    expect(patches).toEqual([{ path: '/api/v1/instructions/first', body: { position: 1000 } }])
+    expect(patches.some((p) => p.path.endsWith('/old'))).toBe(false)
+    expect(await screen.findByText('Order saved')).toBeTruthy()
+  })
 })
 
 describe('unsaved changes and beforeunload', () => {
@@ -506,6 +536,24 @@ describe('archive with step-up', () => {
     expect(stepUpPost).toBeTruthy()
     expect(JSON.parse(stepUpPost!.text)).toEqual({ code: '123456' })
     expect(mock.calls.filter((c) => c.method === 'DELETE')).toHaveLength(2)
+  })
+
+  it('the Settings tab Restore restores immediately, with no confirmation dialog (same as the banner)', async () => {
+    let archived = true
+    const mock = mockApi({
+      'GET /api/v1/instructions/:slug': () => detail(fragment({ archived_at: archived ? '2026-01-02T00:00:00Z' : undefined }), version(), 'Be kind.'),
+      'POST /api/v1/instructions/:slug/unarchive': () => {
+        archived = false
+        return json({ instruction: fragment() })
+      },
+    })
+    const { user } = renderApp('/instructions/rules?tab=settings')
+    await screen.findByRole('heading', { name: /House rules/ })
+    const section = screen.getByRole('heading', { name: 'Restore', level: 2 }).closest('section')!
+    await user.click(within(section).getByRole('button', { name: 'Restore' }))
+    await waitFor(() => expect(mock.calls.some((c) => c.method === 'POST' && c.path === '/api/v1/instructions/rules/unarchive')).toBe(true))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Restored'))
   })
 
   it('cancelling the step-up shows no error and keeps the fragment as it was', async () => {

@@ -58,10 +58,16 @@ function Instructions() {
     },
   })
 
-  const onMove = (from: number, to: number) => {
-    if (to < 0 || to >= rows.length) return
+  // The order that matters is the non-archived rows': archived fragments are in no manifest, can't be updated
+  // (409 instruction_archived) and stay where they are. With "Show archived" on, a move goes one step in the
+  // non-archived list, whatever archived rows sit between them in the table.
+  const activeRows = rows.filter((r) => !r.archived_at)
+  const onMove = (slug: string, step: -1 | 1) => {
+    const from = activeRows.findIndex((r) => r.slug === slug)
+    const to = from + step
+    if (from < 0 || to < 0 || to >= activeRows.length) return
     setMoveError(null)
-    move.mutate(reorder(rows, from, to))
+    move.mutate(reorder(activeRows, from, to))
   }
 
   return (
@@ -113,7 +119,10 @@ function Instructions() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {rows.map((f, i) => (
+              {rows.map((f) => {
+                const activeIndex = activeRows.findIndex((r) => r.slug === f.slug)
+                const movable = !f.archived_at && activeIndex >= 0
+                return (
                 <TableRow key={f.slug}>
                   <TableCell className="min-w-0">
                     <Link
@@ -146,8 +155,8 @@ function Instructions() {
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Move ${f.title} up`}
-                        disabled={i === 0 || !!f.archived_at}
-                        onClick={() => onMove(i, i - 1)}
+                        disabled={!movable || activeIndex === 0}
+                        onClick={() => onMove(f.slug, -1)}
                       >
                         <ArrowUp className="size-4" aria-hidden="true" />
                       </Button>
@@ -155,15 +164,16 @@ function Instructions() {
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Move ${f.title} down`}
-                        disabled={i === rows.length - 1 || !!f.archived_at}
-                        onClick={() => onMove(i, i + 1)}
+                        disabled={!movable || activeIndex === activeRows.length - 1}
+                        onClick={() => onMove(f.slug, 1)}
                       >
                         <ArrowDown className="size-4" aria-hidden="true" />
                       </Button>
                     </div>
                   </TableCell>
                 </TableRow>
-              ))}
+                )
+              })}
             </TableBody>
           </Table>
         </div>
