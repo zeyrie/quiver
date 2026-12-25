@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -1165,6 +1166,75 @@ func TestProfileLifecycle(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// Every new account starts with the empty profile "main", created in the same transaction as the account.
+func TestCreateAccountProfile(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := uuid.NewV7()
+	if _, err := e.st.Pool.Exec(ctx,
+		`INSERT INTO users (id, username, email, created_at, updated_at) VALUES ($1, 'carol', 'carol@example.com', $2, $2)`,
+		owner, start); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	// CreateAccountProfile takes the caller's transaction, so it commits or rolls back with the rest of account creation.
+	if err := e.st.InTx(ctx, func(tx store.Tx) error { return e.svc.CreateAccountProfile(ctx, tx, owner) }); err != nil {
+		t.Fatal(err)
+	}
+	carol := actor.Actor{Kind: actor.User, ID: owner, OwnerID: owner}
+	p, err := e.svc.GetProfile(ctx, carol, library.MainProfileSlug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Slug != "main" || p.Name != library.MainProfileName || p.Revision != 1 || p.ParentSlug != nil || p.ParentID != nil {
+		t.Errorf("profile = %+v", p)
+	}
+	if strings.Join(p.Targets, ",") != "opencode,claude-code,codex,agents" {
+		t.Errorf("targets = %v", p.Targets)
+	}
+	if items, err := e.svc.GetProfileItems(ctx, carol, library.MainProfileSlug); err != nil || len(items.Items) != 0 || items.Revision != 1 {
+		t.Errorf("items = %+v, %v", items, err)
+	}
+	// One profile.created event, actor system, with the same fields CreateProfile writes plus the reason.
+	evs := e.events(owner)
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v, want one", evs)
+	}
+	ev := evs[0]
+	if ev.Kind != library.EventProfileCreated || ev.ActorType != string(events.ActorSystem) || ev.SubjectType != "profile" ||
+		ev.SubjectID == nil || *ev.SubjectID != p.ID {
+		t.Errorf("event = %+v", ev)
+	}
+	want := map[string]any{
+		"slug": "main", "name": "Main", "parent": "", "revision": float64(1), "reason": "account_created",
+		"targets": []any{"opencode", "claude-code", "codex", "agents"},
+	}
+	if fmt.Sprint(ev.Data) != fmt.Sprint(want) {
+		t.Errorf("event data = %v\n want %v", ev.Data, want)
+	}
+	// A rolled-back account-creation transaction leaves no profile and no event.
+	other := uuid.NewV7()
+	if _, err := e.st.Pool.Exec(ctx,
+		`INSERT INTO users (id, username, email, created_at, updated_at) VALUES ($1, 'dave', 'dave@example.com', $2, $2)`,
+		other, start); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	boom := errors.New("account creation failed")
+	if err := e.st.InTx(ctx, func(tx store.Tx) error {
+		if err := e.svc.CreateAccountProfile(ctx, tx, other); err != nil {
+			return err
+		}
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if _, err := e.svc.GetProfile(ctx, actor.Actor{Kind: actor.User, ID: other, OwnerID: other}, "main"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("profile after rollback: %v", err)
+	}
+	if got := e.eventKinds(other); len(got) != 0 {
+		t.Errorf("events after rollback = %v", got)
+	}
+}
 
 func TestProfileOwnerIsolation(t *testing.T) {
 	e := newEnv(t)

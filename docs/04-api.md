@@ -345,6 +345,8 @@ GET    /api/v1/profiles/{slug}/instructions/{target}   rendered instructions pre
 
 - A `Profile` is `{id, slug, name, parent, targets, revision, created_at, updated_at}`; `parent` is the parent
   profile's slug or `null`.
+- Every new account starts with an empty profile `main` (name Main, all four targets), created with the account
+  (`profile.created` event with actor `system` and `"reason": "account_created"`).
 - `targets` defaults to the parent's targets for a child, or all four (`opencode`, `claude-code`, `codex`,
   `agents`) for a root profile; an explicit list must be a subset. Inheritance is one level deep: a parent
   can't itself have a parent (422 `invalid`), and a profile with children can't take a parent.

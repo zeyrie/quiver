@@ -59,7 +59,7 @@ Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
    the code large, with "Only approve if you ran `quiver enroll` yourself just now, and the code matches your
    terminal" (RFC 8628 §5.4). They check the code, the hostname, the platform, the IP and the key fingerprint,
    pick one of their profiles (the CLI's `--profile` is only preselected when it is one of theirs) and a label,
-   and approve or deny. Approval needs a TOTP code (step-up).
+   and approve or deny. A new account starts with one empty profile, `main`. Approval needs a TOTP code (step-up).
 5. The CLI's next poll returns the machine token (`qv_dev_…`), once; the server keeps only its hash. The answer also
    names the account, and the CLI prints "Enrolled into <user>'s account on <server>." (`config.toml` keeps the
    username as `account`, so `quiver status` shows it without asking the server). The token goes into the

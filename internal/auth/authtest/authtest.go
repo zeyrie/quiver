@@ -54,6 +54,18 @@ func New(t testing.TB) *Fixture {
 // NewWithConns is New with a pool of up to conns database connections (0: the default), for concurrency tests.
 func NewWithConns(t testing.TB, conns int) *Fixture {
 	t.Helper()
+	return newFixture(t, conns, nil)
+}
+
+// NewWith is New with a function that changes the service's options before it is built (for example to set
+// NewAccount).
+func NewWith(t testing.TB, tune func(*auth.Options)) *Fixture {
+	t.Helper()
+	return newFixture(t, 0, tune)
+}
+
+func newFixture(t testing.TB, conns int, tune func(*auth.Options)) *Fixture {
+	t.Helper()
 	if conns <= 0 {
 		conns = 4
 	}
@@ -71,11 +83,15 @@ func NewWithConns(t testing.TB, conns int) *Fixture {
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	mailer := &Mailer{}
 	keys := keyring.New(v, c)
-	svc, err := auth.New(auth.Options{
+	opts := auth.Options{
 		Store: st, Clock: c, IDs: ids.V7{}, Random: rand.Reader, Events: events.NewRecorder(c), Keys: keys,
 		PublicURL: PublicURL, Mailer: mailer, Logger: logger,
 		Argon2: auth.Argon2Params{Memory: 64, Time: 1, Threads: 1}, // cheap: tests hash many codes
-	})
+	}
+	if tune != nil {
+		tune(&opts)
+	}
+	svc, err := auth.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

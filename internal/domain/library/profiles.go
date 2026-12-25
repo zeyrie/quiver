@@ -174,6 +174,39 @@ func noSuchParent(slug string) error {
 	return apperr.NotFound(fmt.Sprintf("no such parent profile %q", slug))
 }
 
+// Values for the account's own profile, created with the account (docs/04-api.md#profiles).
+const (
+	MainProfileSlug = "main"
+	MainProfileName = "Main"
+)
+
+// CreateAccountProfile creates the empty profile every new account starts with: slug "main", name "Main", all
+// four targets and revision 1. It runs inside the account-creation transaction (auth.Options.NewAccount), so an
+// error rolls the user back with it. The event's actor is the system: no user existed a moment before.
+func (s *Service) CreateAccountProfile(ctx context.Context, tx store.Tx, ownerID uuid.UUID) error {
+	q := tx.Queries()
+	id := s.ids.New()
+	if _, err := q.CreateProfile(ctx, db.CreateProfileParams{
+		ID:       id,
+		OwnerID:  ownerID,
+		Slug:     MainProfileSlug,
+		Name:     MainProfileName,
+		Targets:  append([]string{}, manifest.AllTargets...),
+		Revision: 1,
+		Now:      s.clock.Now(),
+	}); err != nil {
+		return apperr.Internal(fmt.Errorf("library: create account profile: %w", err))
+	}
+	return s.emit(ctx, tx, actor.Actor{Kind: actor.System, OwnerID: ownerID}, EventProfileCreated, "profile", id, map[string]any{
+		"slug":     MainProfileSlug,
+		"name":     MainProfileName,
+		"parent":   "",
+		"targets":  manifest.AllTargets,
+		"revision": 1,
+		"reason":   "account_created",
+	})
+}
+
 // UpdateProfile changes a profile's name, targets or parent. Any change bumps the revision. Changing the parent
 // locks the profile and the new parent in ID order and checks the one-level rule after locking: the new parent
 // has no parent, and the profile has no children.

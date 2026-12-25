@@ -17,12 +17,16 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/zeyrie/gokit/clock"
 	"github.com/zeyrie/gokit/ids"
 
+	"github.com/zeyrie/quiver/internal/actor"
 	"github.com/zeyrie/quiver/internal/api"
 	"github.com/zeyrie/quiver/internal/auth"
 	"github.com/zeyrie/quiver/internal/auth/authtest"
 	"github.com/zeyrie/quiver/internal/config"
+	"github.com/zeyrie/quiver/internal/domain/library"
+	"github.com/zeyrie/quiver/internal/events"
 	"github.com/zeyrie/quiver/internal/keyring"
 	"github.com/zeyrie/quiver/internal/store/storetest"
 )
@@ -517,5 +521,44 @@ func TestWrongMasterKeyIsRefused(t *testing.T) {
 	cfg.MasterKey = wrong
 	if _, err := NewAuth(context.Background(), cfg, logger, st, nil); !errors.Is(err, keyring.ErrWrongMasterKey) {
 		t.Errorf("wrong key: %v", err)
+	}
+}
+
+// Every account the server creates through NewAuth (admin create-owner and admin create-user) starts with the
+// empty profile "main". NewAuth is the only path the admin commands and serve use, so this is the real wiring,
+// with library.Service.CreateAccountProfile behind auth.Options.NewAccount.
+func TestNewAuthGivesNewAccountsAMainProfile(t *testing.T) {
+	st := storetest.New(t)
+	key, _ := config.ParseMasterKey("QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=")
+	logger := slog.New(slog.DiscardHandler)
+	cfg := &config.Config{PublicURL: &url.URL{Scheme: "https", Host: "quiver.example.com"}, MasterKey: key}
+	svc, err := NewAuth(context.Background(), cfg, logger, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := svc.CreateOwner(context.Background(), "ann", "ann@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := svc.CreateMember(context.Background(), "bob", "bob@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := clock.NewFake(time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC))
+	lib := library.New(st, events.NewRecorder(c), ids.V7{}, c)
+	for _, user := range []auth.User{owner.User, member.User} {
+		a := actor.Actor{Kind: actor.User, ID: user.ID, OwnerID: user.ID}
+		p, err := lib.GetProfile(context.Background(), a, library.MainProfileSlug)
+		if err != nil {
+			t.Fatalf("%s: %v", user.Username, err)
+		}
+		if p.Slug != "main" || p.Name != library.MainProfileName || p.Revision != 1 || p.ParentSlug != nil ||
+			strings.Join(p.Targets, ",") != "opencode,claude-code,codex,agents" {
+			t.Errorf("%s's main profile = %+v", user.Username, p)
+		}
+		items, err := lib.GetProfileItems(context.Background(), a, library.MainProfileSlug)
+		if err != nil || len(items.Items) != 0 || items.Revision != 1 {
+			t.Errorf("%s's main items = %+v, %v", user.Username, items, err)
+		}
 	}
 }

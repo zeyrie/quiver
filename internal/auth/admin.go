@@ -118,6 +118,11 @@ func (s *Service) createUser(ctx context.Context, username, email string, role R
 		if _, err := s.o.Keys.Create(ctx, tx, row.ID); err != nil {
 			return Created{}, err
 		}
+		if s.o.NewAccount != nil {
+			if err := s.o.NewAccount(ctx, tx, row.ID); err != nil {
+				return Created{}, err
+			}
+		}
 		if err := s.record(ctx, tx, row.ID, events.System, EventUserCreated, subjectUser, row.ID,
 			map[string]any{"username": username, "role": string(role)}); err != nil {
 			return Created{}, err
