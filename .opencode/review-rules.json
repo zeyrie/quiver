@@ -1,0 +1,106 @@
+{
+  "about": "Quiver's review rules, checked file by file by the decision model (the global rules-check skill), on top of the general rules in ~/.config/opencode/review-rules.json. Each question states the rule in full and is phrased so that yes means the file follows it. `files` and `skip` are regular expressions on the path. Rules come from AGENTS.md; keep them in step.",
+  "context": {
+    "server": "Quiver server (Go, Huma, chi, sqlc, PostgreSQL, River). Layering: internal/api and internal/jobs call internal/domain; only internal/domain changes data, through internal/store (sqlc queries in internal/store/queries/*.sql). Every change records an event in the same transaction. The server only stores (ADR-015): it never runs, proxies or fetches anything a user supplied (MCP servers, tool calls, sources, URLs); that work belongs to the CLI. Secrets are end-to-end encrypted: the server only ever sees ciphertext. Skill content is stored byte-for-byte.",
+    "cli": "Quiver CLI (Go): internal/client/... and cmd/quiver. It talks to the server only through the public API (internal/client/api), never by importing internal/domain, internal/store, internal/api or internal/server. Target adapters only touch paths and keys quiver owns, keep the user's formatting, and write through the apply engine (atomic writes, state.json). Secret values and the text of the user's config files never appear in output, logs, errors, state or reports. Tests run in the internal/client/clienttest sandbox, never against the real home directory.",
+    "web": "Quiver console (React 19, TypeScript, TanStack Router/Query, Tailwind). All API calls go through the one openapi-fetch client in web/src/api/client.ts with the generated types in web/src/api/schema.d.ts. Every capability is an API capability first: the console never does something the API can't."
+  },
+  "rules": [
+    {
+      "id": "domain-event-per-change",
+      "files": "^internal/domain/.*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "server",
+      "question": "Every exported operation in this file that inserts, updates or deletes data records at least one event in the same transaction as the change. One event for a whole operation is enough; helpers called inside it don't need their own. If the file changes no data, answer yes."
+    },
+    {
+      "id": "api-jobs-no-store",
+      "files": "^internal/(api|jobs)/.*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "server",
+      "question": "This file doesn't import internal/store and doesn't change data itself: it calls internal/domain for anything that reads or writes the database."
+    },
+    {
+      "id": "sql-in-queries-only",
+      "files": "^internal/.*\\.go$",
+      "skip": "_test\\.go$|^internal/store/",
+      "context": "server",
+      "question": "This file contains no SQL statements written as Go strings (SELECT, INSERT, UPDATE, DELETE, CREATE ...); all SQL lives in internal/store/queries/*.sql or the migrations."
+    },
+    {
+      "id": "server-only-stores",
+      "files": "^internal/(api|domain|jobs|server|auth|manifest|content|store)/.*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "server",
+      "question": "Nothing in this file runs, proxies or fetches something a user supplied: no outbound HTTP request to a URL that comes from user data, no starting of processes or commands taken from user data, no connecting to MCP servers or sources. Sending mail through the configured mail provider is fine."
+    },
+    {
+      "id": "server-never-sees-secrets",
+      "files": "^internal/(api|domain|store)/.*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "server",
+      "question": "This file never accepts, stores, logs or returns a plaintext secret value or the user's vault key: anything secret it handles is ciphertext, a hash, or a token that is shown exactly once at creation and stored only hashed."
+    },
+    {
+      "id": "skill-bytes-unchanged",
+      "files": "^internal/(api|domain|content)/.*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "server",
+      "question": "This file doesn't rewrite skill file content: no trimming, newline or encoding normalisation, and no rewriting of SKILL.md or its frontmatter. Reading it to validate or extract metadata is fine."
+    },
+    {
+      "id": "cli-public-api-only",
+      "files": "^(internal/client/|cmd/quiver/).*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "cli",
+      "question": "This file doesn't import internal/domain, internal/store, internal/api or internal/server; it reaches the server only through internal/client/api."
+    },
+    {
+      "id": "cli-no-config-text-in-errors",
+      "files": "^(internal/client/|cmd/quiver/).*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "cli",
+      "question": "No error message, log line, output or report built in this file can contain text read from the user's agent config files or secret values: parser and decoder errors on user config are replaced by fixed text or a position (line, column), never wrapped with %w or %v, and secret findings show only a location and a kind. If the file doesn't read user config, answer yes."
+    },
+    {
+      "id": "adapters-through-engine",
+      "files": "^internal/client/targets/.*\\.go$",
+      "skip": "_test\\.go$",
+      "context": "cli",
+      "question": "This adapter doesn't write, rename or delete files itself (no os.WriteFile, os.Rename, os.Remove, os.Symlink or similar): it describes the items it wants and leaves writing to the apply engine. Reading files to decide what it wants is fine."
+    },
+    {
+      "id": "cli-tests-in-sandbox",
+      "files": "^(internal/client/|cmd/quiver/).*_test\\.go$",
+      "context": "cli",
+      "question": "This test never touches the real home directory or the developer's real agent or quiver directories: anything that resolves paths from HOME, XDG_* or QUIVER_HOME runs inside the clienttest sandbox, or uses only a temp directory it creates itself."
+    },
+    {
+      "id": "generic-third-party-names",
+      "files": "\\.(go|ts|tsx|md|json|yaml|yml|sql)$",
+      "skip": "^web/pnpm-lock\\.yaml$|^api/openapi\\.yaml$",
+      "context": "cli",
+      "question": "This file describes skills installed by other tools only generically (as installer or local skills, or 'other tools and apps'): it doesn't name specific third-party skill packs, skill installers, skill marketplaces or their vendors, in code, comments, test fixtures or docs. Names of the agent tools Quiver writes to (OpenCode, Claude Code, Codex) and of libraries it uses are fine."
+    },
+    {
+      "id": "web-one-api-client",
+      "files": "^web/src/.*\\.(ts|tsx)$",
+      "skip": "\\.test\\.tsx?$|^web/src/api/(client|schema\\.d)\\.ts$",
+      "context": "web",
+      "question": "This file makes no API request with fetch(), XMLHttpRequest or another HTTP library directly: every call to the Quiver API goes through the openapi-fetch client exported from web/src/api/client.ts."
+    },
+    {
+      "id": "web-no-raw-html",
+      "files": "^web/src/.*\\.tsx$",
+      "context": "web",
+      "question": "This file doesn't use dangerouslySetInnerHTML or set innerHTML; user content (skill files, instructions, hostnames, labels) is rendered as text."
+    },
+    {
+      "id": "web-exact-bytes",
+      "files": "^web/src/.*\\.(ts|tsx)$",
+      "skip": "\\.test\\.tsx?$",
+      "context": "web",
+      "question": "Where this file saves or uploads skill files or instruction text, it sends exactly what the editor holds: no trim(), no newline or whitespace normalisation, no re-encoding, and no rewriting of SKILL.md frontmatter. If the file saves no such content, answer yes."
+    }
+  ]
+}
