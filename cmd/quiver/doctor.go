@@ -133,10 +133,10 @@ func (a *app) printDoctor(res *machine.DoctorResult, fix bool) {
 		}
 	}
 	a.say("")
-	parts := []string{pluralCount(res.Problems(), "problem"), pluralCount(res.Warnings(), "warning")}
+	parts := []string{doctor.Plural(res.Problems(), "problem", "problems"), doctor.Plural(res.Warnings(), "warning", "warnings")}
 	line := strings.Join(parts, ", ") + "."
 	if n := fixableCount(res); n > 0 && !fix {
-		line += fmt.Sprintf(" Run quiver doctor --fix to repair what quiver can (%s).", pluralCount(n, "item"))
+		line += fmt.Sprintf(" Run quiver doctor --fix to repair what quiver can (%s).", doctor.Plural(n, "item", "items"))
 	}
 	a.say("%s", line)
 	switch {
@@ -192,11 +192,4 @@ func fixableCount(res *machine.DoctorResult) int {
 		}
 	}
 	return n
-}
-
-func pluralCount(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
-	}
-	return fmt.Sprintf("%d %ss", n, word)
 }

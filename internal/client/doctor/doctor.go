@@ -3,7 +3,11 @@
 // the check/finding types the command and its report use. It talks to no server and imports no machine code.
 package doctor
 
-import "github.com/zeyrie/quiver/internal/version"
+import (
+	"fmt"
+
+	"github.com/zeyrie/quiver/internal/version"
+)
 
 // Status is the severity of a finding, and of a check: the worst of its findings. Info never raises a status.
 type Status string
@@ -108,6 +112,14 @@ func (c *Check) add(f Finding) {
 	if rank(f.Status) > rank(c.Status) {
 		c.Status = f.Status
 	}
+}
+
+// Plural formats n with its singular or plural phrase ("1 file", "2 files").
+func Plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 // Worst returns the worst status of a finding list (or a check's status): problem, else warn, else ok.

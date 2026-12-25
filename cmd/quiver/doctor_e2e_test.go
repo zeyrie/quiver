@@ -862,6 +862,23 @@ func TestUnquotedSecretNeverLeaks(t *testing.T) {
 	}
 	_, errSync, _ := c.run("sync", "--yes")
 
+	// The report carries the error with the home directory shortened to ~, never the absolute home path.
+	reports := c.srv.Reports()
+	foundReportErr := false
+	for _, rp := range reports {
+		for _, it := range rp.Doctor.Errors {
+			if it.Kind == "config-edit" && strings.Contains(it.Message, "isn't valid JSON or JSONC"+wantPos) {
+				foundReportErr = true
+				if strings.Contains(it.Message, c.sb.Paths.Home) || !strings.Contains(it.Message, "~/.config/opencode/opencode.json") {
+					t.Errorf("report message doesn't shorten home: %q", it.Message)
+				}
+			}
+		}
+	}
+	if !foundReportErr {
+		t.Errorf("no report carried the managed error finding")
+	}
+
 	// Nothing holds the value, any 8-byte window of its random part, or its last 4 characters.
 	var blobs []string
 	blobs = append(blobs, c.outputs.String())

@@ -161,6 +161,7 @@ func (d *Deps) report(ctx context.Context, f *Fetched, out *SyncResult) error {
 		local := d.localSkillIDs()
 		rep := buildReport(d.Paths.Home, out.Result)
 		rep.LocalSkills = local
+		shortenHome(&rep, d.Paths.Home)
 		boundReport(&rep)
 		err := f.client.SendReport(ctx, rep)
 		if errors.Is(err, api.ErrMachineRevoked) {

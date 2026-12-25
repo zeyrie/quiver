@@ -525,7 +525,8 @@ func checked(keyPath string, out []byte) ([]byte, error) {
 	if !strings.HasPrefix(err.Error(), "hujson: ") {
 		what += ": " + err.Error() // quiver's own message above (the top-level value), never parser text
 	}
-	return nil, fmt.Errorf("%s: %s; nothing was written. This is a bug in quiver: please report it", keyPath, syntaxError(what, err))
+	msg := syntaxError(what, err).Error()
+	return nil, fmt.Errorf("%s: %s; nothing was written. This is a bug in quiver: please report it", keyPath, msg)
 }
 
 // --- removing -----------------------------------------------------------------------------------------------

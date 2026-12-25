@@ -12,12 +12,16 @@ import (
 	"github.com/zeyrie/quiver/internal/client/paths"
 )
 
-// PermIssue is a quiver file or directory with looser permissions than quiver keeps it.
+// PermIssue is a quiver file or directory with looser permissions than quiver keeps it. Link marks a
+// top-level directory that is a symlink whose target has loose permissions: quiver never chmods a symlink, so
+// it isn't fixable by --fix; the fix says to chmod the real path.
 type PermIssue struct {
-	Path string // absolute path
-	Mode fs.FileMode
-	Want fs.FileMode // 0700 for directories, 0600 for private files
-	Dir  bool
+	Path     string // absolute path
+	Mode     fs.FileMode
+	Want     fs.FileMode // 0700 for directories, 0600 for private files
+	Dir      bool
+	Link     bool
+	RealPath string // for Link: the target directory's real path
 }
 
 // Quiver directories and files that must be private (no group or other bits). Not checked by design (they hold
@@ -35,12 +39,13 @@ const (
 func CheckPerms(p paths.Paths) ([]PermIssue, error) {
 	var issues []PermIssue
 	seen := map[string]bool{}
-	add := func(path string, mode, want fs.FileMode, dir bool) {
-		if seen[path] {
+	add := func(is PermIssue) {
+		if seen[is.Path] {
 			return
 		}
-		seen[path] = true
-		issues = append(issues, PermIssue{Path: path, Mode: mode.Perm(), Want: want, Dir: dir})
+		seen[is.Path] = true
+		is.Mode, is.Want = is.Mode.Perm(), is.Want.Perm()
+		issues = append(issues, is)
 	}
 
 	dirs := []string{p.StateDir, p.Secrets(), p.Backups(), p.Logs(), p.Keyring(), filepath.Join(p.StateDir, importer.OriginalsDir)}
@@ -48,18 +53,35 @@ func CheckPerms(p paths.Paths) ([]PermIssue, error) {
 		dirs = append(dirs, p.QuiverHome)
 	}
 	for _, d := range dirs {
-		fi, err := os.Stat(d)
+		li, err := os.Lstat(d)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if !fi.IsDir() {
+		if li.Mode()&fs.ModeSymlink != 0 {
+			// A symlinked quiver directory (e.g. linked into a dotfiles repository): the target's mode is what
+			// matters, and quiver never chmods through a link (FixPerms skips symlinks), so the finding isn't
+			// fixable: the fix is to chmod the real path.
+			fi, serr := os.Stat(d)
+			if serr != nil || !fi.IsDir() {
+				continue // a broken link or a link to a file: not a permission finding
+			}
+			if fi.Mode().Perm()&0o077 != 0 {
+				target := d
+				if r, rerr := filepath.EvalSymlinks(d); rerr == nil {
+					target = r
+				}
+				add(PermIssue{Path: filepath.Clean(d), Mode: fi.Mode().Perm(), Want: permDir, Dir: true, Link: true, RealPath: target})
+			}
+			continue
+		}
+		if !li.IsDir() {
 			continue // a file where a directory should be is an error Paths.Ensure reports, not a permission issue
 		}
-		if fi.Mode().Perm()&0o077 != 0 {
-			add(filepath.Clean(d), fi.Mode().Perm(), permDir, true)
+		if li.Mode().Perm()&0o077 != 0 {
+			add(PermIssue{Path: filepath.Clean(d), Mode: li.Mode().Perm(), Want: permDir, Dir: true})
 		}
 	}
 
@@ -84,7 +106,7 @@ func CheckPerms(p paths.Paths) ([]PermIssue, error) {
 			continue
 		}
 		if fi.Mode().Perm()&0o077 != 0 {
-			add(filepath.Clean(f), fi.Mode().Perm(), permFile, false)
+			add(PermIssue{Path: filepath.Clean(f), Mode: fi.Mode().Perm(), Want: permFile})
 		}
 	}
 
@@ -114,11 +136,11 @@ func CheckPerms(p paths.Paths) ([]PermIssue, error) {
 			switch {
 			case d.IsDir():
 				if info.Mode().Perm()&0o077 != 0 {
-					add(filepath.Clean(path), info.Mode().Perm(), permDir, true)
+					add(PermIssue{Path: filepath.Clean(path), Mode: info.Mode().Perm(), Want: permDir, Dir: true})
 				}
 			case info.Mode().IsRegular():
 				if info.Mode().Perm()&0o077 != 0 {
-					add(filepath.Clean(path), info.Mode().Perm(), permFile, false)
+					add(PermIssue{Path: filepath.Clean(path), Mode: info.Mode().Perm(), Want: permFile})
 				}
 			}
 			return nil
@@ -173,6 +195,12 @@ func FixPerms(issues []PermIssue) (fixed []PermIssue, errs []error) {
 func PermissionsCheck(home string, issues []PermIssue) Check {
 	c := newCheck(CheckPermissions, "quiver's private files and directories have safe permissions")
 	for _, is := range issues {
+		if is.Link {
+			c.add(Finding{Status: StatusProblem, Kind: KindPermissions, Path: Tilde(home, is.Path),
+				Message: fmt.Sprintf("is a link to a directory with mode %04o; quiver keeps it 0700", is.Mode.Perm()),
+				Fix:     "chmod 700 " + shellPath(Tilde(home, is.RealPath))})
+			continue
+		}
 		want, what := "0600", "quiver keeps it 0600"
 		if is.Dir {
 			want, what = "0700", "quiver keeps it 0700"
@@ -182,7 +210,7 @@ func PermissionsCheck(home string, issues []PermIssue) Check {
 			Fix:     fmt.Sprintf("quiver doctor --fix sets it to %s", want), Fixable: true})
 	}
 	if len(issues) > 0 {
-		c.Summary = plural(len(issues), "quiver file or directory") + " has looser permissions than quiver keeps"
+		c.Summary = Plural(len(issues), "quiver file or directory has", "quiver files or directories have") + " looser permissions than quiver keeps"
 	}
 	return c
 }

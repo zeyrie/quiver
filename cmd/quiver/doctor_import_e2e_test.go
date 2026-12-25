@@ -61,7 +61,7 @@ func TestDoctorImportAgainstRealServer(t *testing.T) {
 		t.Errorf("pending_switch_over still shown after the switch-over: %+v", ic.Findings)
 	}
 	orig := ic.findings("originals")
-	if len(orig) != 1 || orig[0].Status != "info" || !strings.Contains(orig[0].Message, "files and skills quiver import replaced are kept") || orig[0].Fix != "quiver unenroll --restore puts them back" {
+	if len(orig) != 1 || orig[0].Status != "info" || (orig[0].Message != "1 file or skill quiver import replaced is kept" && !strings.Contains(orig[0].Message, "files and skills quiver import replaced are kept")) || orig[0].Fix != "quiver unenroll --restore puts them back" {
 		t.Errorf("originals = %+v", orig)
 	}
 

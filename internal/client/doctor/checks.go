@@ -87,34 +87,27 @@ func ManagedCheck(home string, p *apply.Plan) Check {
 			c.add(f)
 		}
 	}
-	parts := []string{fmt.Sprintf("%d items match the manifest", match)}
+	parts := []string{Plural(match, "item matches the manifest", "items match the manifest")}
 	if drift > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", drift, pluralWord(drift, "local edit", "local edits")))
+		parts = append(parts, Plural(drift, "local edit", "local edits"))
 	}
 	if conflict > 0 {
-		parts = append(parts, plural(conflict, "conflict"))
+		parts = append(parts, Plural(conflict, "conflict", "conflicts"))
 	}
 	if missing > 0 {
 		parts = append(parts, fmt.Sprintf("%d missing", missing))
 	}
 	if adopt > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", adopt, pluralWord(adopt, "adopt", "adopts")))
+		parts = append(parts, Plural(adopt, "adopt", "adopts"))
 	}
 	if errs > 0 {
-		parts = append(parts, plural(errs, "error"))
+		parts = append(parts, Plural(errs, "error", "errors"))
 	}
 	if pending > 0 {
-		parts = append(parts, fmt.Sprintf("%d %s", pending, pluralWord(pending, "pending change", "pending changes")))
+		parts = append(parts, Plural(pending, "pending change", "pending changes"))
 	}
 	c.Summary = strings.Join(parts, "; ")
 	return c
-}
-
-func pluralWord(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
 }
 
 func pendingFinding(base Finding, a apply.Action) Finding {
@@ -230,7 +223,7 @@ func ImportCheck(home string, o ImportOptions) Check {
 	}
 	if o.OriginalsCount > 0 {
 		c.add(Finding{Status: StatusInfo, Kind: KindOriginals, Path: Tilde(home, o.OriginalsPath),
-			Message: fmt.Sprintf("%d files and skills quiver import replaced are kept", o.OriginalsCount),
+			Message: Plural(o.OriginalsCount, "file or skill quiver import replaced is kept", "files and skills quiver import replaced are kept"),
 			Fix:     "quiver unenroll --restore puts them back"})
 	}
 	return c

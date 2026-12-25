@@ -235,7 +235,6 @@ other = "`+codexSecretF+`"
 type secretFixture struct {
 	secrets []secretValue
 	found   []SecretFinding
-	problem []ConfigProblem
 }
 
 // secretValue is a generated fake secret and its random part (the part the leak checks look for).
@@ -407,10 +406,17 @@ func TestSecretsCheck(t *testing.T) {
 	if c.Status != StatusOK || c.Summary != "no plain-text secrets found in the agent config files" || len(c.Findings) != 0 {
 		t.Errorf("clean check = %+v", c)
 	}
-	// A config problem is a warn unreadable_config with the fixed message.
+	// A config problem is a warn unreadable_config with the fixed message; singular and plural wording.
 	c = SecretsCheck(home, nil, []ConfigProblem{{File: home + "/.claude.json", Message: ProblemNotJSON}})
 	if c.Status != StatusWarn || len(c.Findings) != 1 || c.Findings[0].Kind != KindUnreadableConfig || c.Findings[0].Message != ProblemNotJSON || c.Findings[0].Status != StatusWarn {
 		t.Errorf("problem check = %+v", c)
+	}
+	if c.Summary != "1 agent config file couldn't be scanned" {
+		t.Errorf("one-problem summary = %q", c.Summary)
+	}
+	c = SecretsCheck(home, nil, []ConfigProblem{{File: home + "/a.json", Message: ProblemNotJSON}, {File: home + "/b.toml", Message: ProblemNotTOML}})
+	if c.Summary != "2 agent config files couldn't be scanned" {
+		t.Errorf("two-problem summary = %q", c.Summary)
 	}
 }
 

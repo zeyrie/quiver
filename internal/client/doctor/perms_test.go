@@ -131,3 +131,64 @@ func TestCheckPerms(t *testing.T) {
 		t.Errorf("after FixPerms: issues %+v err %v, want none", issues, err)
 	}
 }
+
+// TestCheckPermsSymlinkedDirectory (N3): a top-level quiver directory that is a symlink with loose permissions on
+// its target is a finding that isn't fixable (quiver never chmods through a link); the fix is to chmod the
+// real path, and FixPerms leaves the link and its target alone.
+func TestCheckPermsSymlinkedDirectory(t *testing.T) {
+	sb := clienttest.New(t)
+	p := sb.Paths
+	if err := os.MkdirAll(filepath.Dir(p.StateDir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	realState := filepath.Join(sb.Root, "real-state")
+	if err := os.MkdirAll(realState, 0o755); err != nil { // #nosec G301 -- test loosened dir
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realState, p.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	issues, err := CheckPerms(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 1 {
+		t.Fatalf("issues = %+v, want one (the symlinked state directory)", issues)
+	}
+	is := issues[0]
+	resolved, rerr := filepath.EvalSymlinks(realState)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if is.Path != filepath.Clean(p.StateDir) || !is.Link || !is.Dir || is.Mode.Perm() != 0o755 || is.RealPath != resolved {
+		t.Errorf("issue = %+v, want the state dir link, mode 0755, real path %s", is, resolved)
+	}
+	c := PermissionsCheck(sb.Paths.Home, issues)
+	if len(c.Findings) != 1 {
+		t.Fatalf("findings = %+v", c.Findings)
+	}
+	f := c.Findings[0]
+	wantMsg := "is a link to a directory with mode 0755; quiver keeps it 0700"
+	wantFix := "chmod 700 " + shellPath(Tilde(sb.Paths.Home, resolved))
+	if f.Status != StatusProblem || f.Message != wantMsg || f.Fix != wantFix || f.Fixable {
+		t.Errorf("finding = %+v, want not fixable, %q, %q", f, wantMsg, wantFix)
+	}
+	if fixed, errs := FixPerms(issues); len(fixed) != 0 || len(errs) != 0 {
+		t.Errorf("FixPerms = %+v, %v; want nothing fixed", fixed, errs)
+	}
+	if fi, err := os.Stat(realState); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("target mode changed: %v %v", fi.Mode().Perm(), err)
+	}
+}
+
+// TestPermSummaryPlural (N1): singular and plural wording.
+func TestPermSummaryPlural(t *testing.T) {
+	one := PermissionsCheck("/home/u", []PermIssue{{Path: "/home/u/x", Mode: 0o644, Want: 0o600}})
+	if one.Summary != "1 quiver file or directory has looser permissions than quiver keeps" {
+		t.Errorf("one = %q", one.Summary)
+	}
+	three := PermissionsCheck("/home/u", []PermIssue{{Path: "/a", Mode: 0o644, Want: 0o600}, {Path: "/b", Mode: 0o644, Want: 0o600}, {Path: "/c", Mode: 0o644, Want: 0o600}})
+	if three.Summary != "3 quiver files or directories have looser permissions than quiver keeps" {
+		t.Errorf("three = %q", three.Summary)
+	}
+}

@@ -304,7 +304,7 @@ func DuplicateSkillsCheck(home string, dups []Duplicate) Check {
 		}
 	}
 	if len(dups) > 0 {
-		c.Summary = plural(len(dups), "duplicate skill ID") + " found"
+		c.Summary = Plural(len(dups), "duplicate skill ID", "duplicate skill IDs") + " found"
 	}
 	return c
 }
@@ -346,7 +346,7 @@ func UnmanagedSkillsCheck(local []LocalSkill) Check {
 		c.add(Finding{Status: StatusInfo, Kind: KindLocalSkill, Message: msg, Fix: "quiver import"})
 	}
 	if len(local) > 0 {
-		c.Summary = plural(len(local), "unmanaged skill") + " found"
+		c.Summary = Plural(len(local), "unmanaged skill", "unmanaged skills") + " found"
 	}
 	return c
 }

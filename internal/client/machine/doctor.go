@@ -124,6 +124,7 @@ func (d *Deps) Doctor(ctx context.Context, o DoctorOptions) (*DoctorResult, erro
 	}
 	if !res.Offline && !o.NoReport {
 		rep := doctorReport(res, res.LocalSkills)
+		shortenHome(&rep, d.Paths.Home)
 		boundReport(&rep)
 		if err := f.client.SendReport(ctx, rep); err != nil {
 			if errors.Is(err, api.ErrMachineRevoked) {
@@ -144,19 +145,6 @@ func (d *Deps) checks(ctx context.Context, f *Fetched) ([]doctor.Check, []string
 		return nil, nil, err
 	}
 	return d.checksWith(ctx, f, plan)
-}
-
-// doctorChecks plans for f and runs the checks, returning them with the per-tool plan they were made from.
-func (d *Deps) doctorChecks(ctx context.Context, f *Fetched) (checks []doctor.Check, e *apply.Engine, plan *apply.Plan, err error) {
-	e, plan, err = d.Plan(ctx, f, PlanOptions{})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	checks, _, err = d.checksWith(ctx, f, plan)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return checks, e, plan, nil
 }
 
 // checksWith builds every check from the plan (made with e) and what is on disk, in order. It also returns
@@ -265,11 +253,11 @@ func (d *Deps) importCheck(home string, plan *apply.Plan) doctor.Check {
 // fixAndCheck runs the checks, the fixes under the lock, then the checks again; it returns the final checks
 // (with their unmanaged skill IDs) and what the fixes did.
 func (d *Deps) fixAndCheck(ctx context.Context, f *Fetched) (checks []doctor.Check, localSkills []string, fixed []doctor.Fixed, fixErrs []string, err error) {
-	checks, e, plan, err := d.doctorChecks(ctx, f)
+	checks, _, err = d.checks(ctx, f)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	fixed, fixErrs, err = d.doctorFix(ctx, f, checks, e, plan)
+	fixed, fixErrs, err = d.doctorFix(ctx, f, checks)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -284,8 +272,8 @@ func (d *Deps) fixAndCheck(ctx context.Context, f *Fetched) (checks []doctor.Che
 // quiver that quiver wrote as they are now, loose permissions on quiver's own files, interrupted retires of a
 // pending import, and journal tidy-up. It never touches drift, conflicts, adopts, user files, keys and blocks
 // in user files, duplicate skills, unmanaged skills, AGENTS.override.md or config files with secrets.
-// e and plan are from the first check; the plan is made again with e against the disk as it is now.
-func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check, _ *apply.Engine, _ *apply.Plan) ([]doctor.Fixed, []string, error) {
+// checks are the first check's (for the permission findings); the plan is made again under the lock.
+func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check) ([]doctor.Fixed, []string, error) {
 	home := d.Paths.Home
 	fixed := []doctor.Fixed{}
 	var fixErrs []string
@@ -357,25 +345,23 @@ func (d *Deps) doctorFix(ctx context.Context, f *Fetched, checks []doctor.Check,
 
 	// 4. Import leftovers: finish interrupted retires of the pending takeover whose replacing target has nothing
 	// left to write in the plan; drop kept entries whose path is gone; remove a journal of another enrollment.
-	jf, jErrs := d.fixJournal(ctx, f, e, plan, &fixed)
-	fixErrs = append(fixErrs, jErrs...)
-	_ = jf
+	fixErrs = append(fixErrs, d.fixJournal(ctx, f, e, plan, &fixed)...)
 	return fixed, fixErrs, nil
 }
 
 // fixJournal does step 4: finishes an interrupted retire of a pending takeover (when the plan has nothing to
 // write or error for its replacing target), then drops kept retirements whose path is gone and removes a
 // journal belonging to another enrollment.
-func (d *Deps) fixJournal(ctx context.Context, f *Fetched, e *apply.Engine, plan *apply.Plan, fixed *[]doctor.Fixed) (*importer.Journal, []string) {
+func (d *Deps) fixJournal(ctx context.Context, f *Fetched, e *apply.Engine, plan *apply.Plan, fixed *[]doctor.Fixed) []string {
 	home := d.Paths.Home
 	var fixErrs []string
 	cfg, err := config.Load(d.Paths.ConfigFile())
 	if err != nil && !errors.Is(err, config.ErrNotFound) {
-		return nil, fixErrs
+		return fixErrs
 	}
 	j, cleared, err := importer.LoadJournal(d.Paths.StateDir, importer.Binding{Server: cfg.ServerURL, Account: cfg.Account, MachineID: cfg.MachineID})
 	if err != nil {
-		return nil, fixErrs
+		return fixErrs
 	}
 	if cleared {
 		if err := importer.RemoveJournal(d.Paths.StateDir); err != nil {
@@ -383,14 +369,14 @@ func (d *Deps) fixJournal(ctx context.Context, f *Fetched, e *apply.Engine, plan
 		} else {
 			*fixed = append(*fixed, doctor.Fixed{Path: apply.Tilde(home, filepath.Join(d.Paths.StateDir, importer.JournalFile)), Message: "removed import.json of another enrollment"})
 		}
-		return nil, fixErrs
+		return fixErrs
 	}
 	changed := false
 	// Interrupted retires of the pending takeover.
 	if j.Pending != nil && len(j.Pending.Retire) > 0 {
 		originals, err := d.Originals()
 		if err != nil {
-			return j, append(fixErrs, fmt.Sprintf("couldn't read originals.json: %v", err))
+			return append(fixErrs, fmt.Sprintf("couldn't read originals.json: %v", err))
 		}
 		env := apply.Env{Paths: d.Paths, Manifest: f.Manifest, Blobs: d.blobs()}
 		var todo []importer.RetireEntry
@@ -405,7 +391,7 @@ func (d *Deps) fixJournal(ctx context.Context, f *Fetched, e *apply.Engine, plan
 			rs := sub.Retirements(d.retirementFuncs(env, originals))
 			out, err := e.RecoverRetires(ctx, rs)
 			if err != nil {
-				return j, append(fixErrs, fmt.Sprintf("finishing an interrupted retire: %v", err))
+				return append(fixErrs, fmt.Sprintf("finishing an interrupted retire: %v", err))
 			}
 			recovered := map[string]bool{}
 			for _, o := range out {
@@ -464,7 +450,7 @@ func (d *Deps) fixJournal(ctx context.Context, f *Fetched, e *apply.Engine, plan
 			fixErrs = append(fixErrs, fmt.Sprintf("couldn't save import.json: %v", err))
 		}
 	}
-	return j, fixErrs
+	return fixErrs
 }
 
 // planWritesTarget reports whether the plan has a change that writes (or errors) for target.
@@ -575,6 +561,41 @@ func boundReport(r *api.Report) {
 		r.LocalSkills[i] = singleLine(s, maxLocalSkillBytes)
 	}
 	r.CLIVersion = singleLine(r.CLIVersion, 64)
+}
+
+// shortenHome replaces the home directory prefix (d.Paths.Home and its real path, when home is a symlink)
+// with ~ in every report item's message, path and key path: a report never carries the user's home path.
+// It runs before boundReport, so the byte limits cover the shortened text.
+func shortenHome(r *api.Report, home string) {
+	if home == "" {
+		return
+	}
+	prefixes := []string{strings.TrimRight(home, string(filepath.Separator))}
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		resolved = strings.TrimRight(resolved, string(filepath.Separator))
+		if resolved != "" && resolved != prefixes[0] {
+			prefixes = append([]string{resolved}, prefixes...)
+		}
+	}
+	shorten := func(s string) string {
+		for _, p := range prefixes {
+			if p == "" {
+				continue
+			}
+			s = strings.ReplaceAll(s, p+string(filepath.Separator), "~/")
+			if s == p {
+				s = "~"
+			}
+		}
+		return s
+	}
+	for _, list := range [][]api.ReportItem{r.Doctor.Drift, r.Doctor.Conflicts, r.Doctor.Skipped, r.Doctor.Errors} {
+		for i := range list {
+			list[i].Path = shorten(list[i].Path)
+			list[i].KeyPath = shorten(list[i].KeyPath)
+			list[i].Message = shorten(list[i].Message)
+		}
+	}
 }
 
 // singleLine truncates s to at most n bytes and replaces control and format characters (and the replacement

@@ -317,19 +317,30 @@ Phase 1 checks, in this order:
    and the cache.
 8. **`secrets`** — a plain-text secret scan of the agent config files ([06](06-agent-targets.md#editing-config-files)):
    OpenCode's `opencode.json` and `opencode.jsonc`, `~/.claude.json`, `~/.claude/settings.json` and
-   `~/.codex/config.toml`. References are never secrets (`{file:…}`, `{env:…}`, `${…}`, `$NAME`); known token
-   shapes are matched generically (quiver tokens, common provider key prefixes, common token prefixes, cloud
-   access key IDs, private key headers, a bearer or basic-auth header value, a password in a URL) and a
-   high-entropy value in a secret-looking field (a key named like a token, secret, password, API key,
-   authorization, credential or `…key`) is reported too. Each finding is a problem naming the file and key path
-   and the kind of value, never the value, a prefix, a suffix or its length; the fix says to remove it and
-   rotate it. A file that can't be read or parsed (or is over 16 MiB) is a warning with a fixed message, never
-   the parser's error (which can quote the line). The summary counts secrets and files; only the count
-   (`plain_text_secrets`) goes to the server, never a path or key path. `--fix` never touches config files with
-   secrets.
+   `~/.codex/config.toml`. References are never secrets (`{file:…}`, `{env:…}`, `${…}`, `$NAME`, also inside a
+   bearer token); known token shapes are matched generically (quiver tokens, common provider key prefixes,
+   common token prefixes, cloud access key IDs, private key headers, a bearer or basic-auth header value, a
+   password in a URL, a signed web token (JWT), a secret in a URL query parameter) and placeholders are skipped
+   (`your`, `example`, `changeme`, `placeholder`, `replace`, `xxxx`, `<…>`, fewer than 6 distinct characters).
+   A high-entropy value (20+ characters, no whitespace, at least two of lower/upper/digit, entropy ≥ 3.5
+   bits/character) is reported in a secret-looking field: a key named like a token, secret, password, API key,
+   authorization or credential, or whose words include `key`; keys naming a hash, id, uuid or a public key and
+   UUID or lower-case hex values are skipped. A command-line argument array (`args`) is checked too: the value
+   after `--token`, `--api-key`, `--password`, … or `--token=VALUE` is a secret when it is at least 8
+   characters and isn't a reference, an environment variable name or a placeholder. Each finding is a problem
+   naming the file and key path and the kind of value, never the value, a prefix, a suffix or its length; a key
+   path segment that is itself a secret becomes `<redacted>`; the fix says to remove it and rotate it. A file
+   that can't be read or parsed (not a regular file, invalid, too deeply nested, or over 16 MiB) is a warning
+   with a fixed message and never the parser's error (which can quote the line). The summary counts secrets and
+   files; only the count (`plain_text_secrets`) goes to the server, never a path or key path. `--fix` never
+   touches config files with secrets. **Known gaps:** secrets in comments, in key names (beyond a redacted key
+   path), split across several fields, in files not listed above, values that are base32-only random text
+   under the entropy rule (fewer than two character classes) or shorter than 20 characters in a secret-looking
+   field, and credential-named arguments not in a string array.
 9. **`lock`** — a sync holds `sync.lock` now: warning ("a sync is running now; results may change"). Without a
    sync running it's ok. The lock is an `flock`, which goes away with its process, so there is never a stale lock
-   to remove; doctor without `--fix` doesn't create `sync.lock`.
+   to remove; doctor without `--fix` doesn't create `sync.lock`. Checking it takes the lock for an instant
+   (`LockHeld`), so a sync starting at that exact moment may report "another quiver sync is running".
 
 **`--fix`** takes the sync lock (without `Ensure`, so it doesn't hide a permission finding), then: plans again;
 puts back items deleted outside quiver that quiver wrote exactly as they are now (`Repair`: files, symlinks and
@@ -360,8 +371,7 @@ notes from the manifest.
   "checks": [
     {"name": "managed", "status": "problem", "summary": "…",
      "findings": [{"status": "problem", "kind": "drift", "target": "claude-code", "item_kind": "file",
-                   "path": "~/.claude/rules/quiver.md", "key_path": "", "message": "…", "fix": "…",
-                   "fixable": false}]}
+                   "path": "~/.claude/rules/quiver.md", "message": "…", "fix": "…", "fixable": false}]}
   ],
   "fixed": [{"path": "~/.agents/skills/demo", "message": "recreated"}],
   "fix_errors": [],

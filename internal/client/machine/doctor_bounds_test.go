@@ -1,6 +1,8 @@
 package machine
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -43,5 +45,44 @@ func TestBoundReport(t *testing.T) {
 	}
 	if got := r.Doctor.Errors[1].Target; got != "bad?val" {
 		t.Errorf("invalid UTF-8 target = %q, want bad?val", got)
+	}
+}
+
+// TestShortenHome: the report boundary replaces the home directory prefix (the home as given and its
+// EvalSymlinks real path) with ~ in every item's message, path and key path, before the byte limits.
+func TestShortenHome(t *testing.T) {
+	dir := t.TempDir()
+	realHome := filepath.Join(dir, "real-home")
+	if err := os.MkdirAll(realHome, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	linkHome := filepath.Join(dir, "home")
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(realHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := "couldn't write " + resolved + "/.config/opencode/opencode.json: edited " + linkHome + "/.claude.json" + strings.Repeat("x", 2000)
+	rep := api.Report{Doctor: api.ReportDoctor{
+		Drift:  []api.ReportItem{{Path: resolved + "/a.txt", Message: "edit at " + resolved + "/a.txt failed"}},
+		Errors: []api.ReportItem{{Target: "opencode", Kind: "error", Path: linkHome + "/b.json", KeyPath: "x." + resolved + "/y", Message: long}},
+	}}
+	shortenHome(&rep, linkHome)
+	boundReport(&rep)
+	d := rep.Doctor.Drift[0]
+	if d.Path != "~/a.txt" || d.Message != "edit at ~/a.txt failed" {
+		t.Errorf("drift = %+v", d)
+	}
+	e := rep.Doctor.Errors[0]
+	if e.Path != "~/b.json" || e.KeyPath != "x.~/y" {
+		t.Errorf("error path/key_path = %q %q", e.Path, e.KeyPath)
+	}
+	if len(e.Message) > 1024 || !strings.HasPrefix(e.Message, "couldn't write ~/.config/opencode/opencode.json: edited ~/.claude.json") {
+		t.Errorf("error message = %q", e.Message)
+	}
+	if strings.Contains(e.Message, resolved) || strings.Contains(e.Message, linkHome) {
+		t.Errorf("the home path is still in the message: %q", e.Message)
 	}
 }

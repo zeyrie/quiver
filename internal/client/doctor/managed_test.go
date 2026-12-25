@@ -172,7 +172,7 @@ func TestManagedCheckActions(t *testing.T) {
 	if pending == nil || pending.Status != StatusWarn || pending.Fix != "quiver sync" {
 		t.Errorf("pending findings = %+v", byKind[KindPending])
 	}
-	if !strings.Contains(c.Summary, "items match the manifest") {
+	if !strings.Contains(c.Summary, "matches the manifest") {
 		t.Errorf("summary = %q", c.Summary)
 	}
 }

@@ -667,14 +667,6 @@ func entropy(s string) float64 {
 	return h
 }
 
-// plural formats "1 file" / "2 files".
-func plural(n int, word string) string {
-	if n == 1 {
-		return "1 " + word
-	}
-	return fmt.Sprintf("%d %ss", n, word)
-}
-
 // SecretsCheck builds the secrets check from the scan results: a problem plain_text_secret per finding and a
 // warn unreadable_config per problem. home is used to shorten paths to ~/…
 func SecretsCheck(home string, found []SecretFinding, problems []ConfigProblem) Check {
@@ -690,12 +682,9 @@ func SecretsCheck(home string, found []SecretFinding, problems []ConfigProblem) 
 	}
 	switch {
 	case len(found) > 0:
-		c.Summary = fmt.Sprintf("%s found in %d files", plural(len(found), "plain-text secret"), len(files))
-		if len(files) == 1 {
-			c.Summary = fmt.Sprintf("%s found in 1 file", plural(len(found), "plain-text secret"))
-		}
+		c.Summary = fmt.Sprintf("%s found in %s", Plural(len(found), "plain-text secret", "plain-text secrets"), Plural(len(files), "file", "files"))
 	case len(problems) > 0:
-		c.Summary = fmt.Sprintf("%d agent config files couldn't be scanned", len(problems))
+		c.Summary = Plural(len(problems), "agent config file couldn't be scanned", "agent config files couldn't be scanned")
 	default:
 		c.Summary = "no plain-text secrets found in the agent config files"
 	}
