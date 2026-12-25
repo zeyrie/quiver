@@ -262,6 +262,70 @@ describe('profile items', () => {
     expect(await screen.findByText('excluded')).toBeTruthy()
   })
 
+  it('an own include with no parent include has Remove but no Exclude button', async () => {
+    const own = [
+      item({
+        id: 'own-a1',
+        kind: 'skill',
+        ref_id: '00000000-0000-0000-0000-0000000000a1',
+        ref_slug: 'existing-skill',
+        pin: { version: 2 },
+      }),
+    ]
+    itemsMock({ own })
+    const { user } = renderApp('/profiles/personal')
+    await screen.findByRole('heading', { name: 'Personal' })
+    expect(await screen.findByText('pinned v 2')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove existing-skill' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Exclude existing-skill' })).toBeNull()
+    // Adding a skill the parent doesn't include: still no Exclude button on it.
+    await user.click(screen.getByRole('button', { name: /Add a skill/ }))
+    await user.type(await screen.findByRole('combobox'), 'new-skill')
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Remove new-skill' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Exclude new-skill' })).toBeNull()
+  })
+
+  it('an own include overriding a parent include has Exclude, and pressing it then Save sends exclude for that ref', async () => {
+    const refId = '00000000-0000-0000-0000-0000000000a1'
+    const parentOwn = item({ id: 'parent-a1', kind: 'skill', ref_id: refId, ref_slug: 'existing-skill', mode: 'include' })
+    const override = item({
+      id: 'own-a1',
+      kind: 'skill',
+      ref_id: refId,
+      ref_slug: 'existing-skill',
+      mode: 'include',
+      pin: { version: 2 },
+    })
+    const mock = itemsMock({ own: [override], parent: [parentOwn], parentSlug: 'base' })
+    const { user } = renderApp('/profiles/personal')
+    await screen.findByRole('heading', { name: 'Personal' })
+    expect(await screen.findByText('pinned v 2')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Exclude existing-skill' }))
+    await user.click(screen.getByRole('button', { name: 'Save items' }))
+    await waitFor(() => expect(mock.calls.some((c) => c.method === 'PUT')).toBe(true))
+    const sent = JSON.parse(mock.calls.find((c) => c.method === 'PUT')!.text)
+    expect(sent.items).toEqual([{ kind: 'skill', ref_id: refId, mode: 'exclude', pin: { version: 2 }, settings: {} }])
+    // It now reads as an excluded inherited item, with Stop excluding.
+    expect(await screen.findByRole('button', { name: 'Stop excluding existing-skill' })).toBeTruthy()
+  })
+
+  it('an orphan exclude (the parent does not include it) shows Remove and “not inherited from the parent”', async () => {
+    const orphan = item({
+      id: 'orphan-a1',
+      kind: 'skill',
+      ref_id: '00000000-0000-0000-0000-0000000000a1',
+      ref_slug: 'existing-skill',
+      mode: 'exclude',
+    })
+    itemsMock({ own: [orphan] })
+    renderApp('/profiles/personal')
+    await screen.findByRole('heading', { name: 'Personal' })
+    expect(await screen.findByText('not inherited from the parent')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove existing-skill' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop excluding existing-skill' })).toBeNull()
+  })
+
   it('on a 409 stale_revision shows the message and Reload, which refetches and drops the draft', async () => {
     let puts = 0
     let serverRevision = 4

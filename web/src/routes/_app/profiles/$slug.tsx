@@ -556,7 +556,7 @@ function ItemList({
     <ul className="divide-y rounded-md border">
       {rows.map((row) => {
         const pinned = row.pin && row.pin.version !== undefined ? row.pin.version : null
-        const label = row.kind === 'skill' ? row.ref_slug : row.ref_slug
+        const label = row.ref_slug
         return (
           <li key={`${row.kind}:${row.ref_id}`} className="flex flex-wrap items-center gap-2 p-2 text-sm">
             <div className="min-w-0 flex-1">
@@ -581,19 +581,24 @@ function ItemList({
               {row.ref_label && row.ref_label !== row.ref_slug && (
                 <p className="truncate text-xs text-muted-foreground">{row.ref_label}</p>
               )}
+              {row.state === 'excluded' && !row.inheritedToo && (
+                <p className="text-xs text-muted-foreground">not inherited from the parent</p>
+              )}
             </div>
             <div className="flex shrink-0 items-center gap-1">
               {row.state === 'own' && (
                 <>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => onToggleMode(row.item)}
-                    aria-label={`Exclude ${label}`}
-                  >
-                    Exclude
-                  </Button>
+                  {row.inheritedToo && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onToggleMode(row.item)}
+                      aria-label={`Exclude ${label}`}
+                    >
+                      Exclude
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="ghost"
@@ -622,7 +627,7 @@ function ItemList({
                   Exclude here
                 </Button>
               )}
-              {row.state === 'excluded' && (
+              {row.state === 'excluded' && row.inheritedToo && (
                 <Button
                   type="button"
                   variant="ghost"
@@ -632,6 +637,18 @@ function ItemList({
                 >
                   <Check className="size-4" aria-hidden="true" />
                   Stop excluding
+                </Button>
+              )}
+              {row.state === 'excluded' && !row.inheritedToo && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onRemoveExclude(row.item)}
+                  aria-label={`Remove ${label}`}
+                >
+                  <X className="size-4" aria-hidden="true" />
+                  Remove
                 </Button>
               )}
             </div>

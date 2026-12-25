@@ -40,22 +40,37 @@ describe('effectiveItems', () => {
     expect(rules.pin).toEqual({ version: 3 })
     expect(rules.item?.mode).toBe('include')
     expect(rows.find((r) => r.ref_slug === 'beta')!.item?.mode).toBe('exclude')
+    // inheritedToo: true when the parent includes the same kind:ref_id.
+    const inheritedToo = Object.fromEntries(rows.map((r) => [r.ref_slug, r.inheritedToo]))
+    expect(inheritedToo).toEqual({ alpha: true, beta: true, gamma: false, rules: true })
   })
 
   it('an excluded inherited row is struck through: state excluded with the profile’s own exclude item', () => {
     const rows = effectiveItems([item({ ...fragA, mode: 'exclude' })], [item(fragA)])
     expect(rows.map((r) => `${r.ref_slug}:${r.state}`)).toEqual(['rules:excluded'])
     expect(rows[0].item?.mode).toBe('exclude')
+    expect(rows[0].inheritedToo).toBe(true)
   })
 
-  it('without a parent, own includes are own and own excludes are excluded', () => {
+  it('without a parent, own includes are own and own excludes are excluded, neither inherited too', () => {
     const rows = effectiveItems([item(skillA), item({ ...skillB, mode: 'exclude' })], [])
-    expect(rows.map((r) => `${r.ref_slug}:${r.state}`)).toEqual(['alpha:own', 'beta:excluded'])
+    expect(rows.map((r) => `${r.ref_slug}:${r.state}:${r.inheritedToo}`)).toEqual([
+      'alpha:own:false',
+      'beta:excluded:false',
+    ])
   })
 
-  it('keeps the parent’s pin on inherited rows', () => {
+  it('an own include that overrides a parent include is own and inheritedToo', () => {
+    const rows = effectiveItems([item(skillA)], [item(skillA)])
+    expect(rows).toHaveLength(1)
+    expect(rows[0].state).toBe('own')
+    expect(rows[0].inheritedToo).toBe(true)
+  })
+
+  it('an inherited row keeps the parent’s pin and is inheritedToo', () => {
     const rows = effectiveItems([], [item({ ...fragA, pin: { version: 2 } as never })])
     expect(rows[0].state).toBe('inherited')
+    expect(rows[0].inheritedToo).toBe(true)
     expect(rows[0].pin).toEqual({ version: 2 })
   })
 })

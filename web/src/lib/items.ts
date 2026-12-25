@@ -15,6 +15,12 @@ export interface EffectiveItem {
   ref_slug: string
   ref_label: string
   state: EffectiveState
+  /**
+   * Whether the parent includes the same `kind:ref_id`. An own include overrides the parent's (for example with a
+   * pin), which is the only case where excluding it here makes sense; an exclude with no parent include is an
+   * orphan that excludes nothing.
+   */
+  inheritedToo: boolean
   /** The pin of the item that gives the row its content (the own item, or the parent's for an inherited row). */
   pin?: ProfileItem['pin']
   item?: ProfileItem
@@ -35,6 +41,9 @@ export function effectiveItems(
   parentItems: readonly ProfileItem[],
 ): EffectiveItem[] {
   const ownByKey = new Map(own.map((it) => [`${it.kind}:${it.ref_id}`, it]))
+  const parentIncludes = new Set(
+    parentItems.filter((p) => itemKind(p) !== null && p.mode === 'include').map((p) => `${p.kind}:${p.ref_id}`),
+  )
   const rows: EffectiveItem[] = []
   const seen = new Set<string>()
 
@@ -45,10 +54,26 @@ export function effectiveItems(
     const key = `${p.kind}:${p.ref_id}`
     const mine = ownByKey.get(key)
     if (mine?.mode === 'exclude') {
-      rows.push({ kind, ref_id: p.ref_id, ref_slug: p.ref_slug, ref_label: p.ref_label, state: 'excluded', item: mine })
+      rows.push({
+        kind,
+        ref_id: p.ref_id,
+        ref_slug: p.ref_slug,
+        ref_label: p.ref_label,
+        state: 'excluded',
+        inheritedToo: true,
+        item: mine,
+      })
       seen.add(key)
     } else if (!mine) {
-      rows.push({ kind, ref_id: p.ref_id, ref_slug: p.ref_slug, ref_label: p.ref_label, state: 'inherited', pin: p.pin })
+      rows.push({
+        kind,
+        ref_id: p.ref_id,
+        ref_slug: p.ref_slug,
+        ref_label: p.ref_label,
+        state: 'inherited',
+        inheritedToo: true,
+        pin: p.pin,
+      })
       seen.add(key)
     }
     // An own include overrides the inherited one and is listed below as an own row.
@@ -62,7 +87,15 @@ export function effectiveItems(
     if (seen.has(key)) continue
     seen.add(key)
     if (it.mode === 'exclude') {
-      rows.push({ kind, ref_id: it.ref_id, ref_slug: it.ref_slug, ref_label: it.ref_label, state: 'excluded', item: it })
+      rows.push({
+        kind,
+        ref_id: it.ref_id,
+        ref_slug: it.ref_slug,
+        ref_label: it.ref_label,
+        state: 'excluded',
+        inheritedToo: parentIncludes.has(key),
+        item: it,
+      })
     } else {
       rows.push({
         kind,
@@ -70,6 +103,7 @@ export function effectiveItems(
         ref_slug: it.ref_slug,
         ref_label: it.ref_label,
         state: 'own',
+        inheritedToo: parentIncludes.has(key),
         pin: it.pin,
         item: it,
       })
