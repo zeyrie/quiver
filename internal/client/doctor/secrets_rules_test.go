@@ -444,6 +444,13 @@ func TestScanSecretsDeepFiles(t *testing.T) {
 	if len(problems) != 1 || problems[0].Message != ProblemTooDeep {
 		t.Errorf("inline-table TOML problem = %+v, want %q", problems, ProblemTooDeep)
 	}
+	// A closer inside a string at every level (it doesn't close anything) is still too deep.
+	interleave := filepath.Join(tp.CodexDir(), "interleave.toml")
+	sb.WriteFile(t, interleave, "a = "+strings.Repeat(`"]", [`, 1_000_000))
+	_, problems = ScanSecrets([]ConfigFile{{Path: interleave, Format: FormatTOML}})
+	if len(problems) != 1 || problems[0].Message != ProblemTooDeep {
+		t.Errorf("string-interleave TOML problem = %+v, want %q", problems, ProblemTooDeep)
+	}
 }
 
 // TestScanSecretsFIFO: a FIFO where a config file should be doesn't hang the scan; it's reported as not a
@@ -618,5 +625,38 @@ func TestSecretKeyPathRedacted(t *testing.T) {
 		if bad != "" && strings.Contains(joined, bad) {
 			t.Errorf("key path holds the secret segment %q", bad)
 		}
+	}
+}
+
+// TestOneFindingPerKeyPath: a credential-named argument whose value is itself a secret shape gets exactly one
+// finding, with the value's own kind (not also KindArgument at the same key path).
+func TestOneFindingPerKeyPath(t *testing.T) {
+	apiKey := "sk-proj-" + randText(40)
+	random := randText(24)
+	for _, tc := range []struct {
+		name, doc, wantPath, wantKind string
+	}{
+		{"flag then value", `{"command": ["run", "--api-key", "` + apiKey + `"]}`, "command.#2", KindAPIKey},
+		{"flag=value", `{"command": ["run", "--token=` + apiKey + `"]}`, "command.#1", KindAPIKey},
+		{"flag then plain value", `{"command": ["run", "--token", "` + random + `"]}`, "command.#2", KindArgument},
+		{"flag=plain value", `{"command": ["run", "--token=` + random + `"]}`, "command.#1", KindArgument},
+	} {
+		fs, problem := scanJSON([]byte(tc.doc))
+		if problem != "" {
+			t.Fatalf("%s: scanJSON problem = %q", tc.name, problem)
+		}
+		if len(fs) != 1 || fs[0].keyPath != tc.wantPath || fs[0].kind != tc.wantKind {
+			t.Errorf("%s: findings = %+v, want exactly one at %s as %q", tc.name, fs, tc.wantPath, tc.wantKind)
+		}
+	}
+}
+
+// TestShapePlaceholderFallsThrough: when the first matching shape's token is a placeholder or reference, the
+// next shapes are tried (sk-REPLACE_ME_xxxx… followed by a real access token).
+func TestShapePlaceholderFallsThrough(t *testing.T) {
+	tok := "ghp_" + randText(36)
+	value := "sk-REPLACE_ME_xxxxxxxxxxxxxxxxxxxx " + tok
+	if kind, ok := classify("value", value); !ok || kind != KindAccessToken {
+		t.Errorf("classify(value, placeholder-then-token) = %q, %v; want %q", kind, ok, KindAccessToken)
 	}
 }

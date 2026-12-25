@@ -614,11 +614,11 @@ type leakSecret struct {
 	random string
 }
 
-// doctorSecretsText runs the whole leak scenario on a fresh all-targets CLI: a generated fake secret of every
+// doctorSecretsLeakRun runs the whole leak scenario on a fresh all-targets CLI: a generated fake secret of every
 // kind in the five config files, then doctor, doctor --json, doctor --fix, doctor --json --fix and a malformed
 // settings.json holding a secret. It returns every byte written or sent (CLI output, the files under the state
-// directory, the cached manifest and the reports), the findings of doctor --json --fix's secrets check and the
-// final document's, and the secrets.
+// directory, the cached manifest and the reports), every finding of the secrets check in the doctor --json
+// --fix document and in the final document, and the secrets.
 func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFindings []doctorFinding, secs []leakSecret) {
 	t.Helper()
 	c := doctorAllTargets(t)
@@ -695,8 +695,8 @@ func doctorSecretsLeakRun(t *testing.T) (text string, mainFindings, finalFinding
 		t.Fatalf("malformed config doctor: exit %d\n%s%s", code, out, errOut)
 	}
 	finalDoc := parseDoctor(t, out)
-	mainFindings = mainDoc.check("secrets").findings("plain_text_secret")
-	finalFindings = finalDoc.check("secrets").findings("plain_text_secret")
+	mainFindings = mainDoc.check("secrets").Findings
+	finalFindings = finalDoc.check("secrets").Findings
 
 	// Collect everything that could hold a value.
 	var blobs []string
@@ -741,13 +741,9 @@ var secretKinds = map[string]bool{
 	doctor.KindJWT: true, doctor.KindURLQuery: true, doctor.KindArgument: true, doctor.KindHighEntropy: true,
 }
 
-// TestDoctorSecretsLeak: a generated fake secret of every kind in all five config files, through doctor, doctor
-// --json, doctor --fix and doctor --json --fix: every finding is exact (location and kind only, never a value);
-// no secret's value, last 4 characters or 4-byte window of its random part (that a baseline run with different
-// values doesn't hold) appears in the output, quiver's state, the cached manifest or the reports.
 func TestDoctorSecretsLeak(t *testing.T) {
 	baseline, _, _, _ := doctorSecretsLeakRun(t)
-	text, _, finalFindings, secs := doctorSecretsLeakRun(t)
+	text, mainFindings, finalFindings, secs := doctorSecretsLeakRun(t)
 
 	// Every plain_text_secret finding: the kind sentence, a known key path and the fix text; and the whole list
 	// equals the expected one (sorted by file, then key path).
@@ -769,36 +765,44 @@ func TestDoctorSecretsLeak(t *testing.T) {
 		{"~/.config/opencode/opencode.jsonc", "mcp.c.environment.TOKEN", doctor.KindQuiverToken},
 		{"~/.config/opencode/opencode.jsonc", "u", doctor.KindURLQuery},
 	}
-	// In the final document settings.json is malformed, so its two findings are gone (an unreadable_config
-	// warning instead).
+	assertPlain := func(name string, got []doctorFinding, want []wantFinding) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("%s plain_text_secret findings = %d, want %d:\n%+v", name, len(got), len(want), got)
+		}
+		for i, w := range want {
+			f := got[i]
+			if f.Status != "problem" || f.Kind != "plain_text_secret" || f.Path != w.path || f.KeyPath != w.key ||
+				f.Message != w.message || f.Fix != doctor.SecretFix || f.Target != "" || f.ItemKind != "" || f.Fixable {
+				t.Errorf("%s finding %d = %+v, want %s %s %q with SecretFix and nothing else", name, i, f, w.path, w.key, w.message)
+			}
+			if !secretKinds[f.Message] {
+				t.Errorf("%s finding %d message %q is not a kind sentence", name, i, f.Message)
+			}
+		}
+	}
+
+	// The main document (doctor --json --fix, before the malformed config): the secrets check holds exactly the
+	// 15 plain_text_secret findings and nothing else.
+	assertPlain("main", mainFindings, want)
+
+	// The final document: settings.json is now malformed, so its two findings are gone and one unreadable_config
+	// warning for it comes first; the other 13 plain_text_secret findings are unchanged, and nothing else.
 	expected := make([]wantFinding, 0, len(want))
 	for _, w := range want {
 		if w.path != "~/.claude/settings.json" {
 			expected = append(expected, w)
 		}
 	}
-	if len(finalFindings) != len(expected) {
-		t.Fatalf("final plain_text_secret findings = %d, want %d:\n%+v", len(finalFindings), len(expected), finalFindings)
+	if len(finalFindings) != 1+len(expected) {
+		t.Fatalf("final secrets check has %d findings, want %d (one unreadable_config and %d plain_text_secret):\n%+v", len(finalFindings), 1+len(expected), len(expected), finalFindings)
 	}
-	expectedSet := map[string]bool{}
-	for i, w := range expected {
-		f := finalFindings[i]
-		if f.Status != "problem" || f.Kind != "plain_text_secret" || f.Path != w.path || f.KeyPath != w.key ||
-			f.Message != w.message || f.Fix != doctor.SecretFix || f.Target != "" || f.ItemKind != "" || f.Fixable {
-			t.Errorf("finding %d = %+v, want %s %s %q with SecretFix", i, f, w.path, w.key, w.message)
-		}
-		if !secretKinds[f.Message] {
-			t.Errorf("finding %d message %q is not a kind sentence", i, f.Message)
-		}
-		expectedSet[w.path+"\x00"+w.key] = true
+	un := finalFindings[0]
+	if un.Status != "warn" || un.Kind != "unreadable_config" || un.Path != "~/.claude/settings.json" || un.Message != "isn't valid JSON" ||
+		un.Target != "" || un.ItemKind != "" || un.KeyPath != "" || un.Fix != "" || un.Fixable {
+		t.Errorf("final first finding = %+v, want the unreadable_config warning for ~/.claude/settings.json", un)
 	}
-	finalDocKeys := map[string]bool{}
-	for _, f := range finalFindings {
-		if !expectedSet[f.Path+"\x00"+f.KeyPath] {
-			t.Errorf("unexpected plain_text_secret finding at %s %s", f.Path, f.KeyPath)
-		}
-		finalDocKeys[f.Path+"\x00"+f.KeyPath] = true
-	}
+	assertPlain("final", finalFindings[1:], expected)
 
 	// Leak checks against the baseline text (same steps with different values).
 	for _, sv := range secs {

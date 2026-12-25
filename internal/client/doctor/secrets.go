@@ -283,7 +283,7 @@ func secretSegment(seg string) bool {
 	if strings.HasPrefix(seg, "#") {
 		return false // an array index
 	}
-	if kind, tok := matchShape(seg); kind != "" && tok != "" && !isPlaceholder(tok) {
+	if kind, tok := matchShape(seg); kind != "" && tok != "" {
 		return true
 	}
 	_, ok := matchURLQuery(seg)
@@ -459,9 +459,9 @@ func classify(key, value string) (kind string, ok bool) {
 	if isReference(value) {
 		return "", false
 	}
-	// 2. Known shapes, any key, first match wins. The token part must not be a placeholder (sk-xxxxxxxx…,
-	// sk-your-key-here-xxxx…) and must not be a reference (Bearer $MY_TOKEN).
-	if kind, tok := matchShape(value); kind != "" && len(tok) > 0 && !isReference(tok) && !isPlaceholder(tok) {
+	// 2. Known shapes, any key, first shape whose token passes the placeholder (sk-xxxxxxxx…,
+	// sk-your-key-here-xxxx…) and reference (Bearer $MY_TOKEN) checks wins.
+	if kind, _ := matchShape(value); kind != "" {
 		return kind, true
 	}
 	// 2b. A secret in a URL query parameter.
@@ -533,22 +533,33 @@ func argumentSecret(value string) bool {
 }
 
 // walkStringArray reports credential-named command-line arguments: the value after a flag (--token VALUE) and
-// the value of --token=VALUE. The finding's key path is the array element holding the value (…args.#3).
+// the value of --token=VALUE. The finding's key path is the array element holding the value (…args.#3). One
+// finding per key path: when the element holding the value is itself classified as a secret (its own kind,
+// e.g. an API key or a signed web token), the argument rule adds nothing for it.
 func walkStringArray(path []string, items []string, out *[]finding) {
+	classified := func(v string) bool {
+		_, ok := classify("", strings.TrimSpace(v))
+		return ok
+	}
+	add := func(i int) {
+		*out = append(*out, finding{keyPath: joinKeyPath(append(append([]string(nil), path...), "#"+strconv.Itoa(i))), kind: KindArgument})
+	}
 	for i, item := range items {
 		if m := argFlagValue.FindStringSubmatch(item); m != nil {
-			if argumentSecret(m[1]) {
-				*out = append(*out, finding{keyPath: joinKeyPath(append(append([]string(nil), path...), "#"+strconv.Itoa(i))), kind: KindArgument})
+			if argumentSecret(m[1]) && !classified(item) && !classified(m[1]) {
+				add(i)
 			}
 			continue
 		}
-		if argFlag.MatchString(item) && i+1 < len(items) && argumentSecret(items[i+1]) {
-			*out = append(*out, finding{keyPath: joinKeyPath(append(append([]string(nil), path...), "#"+strconv.Itoa(i+1))), kind: KindArgument})
+		if argFlag.MatchString(item) && i+1 < len(items) && argumentSecret(items[i+1]) && !classified(items[i+1]) {
+			add(i + 1)
 		}
 	}
 }
 
-// matchShape returns the kind of the first shape value matches and the token part to check for distinctness.
+// matchShape returns the kind and token part of the first shape (in order) that value matches with a token
+// that isn't a placeholder or a reference: a value whose first match is a placeholder (sk-REPLACE_ME_xxxx…)
+// can still match a later shape (a real token after it).
 func matchShape(value string) (kind, token string) {
 	for _, s := range shapes {
 		if s.prefix != "" && !containsFold(value, s.prefix) {
@@ -562,6 +573,9 @@ func matchShape(value string) (kind, token string) {
 			token = m[0]
 		} else {
 			token = m[s.group]
+		}
+		if token == "" || isReference(token) || isPlaceholder(token) {
+			continue
 		}
 		return s.kind, token
 	}
