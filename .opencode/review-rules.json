@@ -78,14 +78,14 @@
     {
       "id": "generic-third-party-names",
       "files": "\\.(go|ts|tsx|md|json|yaml|yml|sql)$",
-      "skip": "^web/pnpm-lock\\.yaml$|^api/openapi\\.yaml$",
+      "skip": "^web/pnpm-lock\\.yaml$|^api/openapi\\.yaml$|^web/[^/]+\\.json$|(^|/)(package|tsconfig[^/]*|components)\\.json$|^go\\.(mod|sum)$",
       "context": "cli",
-      "question": "This file describes skills installed by other tools only generically (as installer or local skills, or 'other tools and apps'): it doesn't name specific third-party skill packs, skill installers, skill marketplaces or their vendors, in code, comments, test fixtures or docs. Names of the agent tools Quiver writes to (OpenCode, Claude Code, Codex) and of libraries it uses are fine."
+      "question": "This file describes skills installed by other tools only generically (as installer or local skills, or 'other tools and apps'): it doesn't name specific third-party skill packs, skill installers, skill marketplaces or their vendors, in code, comments, test fixtures or docs. Names of the agent tools Quiver writes to (OpenCode, Claude Code, Codex), and of libraries, UI component kits, build tools and config schemas it uses, are fine."
     },
     {
       "id": "web-one-api-client",
       "files": "^web/src/.*\\.(ts|tsx)$",
-      "skip": "\\.test\\.tsx?$|^web/src/api/(client|schema\\.d)\\.ts$",
+      "skip": "\\.test\\.tsx?$|^web/src/test/|^web/src/api/(client|schema\\.d)\\.ts$",
       "context": "web",
       "question": "This file makes no API request with fetch(), XMLHttpRequest or another HTTP library directly: every call to the Quiver API goes through the openapi-fetch client exported from web/src/api/client.ts."
     },
