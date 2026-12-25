@@ -76,7 +76,7 @@ func (b *backupSet) save(path string, reason Action, target string) error {
 		return err
 	}
 	rel := "root" + path
-	if r, err := filepath.Rel(b.e.Home, path); err == nil && !strings.HasPrefix(r, "..") {
+	if r, err := filepath.Rel(b.e.Paths.Home, path); err == nil && !strings.HasPrefix(r, "..") {
 		rel = filepath.Join("home", r)
 	}
 	dst := filepath.Join(b.dir, rel)

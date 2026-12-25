@@ -7,7 +7,7 @@ import (
 
 // ErrNoMacOSKeychain is returned on a macOS build without cgo, which can't reach the Security framework.
 var ErrNoMacOSKeychain = errors.New("this quiver binary was built without cgo, so it can't use the macOS Keychain; " +
-	"install an official build, or set QUIVER_KEYCHAIN=file to keep tokens in a file readable only by you under ~/.quiver/keyring")
+	"install an official build, or set QUIVER_KEYCHAIN=file to keep tokens in a file readable only by you in quiver's state directory (~/.local/state/quiver/keyring)")
 
 // Default returns the platform keychain: the macOS login keychain when this build has it, otherwise the
 // file fallback in fallbackDir. QUIVER_KEYCHAIN=file forces the fallback (for headless boxes and CI). A macOS

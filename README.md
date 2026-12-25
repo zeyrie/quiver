@@ -83,8 +83,10 @@ isn't built.
 Pushing runs `.githooks/pre-push` (lint, `check:gen` and tests). Skip it with `SKIP_PREPUSH=1` or
 `git push --no-verify`. There is no CI: the hook is the gate.
 
-Never point a development build of the CLI at this machine's real agent config: use a temporary `HOME` and
-`QUIVER_HOME` (see AGENTS.md).
+Never point a development build of the CLI at this machine's real agent config: use a temporary `HOME` and a
+temporary `QUIVER_HOME` (which also overrides any `XDG_*_HOME` in your shell; see AGENTS.md). On a real
+machine quiver's files live in the XDG directories `~/.config/quiver`, `~/.local/share/quiver`,
+`~/.local/state/quiver` and `~/.cache/quiver` ([docs/05](docs/05-cli-and-sync.md#files-on-the-machine)).
 
 ## Status
 

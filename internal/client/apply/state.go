@@ -15,8 +15,8 @@ import (
 // StateVersion is the state.json format version.
 const StateVersion = 1
 
-// State is ~/.quiver/state.json: everything quiver wrote, so it can detect drift, remove cleanly and re-run
-// safely.
+// State is state.json in quiver's state directory (~/.local/state/quiver): everything quiver wrote, so it can
+// detect drift, remove cleanly and re-run safely.
 type State struct {
 	Version         int         `json:"version"`
 	AppliedRevision int64       `json:"applied_revision"`

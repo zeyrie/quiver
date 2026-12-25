@@ -55,7 +55,7 @@ func TestSkillsOnly(t *testing.T) {
 	h.DropSkill("demo")
 	h.Rev()
 	h.Sync()
-	if h.Exists(".agents/skills/demo") || h.Exists(".quiver/skills/demo") {
+	if h.Exists(".agents/skills/demo") || h.Exists(h.Rel(h.SB.Paths.SkillDir("demo"))) {
 		t.Fatal("skill link or store left after removal")
 	}
 	// ~/.agents/skills itself existed before quiver linked anything: it stays.
@@ -103,7 +103,7 @@ func TestExistingLinkToStoreIsRecorded(t *testing.T) {
 	h.Rev()
 	h.Sync()
 	// The link already points where quiver wants it, but state.json is lost: recorded, not rewritten.
-	if err := os.Remove(h.SB.Paths.State()); err != nil {
+	if err := os.Remove(h.SB.Paths.StateFile()); err != nil {
 		t.Fatal(err)
 	}
 	p := h.Plan()

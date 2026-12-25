@@ -248,7 +248,7 @@ func blockSize(t *testing.T, h *targettest.Harness, k int) int {
 	frag := strings.Repeat("c", k)
 	hash := h.AddBlob(frag)
 	m := &manifest.Manifest{Revision: 1, Profile: "personal", Instructions: map[string][]string{manifest.TargetCodex: {hash}}}
-	body, err := targetkit.RenderInstructions(apply.Env{Home: h.SB.Paths.Home, QuiverHome: h.SB.Paths.QuiverHome, Manifest: m, Blobs: h.Blobs}, manifest.TargetCodex)
+	body, err := targetkit.RenderInstructions(apply.Env{Paths: h.SB.Paths, Manifest: m, Blobs: h.Blobs}, manifest.TargetCodex)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestInstructionsKeyPresentEmpty(t *testing.T) {
 func renderedBody(t *testing.T, h *targettest.Harness) []byte {
 	t.Helper()
 	body, err := targetkit.RenderInstructions(apply.Env{
-		Home: h.SB.Paths.Home, QuiverHome: h.SB.Paths.QuiverHome, Manifest: h.M, Blobs: h.Blobs,
+		Paths: h.SB.Paths, Manifest: h.M, Blobs: h.Blobs,
 	}, manifest.TargetCodex)
 	if err != nil {
 		t.Fatal(err)

@@ -10,8 +10,9 @@ import (
 	"github.com/zeyrie/quiver/internal/client/fsx"
 )
 
-// Cached is ~/.quiver/manifest.json: the last fetched manifest exactly as the server sent it, with its ETag,
-// so a sync can send If-None-Match and fall back to it when the server is unreachable.
+// Cached is manifest.json in quiver's state directory (~/.local/state/quiver): the last fetched manifest exactly
+// as the server sent it, with its ETag, so a sync can send If-None-Match and fall back to it when the server is
+// unreachable.
 type Cached struct {
 	ETag      string          `json:"etag"`
 	FetchedAt time.Time       `json:"fetched_at"`

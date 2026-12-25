@@ -64,7 +64,7 @@ func (e *RevokedError) Unwrap() error { return api.ErrMachineRevoked }
 
 // loadEnrollment reads config.toml and the machine token.
 func (d *Deps) loadEnrollment() (config.Config, string, error) {
-	cfg, err := config.Load(d.Paths.Config())
+	cfg, err := config.Load(d.Paths.ConfigFile())
 	if errors.Is(err, config.ErrNotFound) || (err == nil && !cfg.Enrolled()) {
 		return cfg, "", ErrNotEnrolled
 	}
@@ -98,9 +98,10 @@ func (d *Deps) targets() []apply.Target {
 	return targets.All()
 }
 
-// WipeRevoked removes quiver's credentials and secret material after the server reported the machine
-// revoked: every keychain item, ~/.quiver/secrets/, the machine ID in config.toml, and the cached manifest.
-// Files written for agent tools stay (they hold no secrets); the OnRevoked hooks handle anything else.
+// WipeRevoked removes quiver's credentials and secret material after the server reported the machine revoked:
+// every keychain item, the secrets directory (~/.local/share/quiver/secrets/), the machine ID in config.toml, and
+// the cached manifest. Files written for agent tools stay (they hold no secrets); the OnRevoked hooks handle
+// anything else.
 func (d *Deps) WipeRevoked(ctx context.Context) error {
 	var errs []error
 	if err := keychain.Wipe(d.Keychain); err != nil {
@@ -112,9 +113,9 @@ func (d *Deps) WipeRevoked(ctx context.Context) error {
 	if err := removeIfExists(d.Paths.Manifest()); err != nil {
 		errs = append(errs, err)
 	}
-	if cfg, err := config.Load(d.Paths.Config()); err == nil {
+	if cfg, err := config.Load(d.Paths.ConfigFile()); err == nil {
 		cfg.MachineID = ""
-		if err := config.Save(d.Paths.Config(), cfg); err != nil {
+		if err := config.Save(d.Paths.ConfigFile(), cfg); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -148,7 +149,7 @@ func (d *Deps) Lock() (func(), error) {
 	if err := d.Paths.Ensure(); err != nil {
 		return nil, err
 	}
-	unlock, err := fsx.Lock(d.Paths.QuiverHome + "/sync.lock")
+	unlock, err := fsx.Lock(d.Paths.Lock())
 	if errors.Is(err, fsx.ErrLocked) {
 		return nil, errors.New("another quiver sync is running on this machine; try again when it's done")
 	}
@@ -162,7 +163,7 @@ func fileExists(path string) bool {
 }
 
 // blobs returns the blob cache.
-func (d *Deps) blobs() *blobcache.Cache { return blobcache.New(d.Paths.Store()) }
+func (d *Deps) blobs() *blobcache.Cache { return blobcache.New(d.Paths.BlobStore()) }
 
 // ManifestSource says where a sync's manifest came from.
 type ManifestSource string

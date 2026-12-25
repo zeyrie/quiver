@@ -60,7 +60,7 @@ Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
 5. The CLI's next poll returns the machine token (`qv_dev_…`), once; the server keeps only its hash. The answer also
    names the account, and the CLI prints "Enrolled into <user>'s account on <server>." (`config.toml` keeps the
    username as `account`, so `quiver status` shows it without asking the server). The token goes into the
-   Keychain. `~/.quiver/config.toml` gets the server URL and machine ID, never the token.
+   Keychain. `config.toml` (`~/.config/quiver/config.toml`) gets the server URL and machine ID, never the token.
 6. **Vault key** (if the user has a vault): the CLI asks for it and prints its fingerprint, then offers both
    ways ([08](08-security.md#a-new-machine-gets-the-vault-key)):
    ```
@@ -94,9 +94,9 @@ URL must be `https` (plain `http` only for loopback addresses, for development).
 The background agent polls with `If-None-Match` every 15 minutes and also listens on the SSE stream, so a
 change in the console reaches machines within seconds when they're online.
 
-The CLI keeps the last manifest with its ETag in `~/.quiver/manifest.json` and sends `If-None-Match` on every
-sync. When the server can't be reached at all, `sync` applies the cached manifest (with the blobs already in
-`~/.quiver/store/`), says so, and skips the report. Blob downloads are checked against their SHA-256 before
+The CLI keeps the last manifest with its ETag in `manifest.json` (in the state directory) and sends
+`If-None-Match` on every sync. When the server can't be reached at all, `sync` applies the cached manifest (with
+the blobs already in `~/.cache/quiver/store/`), says so, and skips the report. Blob downloads are checked against their SHA-256 before
 they're stored, and cached blobs are checked again when read.
 
 ## Which targets run
@@ -137,7 +137,8 @@ skipped and reported.
 above), the adapter produces a list of *desired items*: a file with content, a symlink, a key in a config
 file, a Keychain item. The engine compares each one with two things:
 
-- `~/.quiver/state.json`: what quiver wrote last time (path, kind, content hash, config key path).
+- `state.json` (in `~/.local/state/quiver`): what quiver wrote last time (path, kind, content hash, config key
+  path).
 - The real disk: what's there now.
 
 | Disk vs last applied | Desired vs last applied | Action |
@@ -153,8 +154,8 @@ file, a Keychain item. The engine compares each one with two things:
 
 **Apply.** The engine writes atomically (temp file + rename) and edits config files by key, keeping the
 user's other keys, comments and formatting ([06](06-agent-targets.md#editing-config-files)). Every replaced
-or removed file goes to `~/.quiver/backups/<timestamp>/` first. Backups are kept for 30 days or the last 20 syncs,
-whichever is more. `state.json` is updated only after an item is applied, so an interrupted sync can safely run again.
+or removed file goes to `~/.local/state/quiver/backups/<timestamp>/` first. Backups are kept for 30 days or the
+last 20 syncs, whichever is more. `state.json` is updated only after an item is applied, so an interrupted sync can safely run again.
 
 Engine details (`internal/client/apply`):
 
@@ -166,9 +167,9 @@ Engine details (`internal/client/apply`):
 - **Directories:** a `Dir` that already exists is used as it is: quiver records that it didn't create it,
   never changes its permissions and never removes it. Directories quiver created get their permissions set
   at the end of the apply (so a read-only skill directory is filled first) and are removed only when empty.
-  Directories in `~/.quiver/skills/` always count as quiver's, even if they were there before (a lost
-  `state.json`, a crash between creating and recording them). Parent directories the engine creates
-  implicitly for other items, without a `Dir` item, are never recorded and are left behind when those items
+  Directories in the skill store `~/.local/share/quiver/skills/` always count as quiver's, even if they were
+  there before (a lost `state.json`, a crash between creating and recording them). Parent directories the
+  engine creates implicitly for other items, without a `Dir` item, are never recorded and are left behind when those items
   are removed; an adapter that wants a directory cleaned up must emit a `Dir` item for it.
 - **Changing kind:** when an item changes kind (a file becomes a directory), "disk vs last applied" compares
   the disk with what quiver wrote before, so an untouched file becomes an update (backed up), not a conflict.
@@ -188,14 +189,15 @@ Engine details (`internal/client/apply`):
   path relative to home (symlinks stay symlinks), with an `index.json`, and flushed to disk before the
   original is touched. Backup directories are named by UTC time with a zero-padded suffix when two land in the
   same second (`20261225T120000Z`, `20261225T120000Z-002`), so they sort in time order. Quiver's own
-  rebuildable areas, `~/.quiver/skills/` and `~/.quiver/store/`, aren't backed up and need no adopt
-  confirmation; nothing else under `~/.quiver` gets those exemptions.
+  rebuildable areas, the skill store (`~/.local/share/quiver/skills/`) and the blob cache
+  (`~/.cache/quiver/store/`), aren't backed up and need no adopt confirmation; nothing else in quiver's
+  directories gets those exemptions.
 - **state.json** is written (rename, no fsync) after every item and flushed at the end. The revision counts as
-  applied only when no item failed. A lock file (`~/.quiver/sync.lock`) keeps a manual sync and the
+  applied only when no item failed. A lock file (`sync.lock` in the state directory) keeps a manual sync and the
   background agent from running at once.
 - **Skill store:** a built-in `store` target turns each skill tree into `Dir`/`File` items under
-  `~/.quiver/skills/<id>/`, so the store gets the same planning, drift detection and removal as everything
-  else. The agent adapters link to it: `agents` owns `~/.agents/skills/<id>`, `claude-code` owns
+  `~/.local/share/quiver/skills/<id>/`, so the store gets the same planning, drift detection and removal as
+  everything else. The agent adapters link to it: `agents` owns `~/.agents/skills/<id>`, `claude-code` owns
   `~/.claude/skills/<id>`.
 - **Config files:** each file format has a config editor, found by name; two targets offering editors with
   the same name are refused. Every edit is checked to still parse before it's written; one that doesn't is an
@@ -215,7 +217,7 @@ list of `{target, kind, path, key_path, message}` with paths shortened to `~/…
 the agent adapters (QVR-9) scan for unmanaged skills.
 
 **Revoked machine.** When any machine request gets `401` with code `machine_revoked`, the CLI deletes every
-keychain item under service `quiver`, `~/.quiver/secrets/`, the cached manifest and the machine ID in
+keychain item under service `quiver`, the secrets directory, the cached manifest and the machine ID in
 `config.toml` (so the machine counts as not enrolled), runs the revocation hooks (for later cleanup such as managed MCP entries),
 and tells the user. Files written for agent tools stay; they hold no secrets.
 
@@ -230,15 +232,16 @@ with exponential backoff and jitter, at most 5 attempts in all (enrollment polls
 fails at once with a message to try again in a few minutes. At most 2 uploads run at once, matching the server's per-user limit. A single blob larger than
 5 MiB, the server's limit for one file, is refused.
 
-**Where quiver lives.** `QUIVER_HOME` (default `~/.quiver`) can't be the home directory or contain it.
+**Where quiver lives.** In the XDG directories or one `QUIVER_HOME` ([Files on the
+machine](#files-on-the-machine)); none of them can be the home directory or contain it.
 `enroll` refuses when the machine is enrolled (even with the token missing) or a machine key is already in
 the keychain; `unenroll` first. A macOS build without cgo can't reach the Keychain and refuses to start unless
 `QUIVER_KEYCHAIN=file` is set explicitly.
 
 ## Skills on disk
 
-Quiver keeps every skill it installs in its own store: `~/.quiver/skills/<id>/` (a real directory built from
-the manifest tree, read-only by default). Agent tools get a **symlink** to it, not a copy: `~/.agents/skills/<id>`
+Quiver keeps every skill it installs in its own store: `~/.local/share/quiver/skills/<id>/` (a real directory
+built from the manifest tree, read-only by default). Agent tools get a **symlink** to it, not a copy: `~/.agents/skills/<id>`
 (read by OpenCode and Codex) and `~/.claude/skills/<id>` (Claude Code). So all tools on the machine share one copy
 ([06](06-agent-targets.md#skills)). A target that doesn't follow symlinks would get a copy instead. None of the
 current ones need that.
@@ -247,7 +250,7 @@ Skills that another tool or app installs are never copied into the store. Quiver
 and `doctor` checks that the target exists.
 
 **Editing a skill locally.** The store copy is read-only, so agents and editors fail loudly instead of drifting
-quietly. To edit, run `quiver skill edit <id>`: it opens a working copy in `~/.quiver/work/<id>/`, and
+quietly. To edit, run `quiver skill edit <id>`: it opens a working copy in `~/.local/share/quiver/work/<id>/`, and
 `quiver skill push` publishes it as a new version (then every machine gets it). Optionally, a profile setting
 `editable: true` makes the store copies writable and treats edits as local drift (see the table above), for
 people who let agents improve skills in place.
@@ -290,20 +293,83 @@ people who let agents improve skills in place.
 
 ## Files on the machine
 
+Quiver's files follow the XDG base directories ([ADR-016](decisions.md)), **on macOS too** (not
+`~/Library/Application Support`). People keep `~/.config` in dotfiles repositories, so only `config.toml` lives
+there: machine state, backups, credentials and secrets never do.
+
+| Kind | Default | Override | Contents |
+|---|---|---|---|
+| config | `~/.config/quiver` | `XDG_CONFIG_HOME` | `config.toml` |
+| data | `~/.local/share/quiver` | `XDG_DATA_HOME` | `skills/<id>/` (the store agent tools link to), `rendered/`, `secrets/`, `work/` |
+| state | `~/.local/state/quiver` | `XDG_STATE_HOME` | `state.json`, `manifest.json`, `sync.lock`, `backups/<timestamp>/`, `keyring/`, `logs/` |
+| cache | `~/.cache/quiver` | `XDG_CACHE_HOME` | `store/` (blob cache), `sources/`: anything safe to delete |
+
+- An XDG variable set to an absolute path moves that kind to `$XDG_…_HOME/quiver`. Empty or relative values
+  (including a `~` the shell didn't expand) are ignored, as the XDG spec says; the CLI prints a one-line
+  warning on stderr for each ignored value, once per run (never in `--json` output).
+- **`QUIVER_HOME` overrides all four:** everything then lives in that one directory, with the same names
+  (`$QUIVER_HOME/config.toml`, `$QUIVER_HOME/skills/`, `$QUIVER_HOME/state.json`, …). It's for tests and
+  trials. It must be absolute and, like every quiver directory, can't be the home directory or contain it.
+  That check compares real directories, not path text: a symlink to the home, a different letter case on a
+  case-insensitive file system, or `/var` vs `/private/var` is still the home.
+- **`QUIVER_HOME` carries a marker file, `.quiver-home`** (600): one complete line, `quiver-home N: …` with
+  a format version `N > 0`, ending in a newline. Before anything else is created in it, quiver writes the
+  marker when it creates `QUIVER_HOME` or finds it empty. The write is atomic: the full content goes to
+  `.quiver-home.tmp-<random>` (600, fsynced), which is hard-linked to `.quiver-home`; the link fails if a marker
+  exists, so concurrent runs agree (one links it, the others find it complete), and the temp file is always
+  removed. `.quiver-home.tmp-*` entries don't make a directory non-empty, and stale ones (regular files) are
+  removed once a claim succeeds.
+- From then on quiver uses (and makes 700) only a `QUIVER_HOME` that is empty or holds a complete marker as a
+  regular file. Everything else is refused with an error asking for a new or empty directory, and nothing in
+  it is created, changed or removed: a directory with files named like quiver's (`config.toml`, `secrets/`,
+  `state.json`), a marker that's a symlink, and an empty, partial or foreign marker ("the .quiver-home marker
+  is incomplete or not quiver's; if quiver made this directory, delete the marker or the directory"). There's
+  no recovery of partial markers: quiver never leaves one. The XDG directories always end in `/quiver` and
+  need no marker.
+- A file (or a dangling symlink) where one of quiver's directories should be is an error, never replaced. A
+  symlink to a directory is fine (e.g. `~/.config/quiver` linked into a dotfiles repository).
+- `quiver status` prints the four directories and whether `QUIVER_HOME` is in effect (`--json`: `locations`
+  and `quiver_home`).
+- When OpenCode's config directory ([06](06-agent-targets.md#summary)) resolves outside `$HOME`, `status` adds a
+  note and `sync` prints a one-line warning on stderr (not in `--json`; `status --json` has
+  `opencode_config_dir` and `opencode_config_outside_home`); `unenroll` warns the same way as `sync`. A fake
+  `HOME` with the real `XDG_CONFIG_HOME` looks like this, and would make quiver write the real OpenCode config.
+- Permissions: quiver creates the config and state directories 700, and `secrets/`, `backups/`, `keyring/` and
+  `logs/` 700 (the state directory, `secrets/`, `backups/` and `logs/` are tightened when they exist with looser
+  permissions); private files are 600. With `QUIVER_HOME`, that one directory is 700. XDG base directories
+  quiver has to create (`~/.local/state`, …) are made 700, as the XDG spec asks; existing ones are never
+  changed.
+- The directories may be on different filesystems: atomic writes stage their temp file in the destination's
+  own directory, and backups are copies, never renames across directories.
+- There is no migration from an older single `~/.quiver` directory: no release ever used it.
+
 ```
-~/.quiver/
-├── config.toml          server URL, machine id, preferences, [targets] enable/disable (no secrets)
+~/.config/quiver/
+└── config.toml          server URL, machine id, preferences, [targets] enable/disable (no secrets)
+
+~/.local/share/quiver/
+├── skills/<id>/         skill store (read-only by default); agent tools symlink here
+├── rendered/            rendered instructions (opencode.md)
+├── secrets/<name>       secret files with 600 permissions, only for OpenCode {file:} refs (directory is 700)
+└── work/<id>/           working copies for `skill edit` (may hold unpublished edits, so not cache)
+
+~/.local/state/quiver/   (700)
 ├── state.json           everything quiver wrote: path, kind, hash, target, config key paths
 ├── manifest.json        last fetched manifest and its ETag (used offline)
-├── store/<ab>/<sha256>  blob cache: skill files, trees, instruction documents (content-addressed)
-├── skills/<id>/         skill store (read-only by default)
-├── work/<id>/           working copies for `skill edit`
-├── sources/<slug>/      working copies for source checks (safe to delete)
-├── secrets/<name>       secret files with 600 permissions, only for OpenCode {file:} refs (directory is 700)
-├── rendered/            rendered instructions (opencode.md)
-├── backups/<timestamp>/ replaced files (with index.json)
-├── keyring/             file fallback for the Keychain where there's none (directory 700, files 600)
 ├── sync.lock
+├── backups/<timestamp>/ replaced files (with index.json)
+├── keyring/             file fallback for the Keychain (QUIVER_KEYCHAIN=file, or no OS keychain): files 600
 └── logs/
+
+~/.cache/quiver/
+├── store/<ab>/<sha256>  blob cache: skill files, trees, instruction documents (content-addressed)
+└── sources/<slug>/      working copies for source checks
+
+$QUIVER_HOME/            only with QUIVER_HOME: every entry above in this one directory (700), plus
+└── .quiver-home         the marker saying quiver owns it (600)
+
 Keychain (service "quiver"): machine-key (X25519 private key), machine-token, vault-key, secret/<name>
 ```
+
+The keychain's file fallback lives in **state**, not config or data: the machine key and token belong to this
+machine only, so they must never end up in a dotfiles repository or be copied to another machine.

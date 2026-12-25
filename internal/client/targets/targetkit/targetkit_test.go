@@ -8,6 +8,7 @@ import (
 
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/manifest"
+	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 )
 
@@ -64,7 +65,16 @@ func TestReservedSkillID(t *testing.T) {
 
 func TestSkillLinks(t *testing.T) {
 	home := t.TempDir()
-	env := apply.Env{Home: home, QuiverHome: filepath.Join(home, ".quiver")}
+	p, err := paths.Resolve(func(k string) string {
+		if k == paths.EnvHome {
+			return home
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := apply.Env{Paths: p}
 	m := &manifest.Manifest{Skills: []manifest.Skill{
 		{ID: "demo", Tree: "sha256:1"},
 		{ID: "synced", Tree: "sha256:2"},
@@ -81,7 +91,7 @@ func TestSkillLinks(t *testing.T) {
 	if links[0] != want {
 		t.Fatalf("SkillLinks[0] = %+v, want %+v", links[0], want)
 	}
-	if links[0].Target != filepath.Join(home, ".quiver", "skills", "demo") {
+	if links[0].Target != filepath.Join(home, ".local", "share", "quiver", "skills", "demo") {
 		t.Fatalf("Target = %q", links[0].Target)
 	}
 
@@ -95,7 +105,7 @@ func TestInstalledNilLookPathFindsNoBinaries(t *testing.T) {
 	// Nil lookPath must find no binaries even when they are on the real PATH: detection by files only,
 	// and the fresh temp home has none.
 	for _, tool := range []string{"opencode", "claude-code", "codex", "agents"} {
-		if targetkit.Installed(tool, home, nil) {
+		if targetkit.Installed(tool, targetkit.Paths{Home: home}, nil) {
 			t.Errorf("Installed(%q, emptyHome, nil) = true, want false", tool)
 		}
 	}
@@ -109,13 +119,13 @@ func TestInstalledStubLookPath(t *testing.T) {
 		}
 		return "", errors.New("not found")
 	}
-	if !targetkit.Installed("codex", home, stub) {
+	if !targetkit.Installed("codex", targetkit.Paths{Home: home}, stub) {
 		t.Error(`Installed("codex") with codex on PATH = false, want true`)
 	}
-	if !targetkit.Installed("agents", home, stub) {
+	if !targetkit.Installed("agents", targetkit.Paths{Home: home}, stub) {
 		t.Error(`Installed("agents") with only codex on PATH = false, want true`)
 	}
-	if targetkit.Installed("opencode", home, stub) {
+	if targetkit.Installed("opencode", targetkit.Paths{Home: home}, stub) {
 		t.Error(`Installed("opencode") with only codex on PATH = true, want false`)
 	}
 }

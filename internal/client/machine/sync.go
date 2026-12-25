@@ -12,6 +12,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 	"github.com/zeyrie/quiver/internal/version"
 )
 
@@ -96,7 +97,7 @@ type PlanOptions struct {
 func (d *Deps) Plan(ctx context.Context, f *Fetched, opts PlanOptions) (*apply.Engine, *apply.Plan, error) {
 	e := d.engine()
 	e.Only = opts.Only
-	env := apply.Env{Home: d.Paths.Home, QuiverHome: d.Paths.QuiverHome, Manifest: f.Manifest, Blobs: d.blobs()}
+	env := apply.Env{Paths: d.Paths, Manifest: f.Manifest, Blobs: d.blobs()}
 	decisions, err := d.Decisions(f.Manifest)
 	if err != nil {
 		return nil, nil, err
@@ -111,7 +112,7 @@ func (d *Deps) Plan(ctx context.Context, f *Fetched, opts PlanOptions) (*apply.E
 // Decisions resolves which targets run on this machine for m: the profile's targets, the tools detected here
 // and the [targets] override in config.toml (docs/05, "Which targets run").
 func (d *Deps) Decisions(m *manifest.Manifest) ([]targets.Decision, error) {
-	cfg, err := config.Load(d.Paths.Config())
+	cfg, err := config.Load(d.Paths.ConfigFile())
 	if err != nil && !errors.Is(err, config.ErrNotFound) {
 		return nil, err
 	}
@@ -119,7 +120,7 @@ func (d *Deps) Decisions(m *manifest.Manifest) ([]targets.Decision, error) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
-	return targets.Resolve(m, d.Paths.Home, cfg.Targets, lookPath), nil
+	return targets.Resolve(m, targetkit.For(d.Paths), cfg.Targets, lookPath), nil
 }
 
 // SyncResult is a finished sync.

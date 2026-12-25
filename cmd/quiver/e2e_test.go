@@ -22,8 +22,8 @@ import (
 	"github.com/zeyrie/quiver/internal/client/targets/store"
 )
 
-// cli runs the real command tree in a sandbox: temp HOME and QUIVER_HOME, a memory keychain, a fake server
-// and the fake target next to the skill store.
+// cli runs the real command tree in a sandbox: temp HOME with quiver's directories inside it, a memory
+// keychain, a fake server and the fake target next to the skill store.
 type cli struct {
 	t       *testing.T
 	sb      *clienttest.Sandbox
@@ -35,18 +35,30 @@ type cli struct {
 	outputs strings.Builder // everything printed, to check no token leaks
 	// allTargets uses the real registry (store + the four agent adapters) instead of the fake target.
 	allTargets bool
+	// getenv is the CLI's environment; nil = the sandbox's (os.Getenv shows the process environment, which
+	// the sandbox has set too).
+	getenv func(string) string
+	// fileKeychain uses the production keychain choice (keychain.Default with the sandbox's
+	// QUIVER_KEYCHAIN=file) instead of the memory keychain.
+	fileKeychain bool
 }
 
-func newCLI(t *testing.T) *cli {
-	sb := clienttest.New(t)
+func newCLI(t *testing.T) *cli { return newCLILayout(t, clienttest.LayoutDefault) }
+
+func newCLILayout(t *testing.T, layout clienttest.Layout) *cli {
+	sb := clienttest.NewLayout(t, layout)
 	return &cli{t: t, sb: sb, srv: fakeserver.New(t), kc: keychain.NewMemory()}
 }
 
 func (c *cli) run(args ...string) (string, string, int) {
 	c.t.Helper()
 	var out, errb bytes.Buffer
+	getenv := c.getenv
+	if getenv == nil {
+		getenv = c.sb.Getenv
+	}
 	a := &app{
-		getenv:      c.sb.Getenv,
+		getenv:      getenv,
 		stdout:      &out,
 		stderr:      &errb,
 		stdin:       strings.NewReader(c.stdin),
@@ -61,6 +73,12 @@ func (c *cli) run(args ...string) (string, string, int) {
 	}
 	if c.allTargets {
 		a.targets = targets.All()
+	}
+	if c.fileKeychain {
+		if os.Getenv("QUIVER_KEYCHAIN") != "file" {
+			c.t.Fatal("fileKeychain needs the sandbox's QUIVER_KEYCHAIN=file")
+		}
+		a.keychain = func(p paths.Paths) (keychain.Store, error) { return keychain.Default(p.Keyring()) }
 	}
 	code := a.execute(context.Background(), args)
 	c.t.Logf("$ quiver %s  (exit %d)\n%s%s", strings.Join(args, " "), code, out.String(), errb.String())
@@ -126,7 +144,7 @@ func TestEndToEnd(t *testing.T) {
 	if accts, _ := c.kc.List(); len(accts) != 2 {
 		t.Fatalf("keychain accounts = %v, want machine-key and machine-token only", accts)
 	}
-	cfg := c.sb.ReadFile(t, c.sb.Paths.Config())
+	cfg := c.sb.ReadFile(t, c.sb.Paths.ConfigFile())
 	if strings.Contains(cfg, c.srv.Token) || !strings.Contains(cfg, "m-test-1") || !strings.Contains(cfg, `account = "ann"`) {
 		t.Fatalf("config.toml: %s", cfg)
 	}
@@ -177,7 +195,7 @@ func TestEndToEnd(t *testing.T) {
 	if got := c.sb.ReadFile(t, c.home(".fake/config.json")); !strings.Contains(got, "hub.example") {
 		t.Fatalf("config.json = %q", got)
 	}
-	st, err := apply.LoadState(c.sb.Paths.State())
+	st, err := apply.LoadState(c.sb.Paths.StateFile())
 	if err != nil || st.AppliedRevision != 1 || len(st.Items) < 6 {
 		t.Fatalf("state.json: rev %d, %d items, %v", st.AppliedRevision, len(st.Items), err)
 	}
@@ -307,7 +325,7 @@ func TestEnrollExpires(t *testing.T) {
 	if accts, _ := c.kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain items left after a failed enrollment: %v", accts)
 	}
-	if _, err := os.Stat(c.sb.Paths.Config()); !os.IsNotExist(err) {
+	if _, err := os.Stat(c.sb.Paths.ConfigFile()); !os.IsNotExist(err) {
 		t.Fatal("config.toml written for a failed enrollment")
 	}
 
@@ -394,7 +412,7 @@ func TestUnenroll(t *testing.T) {
 	if accts, _ := c.kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain items left: %v", accts)
 	}
-	if _, err := os.Stat(c.sb.Paths.Config()); !os.IsNotExist(err) {
+	if _, err := os.Stat(c.sb.Paths.ConfigFile()); !os.IsNotExist(err) {
 		t.Fatal("config.toml left")
 	}
 
@@ -446,7 +464,7 @@ func TestAdoptOnlyOutsideATerminalMentionsAdopt(t *testing.T) {
 	c.enroll()
 	c.mustRun("sync", "--yes")
 	// Forget everything quiver wrote, so every existing file is unmanaged: only adopt changes remain.
-	if err := os.Remove(c.sb.Paths.State()); err != nil {
+	if err := os.Remove(c.sb.Paths.StateFile()); err != nil {
 		t.Fatal(err)
 	}
 	c.sb.WriteFile(t, c.home(".fake/settings.txt"), "mine\n")
@@ -518,7 +536,7 @@ func TestSyncWritesAllAgentTargets(t *testing.T) {
 	}
 
 	// OpenCode: rendered file and the instructions entry added to the user's config, comments kept.
-	if got := c.sb.ReadFile(t, c.home(".quiver/rendered/opencode.md")); !strings.Contains(got, "Be kind.") {
+	if got := c.sb.ReadFile(t, filepath.Join(c.sb.Paths.Rendered(), "opencode.md")); !strings.Contains(got, "Be kind.") {
 		t.Fatalf("opencode rendered: %q", got)
 	}
 	oc := c.sb.ReadFile(t, c.home(".config/opencode/opencode.json"))

@@ -254,11 +254,12 @@ Rotation protects everything stored **after** it. It can't take back values a ma
   the machine key.
 - The CLI fetches ciphertext (`GET /machines/me/secrets`), decrypts with VK, and stores values in the Keychain.
   Every download is recorded in `secret_deliveries`.
-- **Files** at `~/.quiver/secrets/<name>` (directory 700, files 600) are written **only for secrets that a
-  target needs as a file**. For example, OpenCode's `{file:~/.quiver/secrets/dokploy-api-key}`. This is the
-  weakest point: any process running as the user can read these files. That's the same exposure as today's
-  plain-text config, but limited to the secrets each machine actually needs, never inside synced files, and
-  removed on revoke or unenroll.
+- **Files** at `~/.local/share/quiver/secrets/<name>` (quiver's data directory; directory 700, files 600) are
+  written **only for secrets that a target needs as a file**. For example, OpenCode's
+  `{file:~/.local/share/quiver/secrets/dokploy-api-key}`. This is the weakest point: any process running as
+  the user can read these files. That's the same exposure as today's plain-text config, but limited to the
+  secrets each machine actually needs, never inside synced files (nor in `~/.config`, which people keep in
+  dotfiles repositories), and removed on revoke or unenroll.
 - **Better than files where the tool allows it:** `quiver run -- <cmd>` puts secrets into the environment of one
   process only, and helper commands (`quiver mcp headers`) read the Keychain at the moment a tool connects.
 
@@ -294,8 +295,8 @@ the vault key, not the passphrase or recovery key.
    (revoke the app or session in the vendor's settings). The console lists the OAuth MCP servers in that
    machine's profile as a checklist.
 5. If the machine comes back online with its old token, the CLI receives `401 machine_revoked` and **wipes**
-   quiver's Keychain items (vault key included), `~/.quiver/secrets/` and the managed MCP entries. That can't be
-   relied on (a thief won't reconnect), which is why steps 2–4 exist.
+   quiver's Keychain items (vault key included), `~/.local/share/quiver/secrets/` and the managed MCP
+   entries. That can't be relied on (a thief won't reconnect), which is why steps 2–4 exist.
 6. The new machine runs `quiver enroll`, gets the vault key (approval or passphrase), and everything comes back.
 
 ## Threat model (summary)

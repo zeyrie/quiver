@@ -99,11 +99,10 @@ func (p *Plan) State() *State { return p.state }
 
 // Engine plans and applies.
 type Engine struct {
-	Home       string
-	QuiverHome string
-	StatePath  string
-	BackupDir  string
-	Clock      clock.Clock
+	Paths     paths.Paths
+	StatePath string
+	BackupDir string
+	Clock     clock.Clock
 
 	// Only limits a plan to these targets (sync --target): other targets' items are neither planned nor
 	// removed. Empty means every target.
@@ -124,13 +123,12 @@ type Engine struct {
 // New returns an engine for the layout in p.
 func New(p paths.Paths) *Engine {
 	return &Engine{
-		Home:       p.Home,
-		QuiverHome: p.QuiverHome,
-		StatePath:  p.State(),
-		BackupDir:  p.Backups(),
-		Clock:      clock.System{},
-		editors:    map[string]ConfigEditor{},
-		roots:      map[string][]string{},
+		Paths:     p,
+		StatePath: p.StateFile(),
+		BackupDir: p.Backups(),
+		Clock:     clock.System{},
+		editors:   map[string]ConfigEditor{},
+		roots:     map[string][]string{},
 	}
 }
 
@@ -145,7 +143,7 @@ func (e *Engine) editor(name string) (ConfigEditor, error) {
 // ownedArea reports whether path is in quiver's own rebuildable areas (the skill store and the blob cache):
 // no backups, no adopt confirmation, and read-only directories there may be made writable temporarily.
 func (e *Engine) ownedArea(path string) bool {
-	return fsx.Within(filepath.Join(e.QuiverHome, "skills"), path) || fsx.Within(filepath.Join(e.QuiverHome, "store"), path)
+	return fsx.Within(e.Paths.Skills(), path) || fsx.Within(e.Paths.BlobStore(), path)
 }
 
 // Plan compares what the enabled targets want with state.json and the disk. all is every registered target
@@ -199,7 +197,7 @@ func (e *Engine) Plan(ctx context.Context, env Env, all []Target, enabled []stri
 			it.Path = filepath.Clean(it.Path)
 			k := it.key()
 			if other, dup := seen[k]; dup {
-				return nil, fmt.Errorf("targets %s and %s both want %s", other, t.Name(), it.Describe(e.Home))
+				return nil, fmt.Errorf("targets %s and %s both want %s", other, t.Name(), it.Describe(e.Paths.Home))
 			}
 			seen[k] = t.Name()
 			_, prev := st.find(k)

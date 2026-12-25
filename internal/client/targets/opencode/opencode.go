@@ -2,8 +2,8 @@
 // shared ~/.agents/skills directory (the `agents` target links them there) and from ~/.claude/skills (the
 // `claude-code` target), so this adapter writes no skill links of its own. It owns:
 //
-//   - the rendered instructions: ~/.quiver/rendered/opencode.md, the profile's fragments for OpenCode behind
-//     the generated header;
+//   - the rendered instructions: ~/.local/share/quiver/rendered/opencode.md (quiver's data directory), the
+//     profile's fragments for OpenCode behind the generated header;
 //   - the `instructions` entry in OpenCode's global config (~/.config/opencode/opencode.json, or .jsonc when
 //     that file exists), added once and removed cleanly through the JSONC editor (comments, formatting and
 //     the user's own entries stay);
@@ -46,7 +46,7 @@ func (Target) Name() string { return Name }
 
 // Roots implements apply.Target: OpenCode's config directory and quiver's rendered-instructions directory.
 func (Target) Roots(env apply.Env) []string {
-	return []string{targetkit.Paths{Home: env.Home}.OpenCodeConfigDir(), targetkit.RenderedDir(env)}
+	return []string{targetkit.ForEnv(env).OpenCodeConfigDir(), targetkit.RenderedDir(env)}
 }
 
 // Editors implements apply.EditorProvider: the JSONC editor, told which instructions entries are quiver's
@@ -61,7 +61,7 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 	if env.Manifest == nil {
 		return nil, nil
 	}
-	p := targetkit.Paths{Home: env.Home}
+	p := targetkit.ForEnv(env)
 	var items []apply.Item
 
 	// Instructions are part of the profile when the manifest has a key for this target (even an empty
@@ -108,7 +108,8 @@ func agentsPlaceholder(env apply.Env, p targetkit.Paths) *apply.Item {
 }
 
 // missingOrPlaceholder reports whether nothing is at path, or a regular file holding exactly the placeholder.
-// Anything else (including the placeholder line followed by the user's own text) (the user's file, a symlink, something unreadable) is the user's.
+// Anything else (including the placeholder line followed by the user's own text) (the user's file, a symlink,
+// something unreadable) is the user's.
 func missingOrPlaceholder(path string) bool {
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {

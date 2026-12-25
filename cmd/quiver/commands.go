@@ -11,7 +11,10 @@ import (
 
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/machine"
+	"github.com/zeyrie/quiver/internal/client/paths"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 	"github.com/zeyrie/quiver/internal/client/textdiff"
 )
 
@@ -38,14 +41,18 @@ func (a *app) enrollCmd() *cobra.Command {
 				return err
 			}
 			if a.jsonOut {
-				a.printJSON(map[string]any{"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL, "account": cfg.Account})
+				a.printJSON(map[string]any{
+					"enrolled": true, "machine_id": cfg.MachineID, "server_url": cfg.ServerURL, "account": cfg.Account,
+					"config_file": d.Paths.ConfigFile(),
+				})
 				return nil
 			}
 			a.say("Approved. This machine is enrolled as %s on %s.", cfg.MachineID, cfg.ServerURL)
 			if name := (api.Account{Username: cfg.Account, DisplayName: cfg.AccountName}).Name(); name != "" {
 				a.say("Enrolled into %s's account on %s.", name, cfg.ServerURL)
 			}
-			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind()))
+			a.say("Its token is stored in %s.", keychainName(d.Keychain.Kind(), apply.Tilde(d.Paths.Home, d.Paths.Keyring())))
+			a.say("Wrote the server URL and machine ID to %s.", apply.Tilde(d.Paths.Home, d.Paths.ConfigFile()))
 			a.say("Next: run `quiver sync --dry-run` to see what quiver would change, then `quiver sync`.")
 			return nil
 		},
@@ -104,6 +111,7 @@ func (a *app) syncCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			a.warnOpenCodeOutsideHome(d.Paths)
 			unlock, err := d.Lock()
 			if err != nil {
 				return err
@@ -273,6 +281,9 @@ func (a *app) statusCmd() *cobra.Command {
 					"keychain": s.Keychain, "token_present": s.TokenPresent, "applied_revision": s.AppliedRevision,
 					"last_sync": s.LastSync, "syncs": s.Syncs, "managed_items": s.ManagedItems,
 					"cached_revision": s.CachedRevision, "cached_at": s.CachedAt,
+					"locations": locationsJSON(d.Paths), "quiver_home": d.Paths.QuiverHome,
+					"opencode_config_dir":          targetkit.For(d.Paths).OpenCodeConfigDir(),
+					"opencode_config_outside_home": openCodeOutsideHome(d.Paths) != "",
 				}
 				if s.Plan != nil {
 					out["pending"] = planJSON(s.Plan)
@@ -308,7 +319,7 @@ func (a *app) statusCmd() *cobra.Command {
 				if !s.TokenPresent {
 					presence = "MISSING (run quiver unenroll, then enroll again)"
 				}
-				a.say("Token:    %s (in %s)", presence, keychainName(s.Keychain))
+				a.say("Token:    %s (in %s)", presence, keychainName(s.Keychain, apply.Tilde(d.Paths.Home, d.Paths.Keyring())))
 			}
 			if s.Profile != "" {
 				a.say("Profile:  %s (revision %d fetched %s)", s.Profile, s.CachedRevision, when(s.CachedAt))
@@ -338,6 +349,7 @@ func (a *app) statusCmd() *cobra.Command {
 					}
 				}
 			}
+			a.printLocations(d.Paths)
 			return nil
 		},
 	}
@@ -354,13 +366,14 @@ func (a *app) unenrollCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			a.warnOpenCodeOutsideHome(d.Paths)
 			unlock, err := d.Lock()
 			if err != nil {
 				return err
 			}
 			defer unlock()
 			if dryRun {
-				st, err := apply.LoadState(d.Paths.State())
+				st, err := apply.LoadState(d.Paths.StateFile())
 				if err != nil {
 					return err
 				}
@@ -414,14 +427,60 @@ func (a *app) unenrollCmd() *cobra.Command {
 	return cmd
 }
 
-// keychainName describes a keychain kind in a sentence.
-func keychainName(kind string) string {
+// keychainName describes a keychain kind in a sentence; keyring is the file fallback's directory.
+func keychainName(kind, keyring string) string {
 	switch kind {
 	case "macos-keychain":
 		return "the macOS login keychain, never in a file"
 	case "file":
-		return "a file readable only by you under ~/.quiver/keyring (no OS keychain available)"
+		return "a file readable only by you in " + keyring + " (no OS keychain available)"
 	default:
 		return kind
 	}
+}
+
+// openCodeOutsideHome returns OpenCode's config directory when it resolves outside $HOME, and "" otherwise.
+// That's legitimate with XDG_CONFIG_HOME elsewhere, but it's also what a fake HOME with the real
+// XDG_CONFIG_HOME looks like, which would make quiver write the real OpenCode config; so it's pointed out.
+func openCodeOutsideHome(p paths.Paths) string {
+	dir := targetkit.For(p).OpenCodeConfigDir()
+	if fsx.Within(p.Home, dir) || fsx.Within(fsx.ResolveExisting(p.Home), fsx.ResolveExisting(dir)) {
+		return ""
+	}
+	return dir
+}
+
+// warnOpenCodeOutsideHome prints one line on stderr (human output only, never in --json) when OpenCode's
+// config directory resolves outside $HOME, before a command that writes or removes OpenCode's files.
+func (a *app) warnOpenCodeOutsideHome(p paths.Paths) {
+	if dir := openCodeOutsideHome(p); dir != "" {
+		a.warn("Warning: OpenCode's config directory %s is outside your home directory (XDG_CONFIG_HOME); quiver writes OpenCode's files there.", dir)
+	}
+}
+
+// printLocations prints where quiver keeps its files, whether QUIVER_HOME put them all in one place, and a
+// note when OpenCode's config is outside the home directory.
+func (a *app) printLocations(p paths.Paths) {
+	defer func() {
+		if dir := openCodeOutsideHome(p); dir != "" {
+			a.say("Note:     OpenCode's config directory %s is outside your home directory (XDG_CONFIG_HOME); quiver writes OpenCode's files there.", dir)
+		}
+	}()
+	if p.QuiverHome != "" {
+		a.say("Files:    all in %s (QUIVER_HOME)", apply.Tilde(p.Home, p.QuiverHome))
+		return
+	}
+	a.say("Files:")
+	for _, l := range p.Locations() {
+		a.say("  %-6s %s", l.Kind, apply.Tilde(p.Home, l.Dir))
+	}
+}
+
+// locationsJSON is the four directories by kind, as absolute paths.
+func locationsJSON(p paths.Paths) map[string]string {
+	out := map[string]string{}
+	for _, l := range p.Locations() {
+		out[string(l.Kind)] = l.Dir
+	}
+	return out
 }

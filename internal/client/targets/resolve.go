@@ -44,7 +44,7 @@ type Decision struct {
 //
 // The store always runs. lookPath finds a tool's binary on PATH: exec.LookPath in production (the caller
 // passes it); nil finds none, so tests detect tools by their files only.
-func Resolve(m *manifest.Manifest, home string, cfg config.Targets, lookPath func(string) (string, error)) []Decision {
+func Resolve(m *manifest.Manifest, p targetkit.Paths, cfg config.Targets, lookPath func(string) (string, error)) []Decision {
 	out := []Decision{{Name: store.Name, Active: true, InProfile: true, Reason: "skill store, always on"}}
 	inProfile := func(name string) bool { return m != nil && slices.Contains(m.Targets, name) }
 	disabled := func(name string) bool { return slices.Contains(cfg.Disable, name) }
@@ -53,7 +53,7 @@ func Resolve(m *manifest.Manifest, home string, cfg config.Targets, lookPath fun
 	dec := map[string]*Decision{}
 	for _, name := range manifest.AllTargets {
 		d := &Decision{Name: name, InProfile: inProfile(name)}
-		d.Installed = targetkit.Installed(name, home, lookPath)
+		d.Installed = targetkit.Installed(name, p, lookPath)
 		switch {
 		case disabled(name):
 			d.Reason = "disabled in config.toml ([targets] disable)"

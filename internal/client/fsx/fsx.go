@@ -68,6 +68,9 @@ func Check(path string) error {
 	return nil
 }
 
+// ResolveExisting resolves symlinks in the longest existing prefix of p (the rest is joined on unchanged).
+func ResolveExisting(p string) string { return resolveExisting(p) }
+
 // resolveExisting resolves symlinks in the longest existing prefix of p, so a write through a symlink into a
 // denied directory is caught too.
 func resolveExisting(p string) string {
@@ -136,6 +139,32 @@ func WriteFileAtomic(path string, data []byte, mode fs.FileMode, sync bool) erro
 	if sync {
 		syncDir(dir)
 	}
+	return nil
+}
+
+// CreateExclusive creates path with data and mode, failing (with an error matching fs.ErrExist) when anything
+// is already there, including a symlink: O_CREATE|O_EXCL never follows one. The file is flushed to disk.
+// Concurrent callers can rely on exactly one of them creating it.
+func CreateExclusive(path string, data []byte, mode fs.FileMode) error {
+	if err := Check(path); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode) // #nosec G304 -- quiver's own file
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(path)
+		return werr
+	}
+	syncDir(filepath.Dir(path))
 	return nil
 }
 
@@ -222,6 +251,15 @@ func SymlinkAtomic(target, newname string) error {
 	}
 	syncDir(dir)
 	return nil
+}
+
+// Link creates newname as a hard link to oldname. It fails (matching fs.ErrExist) when anything is at
+// newname, so it publishes a complete file atomically and exclusively.
+func Link(oldname, newname string) error {
+	if err := Check(newname); err != nil {
+		return err
+	}
+	return os.Link(oldname, newname)
 }
 
 // Rename moves oldpath to newpath.

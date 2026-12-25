@@ -49,7 +49,7 @@ func TestEnrollRefusals(t *testing.T) {
 	if err := d.Paths.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	if err := config.Save(d.Paths.Config(), config.Config{ServerURL: srv.URL, MachineID: "m-old"}); err != nil {
+	if err := config.Save(d.Paths.ConfigFile(), config.Config{ServerURL: srv.URL, MachineID: "m-old"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := kc.Set(keychain.AccountMachineKey, bytes.Repeat([]byte{7}, 32)); err != nil {
@@ -63,7 +63,7 @@ func TestEnrollRefusals(t *testing.T) {
 	}
 
 	// Not enrolled, but a machine key is left over: refused, key untouched.
-	if err := os.Remove(d.Paths.Config()); err != nil {
+	if err := os.Remove(d.Paths.ConfigFile()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Enroll(ctx, enrollOpts(srv)); !errors.Is(err, ErrKeyExists) {
@@ -136,7 +136,7 @@ func TestEnrollThenSyncAndRevoke(t *testing.T) {
 	if accts, _ := kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain not wiped: %v", accts)
 	}
-	if c, err := config.Load(d.Paths.Config()); err != nil || c.Enrolled() {
+	if c, err := config.Load(d.Paths.ConfigFile()); err != nil || c.Enrolled() {
 		t.Fatalf("config after revoke: %+v %v", c, err)
 	}
 	if _, err := d.Fetch(ctx); !errors.Is(err, ErrNotEnrolled) {

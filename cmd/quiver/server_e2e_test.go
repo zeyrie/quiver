@@ -183,7 +183,7 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 	if err != nil || !machines.LooksLikeMachineToken(string(token)) {
 		t.Fatalf("machine token not in the keychain: %v", err)
 	}
-	cfg, err := os.ReadFile(sb.Paths.Config())
+	cfg, err := os.ReadFile(sb.Paths.ConfigFile())
 	if err != nil || strings.Contains(string(cfg), string(token)) {
 		t.Fatalf("config.toml: %v %s", err, cfg)
 	}
@@ -193,7 +193,7 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 	if code != 0 || !strings.Contains(o, "Plan for revision 2") || !strings.Contains(o, "demo") || !strings.Contains(o, "Dry run") {
 		t.Fatalf("sync --dry-run: exit %d: %s", code, o)
 	}
-	if _, err := os.Stat(filepath.Join(sb.Paths.QuiverHome, "skills", "demo")); !os.IsNotExist(err) {
+	if _, err := os.Stat(sb.Paths.SkillDir("demo")); !os.IsNotExist(err) {
 		t.Fatal("the dry run wrote the skill store")
 	}
 
@@ -202,7 +202,7 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("sync: exit %d: %s", code, o)
 	}
-	if b, err := os.ReadFile(filepath.Join(sb.Paths.QuiverHome, "skills", "demo", "scripts", "run.sh")); err != nil || string(b) != "#!/bin/sh\necho hi\n" {
+	if b, err := os.ReadFile(filepath.Join(sb.Paths.SkillDir("demo"), "scripts", "run.sh")); err != nil || string(b) != "#!/bin/sh\necho hi\n" {
 		t.Fatalf("skill file: %v %q", err, b)
 	}
 	var list struct {

@@ -47,7 +47,7 @@ func (h *harness) target() apply.Target {
 }
 
 func (h *harness) env() apply.Env {
-	return apply.Env{Home: h.sb.Paths.Home, QuiverHome: h.sb.Paths.QuiverHome, Manifest: &manifest.Manifest{Revision: h.rev}}
+	return apply.Env{Paths: h.sb.Paths, Manifest: &manifest.Manifest{Revision: h.rev}}
 }
 
 func (h *harness) plan() *apply.Plan {
@@ -77,7 +77,7 @@ func (h *harness) sync() *apply.Result { return h.apply(h.plan(), apply.Options{
 
 func (h *harness) state() *apply.State {
 	h.t.Helper()
-	s, err := apply.LoadState(h.sb.Paths.State())
+	s, err := apply.LoadState(h.sb.Paths.StateFile())
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestPlanTable(t *testing.T) {
 				if r.adoptOK {
 					s := h.state()
 					s.AdoptAllowed = true
-					if err := s.Save(h.sb.Paths.State(), false); err != nil {
+					if err := s.Save(h.sb.Paths.StateFile(), false); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -319,7 +319,7 @@ func writeDirect(t *testing.T, h *harness, it apply.Item) {
 	other := newHarnessShared(h)
 	other.items = []apply.Item{it}
 	other.sync()
-	if err := os.Remove(h.sb.Paths.State()); err != nil {
+	if err := os.Remove(h.sb.Paths.StateFile()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -669,7 +669,7 @@ func TestPlanWritesNothing(t *testing.T) {
 	if _, err := os.Stat(h.root()); !os.IsNotExist(err) {
 		t.Fatal("planning wrote to the target directory")
 	}
-	if _, err := os.Stat(h.sb.Paths.State()); !os.IsNotExist(err) {
+	if _, err := os.Stat(h.sb.Paths.StateFile()); !os.IsNotExist(err) {
 		t.Fatal("planning wrote state.json")
 	}
 }
@@ -728,7 +728,7 @@ func TestStateRecordsItems(t *testing.T) {
 	if st.Items[1].KeyPath != "mcp.hub" || st.Items[1].Editor != "json" {
 		t.Errorf("config key not recorded: %+v", st.Items[1])
 	}
-	fi, _ := os.Stat(h.sb.Paths.State())
+	fi, _ := os.Stat(h.sb.Paths.StateFile())
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("state.json mode %v", fi.Mode().Perm())
 	}

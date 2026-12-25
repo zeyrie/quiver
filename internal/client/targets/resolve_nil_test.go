@@ -7,6 +7,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 )
 
 func TestResolveNilLookPathFindsNoBinaries(t *testing.T) {
@@ -23,7 +24,7 @@ func TestResolveNilLookPathFindsNoBinaries(t *testing.T) {
 
 	// A nil lookPath never looks at the real PATH: it finds no binaries, so an empty home has nothing
 	// installed.
-	d := byName(targets.Resolve(m, home, config.Targets{}, nil))
+	d := byName(targets.Resolve(m, targetkit.Paths{Home: home}, config.Targets{}, nil))
 	for _, name := range []string{"opencode", "claude-code", "codex", "agents"} {
 		x, ok := d[name]
 		if !ok {
@@ -41,7 +42,7 @@ func TestResolveNilLookPathFindsNoBinaries(t *testing.T) {
 		}
 		return "", exec.ErrNotFound
 	}
-	d = byName(targets.Resolve(m, home, config.Targets{}, claudeOnly))
+	d = byName(targets.Resolve(m, targetkit.Paths{Home: home}, config.Targets{}, claudeOnly))
 	if cc := d["claude-code"]; !cc.Installed || !cc.Active {
 		t.Fatalf("claude-code with claude stub: %+v, want installed and active", cc)
 	}

@@ -23,7 +23,7 @@ const FakeName = "fake"
 //
 //	~/.fake/settings.txt         File      "profile=<profile>\n"
 //	~/.fake/cache/               Dir
-//	~/.fake/skills/<id>          Symlink → ~/.quiver/skills/<id> (skills with a tree)
+//	~/.fake/skills/<id>          Symlink → ~/.local/share/quiver/skills/<id> (skills with a tree)
 //	~/.fake/AGENTS.md            ManagedBlock with the base instructions blob
 //	~/.fake/config.json          ConfigEdit "mcp.<name>" = {"url": …} per MCP server
 type Fake struct {
@@ -37,7 +37,7 @@ func (Fake) Name() string { return FakeName }
 func Root(home string) string { return filepath.Join(home, ".fake") }
 
 // Roots implements apply.Target.
-func (Fake) Roots(env apply.Env) []string { return []string{Root(env.Home)} }
+func (Fake) Roots(env apply.Env) []string { return []string{Root(env.Paths.Home)} }
 
 // Editors implements apply.EditorProvider.
 func (Fake) Editors(apply.Env) []apply.ConfigEditor { return []apply.ConfigEditor{JSONEditor{}} }
@@ -53,7 +53,7 @@ func (f Fake) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 	if f.Items != nil {
 		return f.Items(env), nil
 	}
-	root := Root(env.Home)
+	root := Root(env.Paths.Home)
 	m := env.Manifest
 	items := []apply.Item{
 		apply.File(filepath.Join(root, "settings.txt"), []byte("profile="+m.Profile+"\n"), 0o644),

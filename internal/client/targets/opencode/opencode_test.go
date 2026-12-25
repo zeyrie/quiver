@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/zeyrie/quiver/internal/client/apply"
+	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/config"
+	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets"
 	"github.com/zeyrie/quiver/internal/client/targets/opencode"
@@ -37,8 +39,8 @@ func TestFreshInstall(t *testing.T) {
 	h.Apply(p, apply.Options{})
 
 	targettest.Golden(t, h, "fresh-opencode.json", h.Read(".config/opencode/opencode.json"))
-	targettest.Golden(t, h, "fresh-rendered.md", h.Read(".quiver/rendered/opencode.md"))
-	if _, ok := h.Link(".quiver/skills/demo/SKILL.md"); ok {
+	targettest.Golden(t, h, "fresh-rendered.md", h.Read(h.RenderedOpenCode()))
+	if _, ok := h.Link(h.Rel(filepath.Join(h.SB.Paths.SkillDir("demo"), "SKILL.md"))); ok {
 		t.Fatal("store file is a symlink")
 	}
 	// The agents target links the skill into the shared ~/.agents/skills (OpenCode reads it there).
@@ -81,7 +83,7 @@ func TestExistingConfigKept(t *testing.T) {
 			t.Errorf("user's content lost: %q missing in\n%s", want, got)
 		}
 	}
-	if !strings.Contains(got, `"`+h.Home(".quiver/rendered/opencode.md")+`"`) {
+	if !strings.Contains(got, `"`+h.Home(h.RenderedOpenCode())+`"`) {
 		t.Fatalf("rendered path not added:\n%s", got)
 	}
 	targettest.Golden(t, h, "existing-config.json", got)
@@ -98,7 +100,7 @@ func TestExistingConfigKept(t *testing.T) {
 	if len(res.Applied()) == 0 {
 		t.Fatal("nothing applied on instruction update")
 	}
-	if !strings.Contains(h.Read(".quiver/rendered/opencode.md"), "Be precise.") {
+	if !strings.Contains(h.Read(h.RenderedOpenCode()), "Be precise.") {
 		t.Fatal("rendered file not updated")
 	}
 	if !strings.Contains(h.Read(".config/opencode/opencode.json"), "~/my-rules.md") {
@@ -110,7 +112,7 @@ func TestExistingConfigKept(t *testing.T) {
 	delete(h.M.Instructions, manifest.TargetOpenCode)
 	h.Rev()
 	h.Sync()
-	if h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("rendered file kept")
 	}
 	got = h.Read(".config/opencode/opencode.json")
@@ -139,7 +141,7 @@ func TestConfigCreatedByQuiverIsRemoved(t *testing.T) {
 	if h.Exists(".config/opencode/opencode.json") {
 		t.Fatalf("config quiver created wasn't removed:\n%s", h.Read(".config/opencode/opencode.json"))
 	}
-	if h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("rendered file wasn't removed")
 	}
 }
@@ -153,7 +155,7 @@ func TestDriftAndConflict(t *testing.T) {
 	h.Sync()
 
 	// User edits quiver's rendered file: drift kept.
-	path := ".quiver/rendered/opencode.md"
+	path := h.RenderedOpenCode()
 	h.Write(path, h.Read(path)+"my note\n")
 	p := h.Plan()
 	c := targettest.Find(p, h.Home(path), "")
@@ -395,7 +397,7 @@ func TestNotInstalledWritesNothing(t *testing.T) {
 		}
 	}
 	h.Apply(p, apply.Options{})
-	if h.Exists(".config/opencode") || h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(".config/opencode") || h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("files written for a tool that isn't installed")
 	}
 }
@@ -432,7 +434,7 @@ func TestOverrideEnableDisable(t *testing.T) {
 		}
 	}
 	h.Sync()
-	if h.Exists(".config/opencode/opencode.json") || h.Exists(".quiver/rendered/opencode.md") {
+	if h.Exists(".config/opencode/opencode.json") || h.Exists(h.RenderedOpenCode()) {
 		t.Fatal("disabled target's files weren't removed")
 	}
 }
@@ -518,7 +520,7 @@ func TestRenderInstructionsHeaderOnly(t *testing.T) {
 	h.M.Instructions = map[string][]string{manifest.TargetOpenCode: {}}
 	h.Rev()
 	h.Sync()
-	got := h.Read(".quiver/rendered/opencode.md")
+	got := h.Read(h.RenderedOpenCode())
 	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->"
 	if r := strings.TrimRight(got, "\n"); r != want {
 		t.Fatalf("header-only:\n%q\nwant\n%q", got, want)
@@ -535,7 +537,7 @@ func TestInstructionsSeparators(t *testing.T) {
 	h.SetInstructions(manifest.TargetOpenCode, "First.\n", "Second.\n\n", "Third")
 	h.Rev()
 	h.Sync()
-	got := h.Read(".quiver/rendered/opencode.md")
+	got := h.Read(h.RenderedOpenCode())
 	// Same rule as the server's RenderInstructions: each body ends with a newline, bodies are separated by
 	// a blank line; a body's own trailing newlines aren't trimmed.
 	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->\n\nFirst.\n\nSecond.\n\n\nThird\n"
@@ -549,7 +551,7 @@ func TestDecisionsStatus(t *testing.T) {
 	h.Targets(manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex)
 	h.Install("opencode")
 	h.Install("claude-code")
-	dec := targets.Resolve(h.M, h.SB.Paths.Home, configTargets(), nil)
+	dec := targets.Resolve(h.M, targetkit.For(h.SB.Paths), configTargets(), nil)
 	byName := map[string]targets.Decision{}
 	for _, d := range dec {
 		byName[d.Name] = d
@@ -569,7 +571,7 @@ func TestDecisionsStatus(t *testing.T) {
 	if d.Name() != opencode.Name {
 		t.Fatal("name")
 	}
-	if _, err := d.Desired(context.Background(), apply.Env{Home: h.SB.Paths.Home, QuiverHome: h.SB.Paths.QuiverHome, Manifest: h.M, Blobs: h.Blobs}); err != nil {
+	if _, err := d.Desired(context.Background(), apply.Env{Paths: h.SB.Paths, Manifest: h.M, Blobs: h.Blobs}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -643,4 +645,52 @@ func TestConfigRemovalKeepsCommentsAndNeverEmptiesTheFile(t *testing.T) {
 			t.Fatalf("user's config after removal: %q", got)
 		}
 	})
+}
+
+// With XDG_CONFIG_HOME set (absolute), OpenCode reads $XDG_CONFIG_HOME/opencode, so the adapter detects,
+// writes and records its config there, never in ~/.config/opencode.
+func TestXDGConfigHome(t *testing.T) {
+	h := targettest.NewLayout(t, clienttest.LayoutXDG)
+	ocDir := targetkit.For(h.SB.Paths).OpenCodeConfigDir()
+	if want := filepath.Join(h.SB.Env["XDG_CONFIG_HOME"], "opencode"); ocDir != want || fsx.Within(h.SB.Paths.Home, ocDir) {
+		t.Fatalf("OpenCode config dir %s, want %s (outside the fake home)", ocDir, want)
+	}
+	h.Targets(manifest.TargetOpenCode)
+	h.SetInstructions(manifest.TargetOpenCode, "Be kind.\n")
+	h.Rev()
+
+	// ~/.config/opencode isn't where OpenCode looks now: it doesn't count as installed.
+	if err := os.MkdirAll(h.Home(".config/opencode"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if targetkit.Installed(manifest.TargetOpenCode, targetkit.For(h.SB.Paths), nil) {
+		t.Fatal("detected OpenCode from ~/.config/opencode although XDG_CONFIG_HOME is set")
+	}
+	h.Install("opencode")
+	if !targetkit.Installed(manifest.TargetOpenCode, targetkit.For(h.SB.Paths), nil) {
+		t.Fatal("OpenCode in $XDG_CONFIG_HOME/opencode not detected")
+	}
+	h.SB.WriteFile(t, filepath.Join(ocDir, "opencode.json"), "{\"theme\": \"dark\"}\n")
+
+	h.Sync()
+	got := h.SB.ReadFile(t, filepath.Join(ocDir, "opencode.json"))
+	rendered := filepath.Join(h.SB.Paths.Rendered(), "opencode.md")
+	if !strings.Contains(got, rendered) || !strings.Contains(got, "dark") {
+		t.Fatalf("opencode.json in XDG_CONFIG_HOME:\n%s", got)
+	}
+	if _, err := os.Stat(h.Home(".config/opencode/opencode.json")); !os.IsNotExist(err) {
+		t.Fatal("wrote ~/.config/opencode/opencode.json although XDG_CONFIG_HOME is set")
+	}
+	recorded := false
+	for _, it := range h.State().Items {
+		if it.Path == filepath.Join(ocDir, "opencode.json") {
+			recorded = true
+		}
+	}
+	if !recorded {
+		t.Fatal("the XDG opencode.json isn't recorded in state.json")
+	}
+	if p := h.Plan(); p.Pending() {
+		t.Fatalf("second plan not clean: %v", targettest.Actions(p))
+	}
 }

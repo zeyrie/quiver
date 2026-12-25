@@ -32,7 +32,7 @@ func (c customTarget) Editors(apply.Env) []apply.ConfigEditor { return c.editors
 // rootedTarget is customTarget with the fake target's root (~/.fake), so item paths from h.p work.
 type rootedTarget struct{ customTarget }
 
-func (r rootedTarget) Roots(env apply.Env) []string { return []string{applytest.Root(env.Home)} }
+func (r rootedTarget) Roots(env apply.Env) []string { return []string{applytest.Root(env.Paths.Home)} }
 
 // nilDeleteEditor is a buggy config editor: when a delete leaves the document empty, it returns zero bytes
 // instead of the format's empty document.

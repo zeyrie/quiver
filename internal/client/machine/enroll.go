@@ -64,7 +64,7 @@ func (d *Deps) Enroll(ctx context.Context, o EnrollOptions) (config.Config, erro
 	}
 	// Refuse whenever there's an enrollment, even a broken one (token missing): enrolling again would replace
 	// the machine key the server knows. unenroll first.
-	if cfg, err := config.Load(d.Paths.Config()); err == nil && cfg.Enrolled() {
+	if cfg, err := config.Load(d.Paths.ConfigFile()); err == nil && cfg.Enrolled() {
 		return cfg, ErrAlreadyEnrolled
 	} else if err != nil && !errors.Is(err, config.ErrNotFound) {
 		return config.Config{}, err
@@ -140,7 +140,7 @@ func (d *Deps) Enroll(ctx context.Context, o EnrollOptions) (config.Config, erro
 			ServerURL: c.BaseURL(), MachineID: r.MachineID, Label: o.Label, Profile: o.Profile,
 			Account: r.Account.Username, AccountName: r.Account.DisplayName,
 		}
-		if err := config.Save(d.Paths.Config(), cfg); err != nil {
+		if err := config.Save(d.Paths.ConfigFile(), cfg); err != nil {
 			_ = d.Keychain.Delete(keychain.AccountMachineToken)
 			return config.Config{}, err
 		}
@@ -161,7 +161,7 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 	out := &UnenrollResult{}
 	if !keepFiles {
 		e := d.engine()
-		env := apply.Env{Home: d.Paths.Home, QuiverHome: d.Paths.QuiverHome, Manifest: &manifest.Manifest{}, Blobs: d.blobs()}
+		env := apply.Env{Paths: d.Paths, Manifest: &manifest.Manifest{}, Blobs: d.blobs()}
 		p, err := e.Plan(ctx, env, d.targets(), nil)
 		if err != nil {
 			return nil, err
@@ -182,7 +182,7 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 	if err := fsx.RemoveAll(d.Paths.Secrets()); err != nil {
 		errs = append(errs, err)
 	}
-	for _, p := range []string{d.Paths.Config(), d.Paths.Manifest()} {
+	for _, p := range []string{d.Paths.ConfigFile(), d.Paths.Manifest()} {
 		if err := removeIfExists(p); err != nil {
 			errs = append(errs, err)
 		}
@@ -214,7 +214,7 @@ type Status struct {
 // Status reads config, state and the cached manifest and plans against it. It doesn't contact the server.
 func (d *Deps) Status(ctx context.Context) (*Status, error) {
 	s := &Status{Keychain: d.Keychain.Kind()}
-	cfg, err := config.Load(d.Paths.Config())
+	cfg, err := config.Load(d.Paths.ConfigFile())
 	if err != nil && !errors.Is(err, config.ErrNotFound) {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (d *Deps) Status(ctx context.Context) (*Status, error) {
 	if _, err := d.Keychain.Get(keychain.AccountMachineToken); err == nil {
 		s.TokenPresent = true
 	}
-	st, err := apply.LoadState(d.Paths.State())
+	st, err := apply.LoadState(d.Paths.StateFile())
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +241,7 @@ func (d *Deps) Status(ctx context.Context) (*Status, error) {
 	} else {
 		s.Targets = dec
 	}
-	if fileExists(d.Paths.Store()) {
+	if fileExists(d.Paths.BlobStore()) {
 		if _, p, err := d.Plan(ctx, f, PlanOptions{}); err != nil {
 			s.PlanErr = err
 		} else {

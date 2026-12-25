@@ -19,8 +19,9 @@
                                               ▲ HTTPS, CLI uses qv_dev_…
              ┌────────────────────────────────┴───────────────────────────────────┐
              │ quiver (CLI + optional background agent) on each machine            │
-             │  ~/.quiver/  state.json (what it wrote), store/ (content by hash),  │
-             │              backups/, secrets/ (files with 600 permissions)        │
+             │  XDG dirs:   ~/.config/quiver (config.toml), ~/.local/share/quiver  │
+             │              (skills, secrets 600), ~/.local/state/quiver (state,   │
+             │              backups), ~/.cache/quiver (blobs by hash)              │
              │  Keychain:   machine private key, vault key, secrets                │
              │  Targets:    OpenCode │ Claude Code │ Codex │ ~/.agents             │
              │  Runs:       encrypt/decrypt secrets, fetches for sources           │
@@ -40,8 +41,8 @@ deployment.
 
 The server resolves a machine's profile (and its base profiles) into a **manifest**: a versioned,
 content-addressed description of everything that machine should have. The CLI fetches it, compares it with
-`~/.quiver/state.json` (what it applied last time) and the real files on disk, and applies the difference
-through **target adapters**. The manifest names content by SHA-256. The CLI downloads blobs it doesn't have.
+`state.json` (what it applied last time, in `~/.local/state/quiver`) and the real files on disk, and applies the
+difference through **target adapters**. The manifest names content by SHA-256. The CLI downloads blobs it doesn't have.
 Details are in [05](05-cli-and-sync.md).
 
 ```jsonc

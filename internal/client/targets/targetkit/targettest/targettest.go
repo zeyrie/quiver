@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,9 @@ import (
 	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/config"
 	"github.com/zeyrie/quiver/internal/client/manifest"
+	"github.com/zeyrie/quiver/internal/client/paths"
 	"github.com/zeyrie/quiver/internal/client/targets"
+	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 )
 
 // Harness is one fake machine: a sandbox home, a blob cache and the registry of real adapters.
@@ -41,14 +44,21 @@ type Harness struct {
 // New creates a harness with an empty manifest (revision 1, profile "personal").
 func New(t *testing.T) *Harness {
 	t.Helper()
-	sb := clienttest.New(t)
+	return NewLayout(t, clienttest.LayoutDefault)
+}
+
+// NewLayout is New with a sandbox layout (clienttest.LayoutXDG puts quiver's directories and OpenCode's
+// config under XDG directories outside the fake home).
+func NewLayout(t *testing.T, layout clienttest.Layout) *Harness {
+	t.Helper()
+	sb := clienttest.NewLayout(t, layout)
 	if err := sb.Paths.Ensure(); err != nil {
 		t.Fatal(err)
 	}
 	e := apply.New(sb.Paths)
 	e.Clock = clock.NewFake(time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC))
 	h := &Harness{
-		T: t, SB: sb, Blobs: blobcache.New(sb.Paths.Store()), E: e,
+		T: t, SB: sb, Blobs: blobcache.New(sb.Paths.BlobStore()), E: e,
 		M: &manifest.Manifest{Revision: 1, Profile: "personal"},
 	}
 	return h
@@ -56,6 +66,22 @@ func New(t *testing.T) *Harness {
 
 // Home is a path under the fake home.
 func (h *Harness) Home(rel string) string { return filepath.Join(h.SB.Paths.Home, rel) }
+
+// Rel turns one of quiver's own paths (the harness's sandbox keeps them under the fake home) into a path
+// relative to the fake home, for Read, Write, Exists and Link.
+func (h *Harness) Rel(abs string) string {
+	h.T.Helper()
+	rel, err := filepath.Rel(h.SB.Paths.Home, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		h.T.Fatalf("%s is not under the fake home %s", abs, h.SB.Paths.Home)
+	}
+	return rel
+}
+
+// RenderedOpenCode is quiver's rendered instructions file for OpenCode, relative to the fake home.
+func (h *Harness) RenderedOpenCode() string {
+	return h.Rel(filepath.Join(h.SB.Paths.Rendered(), "opencode.md"))
+}
 
 // AddSkill puts a skill tree in the blob cache and adds it to the manifest: files maps relative paths to
 // content (paths ending in .sh are executable).
@@ -136,7 +162,7 @@ func (h *Harness) Install(tool string) {
 	var dir string
 	switch tool {
 	case "opencode":
-		dir = h.Home(".config/opencode")
+		dir = targetkit.For(h.SB.Paths).OpenCodeConfigDir()
 	case "claude-code":
 		dir = h.Home(".claude")
 	case "codex":
@@ -155,7 +181,7 @@ func (h *Harness) Install(tool string) {
 func (h *Harness) SaveConfig() {
 	h.T.Helper()
 	cfg := config.Config{ServerURL: "https://quiver.example", MachineID: "m-status", Targets: h.Config}
-	if err := config.Save(h.SB.Paths.Config(), cfg); err != nil {
+	if err := config.Save(h.SB.Paths.ConfigFile(), cfg); err != nil {
 		h.T.Fatal(err)
 	}
 }
@@ -168,7 +194,7 @@ func (h *Harness) Decisions() []targets.Decision {
 	if lookPath == nil {
 		lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	}
-	return targets.Resolve(h.M, h.SB.Paths.Home, h.Config, lookPath)
+	return targets.Resolve(h.M, targetkit.For(h.SB.Paths), h.Config, lookPath)
 }
 
 // Plan computes the plan for the harness's manifest and machine state, using the resolved targets (or only
@@ -191,7 +217,7 @@ func (h *Harness) plan(only []string, enabled []string) *apply.Plan {
 		names = targets.Names(h.Decisions())
 	}
 	h.E.Only = only
-	env := apply.Env{Home: h.SB.Paths.Home, QuiverHome: h.SB.Paths.QuiverHome, Manifest: h.M, Blobs: h.Blobs}
+	env := apply.Env{Paths: h.SB.Paths, Manifest: h.M, Blobs: h.Blobs}
 	p, err := h.E.Plan(context.Background(), env, targets.All(), names)
 	if err != nil {
 		h.T.Fatal(err)
@@ -263,7 +289,7 @@ func (h *Harness) Link(rel string) (string, bool) {
 // State reads state.json.
 func (h *Harness) State() *apply.State {
 	h.T.Helper()
-	st, err := apply.LoadState(h.SB.Paths.State())
+	st, err := apply.LoadState(h.SB.Paths.StateFile())
 	if err != nil {
 		h.T.Fatal(err)
 	}
@@ -275,7 +301,7 @@ func (h *Harness) AllowAdopt() {
 	h.T.Helper()
 	st := h.State()
 	st.AdoptAllowed = true
-	if err := st.Save(h.SB.Paths.State(), true); err != nil {
+	if err := st.Save(h.SB.Paths.StateFile(), true); err != nil {
 		h.T.Fatal(err)
 	}
 }
@@ -294,11 +320,12 @@ func (h *Harness) Owner(rel string) string {
 // UpdateGolden is set with -update to rewrite testdata golden files.
 var UpdateGolden = flag.Bool("update", false, "rewrite the golden files")
 
-// Golden compares got with testdata/<name>, after replacing the sandbox home path with $HOME so the files
-// are stable across runs. With -update it rewrites the file.
+// Golden compares got with testdata/<name>, after replacing quiver's directories with $CONFIG, $DATA,
+// $STATE and $CACHE and the sandbox home with $HOME, so the files are stable across runs and sandbox
+// layouts. With -update it rewrites the file.
 func Golden(t *testing.T, h *Harness, name, got string) {
 	t.Helper()
-	got = strings.ReplaceAll(got, h.SB.Paths.Home, "$HOME")
+	got = Normalize(h.SB.Paths, got)
 	path := filepath.Join("testdata", name)
 	if *UpdateGolden {
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
@@ -316,4 +343,19 @@ func Golden(t *testing.T, h *Harness, name, got string) {
 	if got != string(want) {
 		t.Fatalf("%s:\n--- got ---\n%s\n--- want ---\n%s\n(re-run with -update to rewrite the golden file)", name, got, want)
 	}
+}
+
+// Normalize replaces quiver's directories in s with $CONFIG, $DATA, $STATE and $CACHE, and then the home
+// directory with $HOME. Longer paths are replaced first, so a directory inside another one keeps its own
+// placeholder; with QUIVER_HOME (one directory for all four) every path becomes $CONFIG.
+func Normalize(p paths.Paths, s string) string {
+	type pair struct{ dir, name string }
+	pairs := []pair{{p.ConfigDir, "$CONFIG"}, {p.DataDir, "$DATA"}, {p.StateDir, "$STATE"}, {p.CacheDir, "$CACHE"}}
+	sort.SliceStable(pairs, func(i, j int) bool { return len(pairs[i].dir) > len(pairs[j].dir) })
+	for _, pr := range pairs {
+		if pr.dir != "" {
+			s = strings.ReplaceAll(s, pr.dir, pr.name)
+		}
+	}
+	return strings.ReplaceAll(s, p.Home, "$HOME")
 }

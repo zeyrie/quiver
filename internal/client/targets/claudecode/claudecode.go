@@ -1,5 +1,5 @@
 // Package claudecode is the Claude Code target (docs/06-agent-targets.md). It places skill symlinks in
-// ~/.claude/skills/<id> → ~/.quiver/skills/<id> and writes the user-level rule file quiver owns,
+// ~/.claude/skills/<id> → ~/.local/share/quiver/skills/<id> and writes the user-level rule file quiver owns,
 // ~/.claude/rules/quiver.md. It never touches ~/.claude/CLAUDE.md or the user's other rule files.
 //
 // MCP servers (~/.claude.json) arrive with phase 4 (QVR-1); the adapter leaves them alone.
@@ -27,13 +27,13 @@ func (Target) Name() string { return Name }
 
 // Roots implements apply.Target: ~/.claude (skills and rules).
 func (Target) Roots(env apply.Env) []string {
-	return []string{targetkit.Paths{Home: env.Home}.ClaudeDir()}
+	return []string{targetkit.ForEnv(env).ClaudeDir()}
 }
 
 // Desired implements apply.Target: a skill symlink per skill and, when the manifest has fragments for
 // Claude Code, the rules file.
 func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
-	p := targetkit.Paths{Home: env.Home}
+	p := targetkit.ForEnv(env)
 	items := targetkit.SkillItems(targetkit.SkillLinks(env.Manifest, env, p.ClaudeSkills()))
 	// Instructions are part of the profile when the manifest has a key for this target: with no fragments
 	// the file is the header line only (quiver's placeholder). Without the key the file isn't desired.

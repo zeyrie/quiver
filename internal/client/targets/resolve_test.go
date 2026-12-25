@@ -36,15 +36,15 @@ func active(d []targets.Decision) []string {
 func TestRegistryAndDetection(t *testing.T) {
 	sb := clienttest.New(t)
 	home := sb.Paths.Home
-	d := targets.Resolve(&manifest.Manifest{Targets: []string{"opencode", "claude-code", "codex"}}, home, config.Targets{}, noBin)
+	d := targets.Resolve(&manifest.Manifest{Targets: []string{"opencode", "claude-code", "codex"}}, targetkit.Paths{Home: home}, config.Targets{}, noBin)
 	if got := active(d); !slices.Equal(got, []string{"store"}) {
 		t.Fatalf("nothing installed: active = %v", got)
 	}
 	// agents (~/.agents) isn't there either, and nothing that reads it is installed.
-	if targetkit.Installed("agents", home, noBin) {
+	if targetkit.Installed("agents", targetkit.Paths{Home: home}, noBin) {
 		t.Fatal("agents detected without ~/.agents or a tool that reads it")
 	}
-	if !targetkit.Installed("agents", home, anyBin) {
+	if !targetkit.Installed("agents", targetkit.Paths{Home: home}, anyBin) {
 		t.Fatal("agents not detected alongside a codex/opencode binary")
 	}
 	// Why: every tool target says it isn't installed.
@@ -62,33 +62,33 @@ func TestRegistryAndDetection(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if !targetkit.Installed("opencode", home, noBin) {
+	if !targetkit.Installed("opencode", targetkit.Paths{Home: home}, noBin) {
 		t.Fatal("opencode not detected from ~/.config/opencode")
 	}
 	// claude-code: ~/.claude directory, ~/.claude.json, or the claude binary.
 	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte("{}"), 0o644); err != nil { // #nosec G306 -- test
 		t.Fatal(err)
 	}
-	if !targetkit.Installed("claude-code", home, noBin) {
+	if !targetkit.Installed("claude-code", targetkit.Paths{Home: home}, noBin) {
 		t.Fatal("claude-code not detected from ~/.claude.json")
 	}
 	// codex: ~/.codex directory or the codex binary.
 	bin := anyBin
-	if targetkit.Installed("codex", home, noBin) {
+	if targetkit.Installed("codex", targetkit.Paths{Home: home}, noBin) {
 		t.Fatal("codex detected without ~/.codex or a binary")
 	}
-	if !targetkit.Installed("codex", home, bin) {
+	if !targetkit.Installed("codex", targetkit.Paths{Home: home}, bin) {
 		t.Fatal("codex not detected from its binary on PATH")
 	}
 	// opencode is installed in this home now, so agents counts as installed too (both tools read
 	// ~/.agents/skills). Before that, it needs ~/.agents or a binary.
-	if !targetkit.Installed("agents", home, noBin) {
+	if !targetkit.Installed("agents", targetkit.Paths{Home: home}, noBin) {
 		t.Fatal("agents not detected alongside an installed opencode")
 	}
 
 	// Now opencode and claude-code are installed, codex isn't; agents is implied by opencode being in
 	// the profile and installed.
-	d = targets.Resolve(&manifest.Manifest{Targets: []string{"opencode", "claude-code", "codex"}}, home, config.Targets{}, noBin)
+	d = targets.Resolve(&manifest.Manifest{Targets: []string{"opencode", "claude-code", "codex"}}, targetkit.Paths{Home: home}, config.Targets{}, noBin)
 	// Decisions come store first, then the manifest's canonical target order.
 	if got := active(d); !slices.Equal(got, []string{"store", "opencode", "claude-code", "agents"}) {
 		t.Fatalf("active = %v", got)
@@ -104,7 +104,7 @@ func TestOverrides(t *testing.T) {
 	m := &manifest.Manifest{Targets: []string{"opencode", "claude-code"}}
 	// enable: runs although not installed, but only when it's in the profile.
 	cfg := config.Targets{Enable: []string{"codex", "claude-code"}}
-	d := targets.Resolve(m, home, cfg, noBin)
+	d := targets.Resolve(m, targetkit.Paths{Home: home}, cfg, noBin)
 	byName := map[string]targets.Decision{}
 	for _, x := range d {
 		byName[x.Name] = x
@@ -122,7 +122,7 @@ func TestOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	d = targets.Resolve(m, home, config.Targets{Disable: []string{"opencode"}}, noBin)
+	d = targets.Resolve(m, targetkit.Paths{Home: home}, config.Targets{Disable: []string{"opencode"}}, noBin)
 	for _, x := range d {
 		if x.Name == "opencode" && (x.Active || !contains(x.Reason, "disable")) {
 			t.Fatalf("disabled opencode: %+v", x)
@@ -133,19 +133,19 @@ func TestOverrides(t *testing.T) {
 		}
 	}
 	// disable beats enable.
-	d = targets.Resolve(m, home, config.Targets{Enable: []string{"opencode"}, Disable: []string{"opencode"}}, noBin)
+	d = targets.Resolve(m, targetkit.Paths{Home: home}, config.Targets{Enable: []string{"opencode"}, Disable: []string{"opencode"}}, noBin)
 	for _, x := range d {
 		if x.Name == "opencode" && x.Active {
 			t.Fatalf("disable didn't win: %+v", x)
 		}
 	}
 	// None: the store alone.
-	d = targets.Resolve(&manifest.Manifest{}, home, config.Targets{}, noBin)
+	d = targets.Resolve(&manifest.Manifest{}, targetkit.Paths{Home: home}, config.Targets{}, noBin)
 	if got := active(d); !slices.Equal(got, []string{"store"}) {
 		t.Fatalf("empty manifest: active = %v", got)
 	}
 	// Unknown (non-agent) target names in the profile stay enabled as before (tests' fake target).
-	d = targets.Resolve(&manifest.Manifest{Targets: []string{"fake"}}, home, config.Targets{}, noBin)
+	d = targets.Resolve(&manifest.Manifest{Targets: []string{"fake"}}, targetkit.Paths{Home: home}, config.Targets{}, noBin)
 	if got := active(d); !slices.Equal(got, []string{"store", "fake"}) {
 		t.Fatalf("fake target: active = %v", got)
 	}
