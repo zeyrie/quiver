@@ -173,13 +173,14 @@ type pinger interface {
 }
 
 func routes(logger *slog.Logger, db pinger, requestIDs ids.Source, trusted []netip.Prefix, deps api.Deps, writeDeadlineFor time.Duration) http.Handler {
+	headers := securityHeaders{hsts: sendsHSTS(deps.PublicURL, deps.Dev)}
 	r := chi.NewRouter()
 	r.Use(
 		requestID(requestIDs),
 		logRequests(logger),
 		writeDeadline(writeDeadlineFor),
-		recoverPanics(logger, apiOr(api.WriteInternalError, plainError(http.StatusInternalServerError))),
-		securityHeaders,
+		recoverPanics(logger, headers, apiOr(api.WriteInternalError, plainError(http.StatusInternalServerError))),
+		headers.middleware,
 		warnUntrustedForwarding(logger, trusted),
 	)
 

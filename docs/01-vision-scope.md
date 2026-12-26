@@ -89,4 +89,4 @@ secrets are end-to-end encrypted (ADR-015).
 
 Decided on QVR-13 (2026-12-26): hosted on the owner's shared production server (Dokploy; ADR-014).
 Production `quiver.zeyrie.link` from `main`, a dev instance `quiver-dev.zeyrie.link` from `development`. Mail
-sender `quiver@zeyrie.link` through OpenShip ([10](10-self-hosting.md)).
+through OpenShip ([10](10-self-hosting.md)).

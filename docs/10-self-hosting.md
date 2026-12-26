@@ -34,7 +34,9 @@ replicas starting at once don't race. `quiver-server migrate` exists for running
 need the master key).
 
 **Health:** `GET /healthz` answers `ok` while the process runs; `GET /readyz` also pings the database. The image
-has no `HEALTHCHECK`, because it has no HTTP client to run one; use the platform's HTTP check if it has one.
+has no `HEALTHCHECK`: it has no HTTP client, so a container health check needs a `quiver-server` health check
+command, which is planned. Until then, use the platform's HTTP health check where it has one; where it only runs
+commands inside the container (as Docker Swarm does), leave the health check off.
 
 **Admin commands:** there's no shell in the image, so a "terminal into the container" that starts `sh` doesn't
 work. Run the binary directly in the running container instead, e.g.
@@ -55,8 +57,8 @@ The reference deployment uses Dokploy with separate build and deployment servers
   (`quiver-dev.zeyrie.link`) with its own database and master key, never real users or secrets. Each instance
   is one app and one Postgres service, with a single replica.
 - **Domain and TLS:** a Dokploy domain on container port 8080 with HTTPS and a Let's Encrypt certificate
-  (Traefik). Traefik should add HSTS ([Configuration](#configuration)). Changing the domain later means updating each machine's server
-  URL (`~/.config/quiver/config.toml`).
+  (Traefik). The server sends HSTS itself ([Configuration](#configuration)), so Traefik needs no extra
+  middleware. Changing the domain later means updating each machine's server URL (`~/.config/quiver/config.toml`).
 - **Postgres:** a Dokploy-managed Postgres 18 service on the same server, reachable only on Dokploy's internal
   network (no published port). `QUIVER_DATABASE_URL` uses its internal host name, e.g.
   `postgres://quiver:<password>@<postgres-app-name>:5432/quiver?sslmode=disable` (traffic stays on the
@@ -66,7 +68,8 @@ The reference deployment uses Dokploy with separate build and deployment servers
   on the dev instance either: it uses OpenShip like production.
 - **Secrets in the environment:** the master key and the OpenShip API key are set in Dokploy's environment by
   the owner, never committed or pasted into tickets or chat.
-- **Stop grace period:** Docker's default 10 s matches the server's shutdown budget ([Shutdown](#shutdown)).
+- **Stop grace period:** set the app's stop grace period to 15 s: Docker's default 10 s equals the server's whole
+  shutdown budget, with no margin ([Shutdown](#shutdown)).
 - **Backups:** Dokploy's scheduled Postgres backup to an off-server S3-compatible destination ([Backups](#backups)).
 
 ## Configuration
@@ -80,7 +83,7 @@ The reference deployment uses Dokploy with separate build and deployment servers
 | `QUIVER_OPENSHIP_API_KEY` | yes (production) | OpenShip sending API key for magic-link emails. Without it, `serve` refuses to start unless `QUIVER_DEV=1`, where magic links are written to the server log at info level instead. No SMTP (ADR-007) |
 | `QUIVER_OPENSHIP_BASE_URL` | no | OpenShip API, default `https://api.openship.io`. Must be https unless `QUIVER_DEV=1` |
 | `QUIVER_TRUSTED_PROXIES` | **yes behind a reverse proxy** | Comma-separated networks of reverse proxies whose `X-Forwarded-For` is believed. Behind Traefik/Dokploy set it to the proxy's Docker network, e.g. `QUIVER_TRUSTED_PROXIES=10.0.1.0/24` (`docker network inspect dokploy-network`, the `Subnet`). Without it every request seems to come from the proxy: per-network rate limits then apply to everyone at once and the session list shows the proxy's address. The server logs a warning once when it sees `X-Forwarded-For` from a private address without this setting |
-| `QUIVER_MASTER_KEY` or `QUIVER_MASTER_KEY_FILE` | yes | 32-byte key, base64. Wraps the per-user server-side keys that protect TOTP secrets ([08](08-security.md#two-key-systems)). It can't open users' secrets, which are end-to-end encrypted. Set exactly one. `migrate` runs without it. `serve` refuses to start if it can't unwrap the stored user keys (wrong key). A key file readable by other users (`mode & 0o004`) logs a warning at startup; restrict it to the server's user (`chmod 600`) |
+| `QUIVER_MASTER_KEY` or `QUIVER_MASTER_KEY_FILE` | yes | 32-byte key, base64. Wraps the per-user server-side keys that protect TOTP secrets ([08](08-security.md#two-key-systems)). It can't open users' secrets, which are end-to-end encrypted. Set exactly one. `migrate` runs without it. `serve` refuses to start if it can't unwrap the stored user keys (wrong key). A key file readable by other users (`mode & 0o004`) logs a warning at startup; restrict it to the server's user (`chmod 600`). In the image that user is `nonroot` (uid 65532): a mounted key file must be owned by, or at least readable by, uid 65532, or `serve` can't read it |
 | `QUIVER_LISTEN` | no | Default `:8080` |
 | `QUIVER_LOG_LEVEL` | no | `debug`, `info` (default), `warn` or `error` |
 | `QUIVER_LOG_FORMAT` | no | `json` (default) or `text` |
@@ -88,8 +91,11 @@ The reference deployment uses Dokploy with separate build and deployment servers
 
 The master key is a Dokploy secret env var, set once. `quiver-server admin gen-master-key` prints a new one.
 
-**HSTS:** the server doesn't send `Strict-Transport-Security` itself; the reverse proxy (Traefik/Dokploy) is expected
-to add it for TLS connections.
+**HSTS:** when `QUIVER_PUBLIC_URL` is `https` and `QUIVER_DEV` is off, every response carries
+`Strict-Transport-Security: max-age=31536000` (one year). It covers only the server's own host name: no
+`includeSubDomains`, because other services may share the parent domain, and no `preload`. Don't add HSTS at the
+reverse proxy as well. If the server ever moves off https, browsers that visited it keep refusing plain http for
+up to a year.
 
 ### Development mode (`QUIVER_DEV`)
 
@@ -105,9 +111,10 @@ Never use it in production.
 ## Shutdown
 
 On `SIGTERM` the server waits up to 6 s for in-flight HTTP requests, then up to 3 s for running background jobs, then
-up to 1 s for emails still being sent: 10 s total, matching Docker's default 10 s stop grace period. Emails still being
-sent after that are abandoned, with a warning that logs only how many were in flight. Raise `stop_grace_period` on the
-service for margin, or if you raise these timeouts or run long jobs.
+up to 1 s for emails still being sent: 10 s total. Emails still being sent after that are abandoned, with a warning
+that logs only how many were in flight. Docker's default stop grace period is also 10 s, after which it kills the
+process, so the budget has no margin: raise the service's stop grace period (`stop_grace_period`, or the platform's
+equivalent) to about 15 s, and further if you raise these timeouts or run long jobs.
 
 ## First run
 
@@ -134,7 +141,7 @@ Break-glass on the server: `admin login-link --username <name>` (10-minute sign-
 | Database | Dokploy scheduled Postgres backup, daily, 30-day retention | Off-server S3-compatible storage (same destination as other Dokploy backups) |
 | Master key | Once, by hand, when the key is created or rotated | Password manager + offline copy. **Never** in the same place as the database backups |
 | Vault passphrase and recovery key | Each user, at vault setup (and a new recovery key after each vault key rotation) | The user's own password manager and paper. The server operator never has them |
-| Export | `quiver-server admin export` (or console → Settings → Export, with step-up) | An encrypted archive of skills, instructions, profiles and source definitions (no secrets). Readable by hand: plain files inside the archive |
+| Export | `quiver-server admin export` (or console → Settings → Export, with step-up). **Not built yet** | An encrypted archive of skills, instructions, profiles and source definitions (no secrets). Readable by hand: plain files inside the archive |
 
 Database backups contain only ciphertext for secrets, so they reveal no values.
 

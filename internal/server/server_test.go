@@ -118,8 +118,9 @@ func TestReservedPathsAreNotTheConsole(t *testing.T) {
 func TestPanicsAreAnsweredAndLogged(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	h := requestID(&ids.Sequence{})(recoverPanics(logger, apiOr(api.WriteInternalError, plainError(500)))(
-		securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	headers := securityHeaders{hsts: true}
+	h := requestID(&ids.Sequence{})(recoverPanics(logger, headers, apiOr(api.WriteInternalError, plainError(500)))(
+		headers.middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Handler", "leak")
 			w.Header().Set("Set-Cookie", "session=partial")
 			panic("secret detail")
@@ -132,7 +133,7 @@ func TestPanicsAreAnsweredAndLogged(t *testing.T) {
 		t.Errorf("handler headers survived the panic: %v", rec.Header())
 	}
 	if rec.Header().Get("X-Request-ID") == "" || rec.Header().Get("Content-Security-Policy") == "" ||
-		rec.Header().Get("X-Frame-Options") != "DENY" {
+		rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("Strict-Transport-Security") != strictTransportSecurity {
 		t.Errorf("server headers lost after the panic: %v", rec.Header())
 	}
 	if !strings.Contains(logs.String(), "secret detail") {
@@ -145,7 +146,7 @@ func TestPanicsAreAnsweredAndLogged(t *testing.T) {
 func TestPanicAfterWriteAborts(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	h := recoverPanics(logger, plainError(500))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := recoverPanics(logger, securityHeaders{}, plainError(500))(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("partial"))
 		panic("late detail")
@@ -470,6 +471,40 @@ func TestContentSecurityPolicy(t *testing.T) {
 	}
 	if strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") {
 		t.Errorf("CSP allows inline code: %q", csp)
+	}
+}
+
+// HSTS is sent on every response when the public URL is https outside development, and never otherwise. The
+// routes are built as serve builds them, so this also checks the wiring.
+func TestStrictTransportSecurity(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	https, _ := url.Parse("https://quiver.example.com")
+	plain, _ := url.Parse("http://localhost:8080")
+	cases := map[string]struct {
+		publicURL *url.URL
+		dev       bool
+		want      string
+	}{
+		"https in production":      {https, false, "max-age=31536000"},
+		"https in development":     {https, true, ""},
+		"http in development":      {plain, true, ""},
+		"http outside development": {plain, false, ""},
+		"no public URL":            {nil, false, ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := routes(logger, fakeDB{}, &ids.Sequence{}, nil, api.Deps{Logger: logger, PublicURL: tc.publicURL, Dev: tc.dev}, writeTimeout)
+			for _, target := range []string{"/healthz", "/readyz", "/api/v1/meta", "/api/v1/nope", "/", "/skills"} {
+				rec := get(t, h, target)
+				values := rec.Header().Values("Strict-Transport-Security")
+				if tc.want == "" && len(values) != 0 {
+					t.Errorf("%s: Strict-Transport-Security %q, want none", target, values)
+				}
+				if tc.want != "" && (len(values) != 1 || values[0] != tc.want) {
+					t.Errorf("%s (%d): Strict-Transport-Security %q, want %q", target, rec.Code, values, tc.want)
+				}
+			}
+		})
 	}
 }
 

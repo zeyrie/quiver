@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -54,8 +55,9 @@ func logRequests(logger *slog.Logger) func(http.Handler) http.Handler {
 }
 
 // recoverPanics logs a panic with its stack and answers with respond, unless the handler wrote a response
-// already. In that case it aborts the connection (http.ErrAbortHandler) instead of corrupting the response.
-func recoverPanics(logger *slog.Logger, respond http.HandlerFunc) func(http.Handler) http.Handler {
+// already. In that case it aborts the connection (http.ErrAbortHandler) instead of corrupting the response. The
+// answer carries headers' security headers again, since the handler's headers are dropped.
+func recoverPanics(logger *slog.Logger, headers securityHeaders, respond http.HandlerFunc) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
@@ -75,7 +77,7 @@ func recoverPanics(logger *slog.Logger, respond http.HandlerFunc) func(http.Hand
 				}
 				h := ww.Header()
 				clear(h)
-				setSecurityHeaders(h)
+				headers.set(h)
 				if requestID != "" {
 					h.Set("X-Request-ID", requestID)
 				}
@@ -118,19 +120,38 @@ func warnUntrustedForwarding(logger *slog.Logger, trusted []netip.Prefix) func(h
 	}
 }
 
+// strictTransportSecurity is the HSTS policy: one year, this host only. No includeSubDomains (the parent domain may
+// serve other things over plain http) and no preload.
+const strictTransportSecurity = "max-age=31536000"
+
 // securityHeaders sets headers that are right for every response.
-func securityHeaders(next http.Handler) http.Handler {
+type securityHeaders struct {
+	// hsts adds Strict-Transport-Security (sendsHSTS).
+	hsts bool
+}
+
+// sendsHSTS reports whether responses carry Strict-Transport-Security: when the server is reached over https
+// (QUIVER_PUBLIC_URL) and isn't in development mode. Browsers ignore the header over plain http anyway; behind a
+// TLS-terminating proxy the server itself only sees http, so it goes by the public URL.
+func sendsHSTS(publicURL *url.URL, dev bool) bool {
+	return publicURL != nil && publicURL.Scheme == "https" && !dev
+}
+
+func (s securityHeaders) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setSecurityHeaders(w.Header())
+		s.set(w.Header())
 		next.ServeHTTP(w, r)
 	})
 }
 
-func setSecurityHeaders(h http.Header) {
+func (s securityHeaders) set(h http.Header) {
 	h.Set("Content-Security-Policy", contentSecurityPolicy)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Frame-Options", "DENY")
+	if s.hsts {
+		h.Set("Strict-Transport-Security", strictTransportSecurity)
+	}
 }
 
 // writeDeadline bounds how long a handler may take to write its response. It's best effort: a ResponseWriter that

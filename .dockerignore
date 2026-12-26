@@ -5,6 +5,7 @@
 .githooks
 .opencode
 .task
+api
 bin
 docs
 **/*.test

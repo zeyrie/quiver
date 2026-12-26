@@ -10,6 +10,9 @@
 # The console and Go stages run on the build machine's platform and cross-compile, so building for another
 # architecture (`--platform linux/amd64` on an arm64 Mac) needs no emulation.
 #
+# No BuildKit cache mounts: layer caching already reuses the module download and pnpm install while the lockfiles
+# don't change, and a cache mount would keep a Go build cache on the shared build server that only grows.
+#
 # Bases are pinned by tag and digest. To update one, change both (the digest of the multi-arch index).
 
 # --- console ------------------------------------------------------------------------------------------------
@@ -20,9 +23,10 @@ ENV CI=true
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN npx -y pnpm@${PNPM_VERSION} install --frozen-lockfile
+# dist/ arrives empty (.dockerignore). api/openapi.yaml isn't needed: the console's API types
+# (src/api/schema.d.ts) are generated and committed.
 COPY web/ ./
-COPY api/ /src/api/
-RUN rm -rf dist/assets dist/index.html && npx -y pnpm@${PNPM_VERSION} build
+RUN npx -y pnpm@${PNPM_VERSION} build
 
 # --- server -------------------------------------------------------------------------------------------------
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS server
@@ -51,7 +55,7 @@ ENV QUIVER_LISTEN=:8080
 EXPOSE 8080
 USER nonroot:nonroot
 # `serve` applies pending migrations under an advisory lock before it listens, so no separate migrate step is
-# needed. No HEALTHCHECK: the image has no HTTP client; point the platform's check at GET /healthz (liveness)
-# or GET /readyz (database reachable).
+# needed. No HEALTHCHECK yet: the image has no HTTP client, and a `quiver-server` health check command is planned.
+# Until then, use the platform's HTTP check on GET /healthz (liveness) or GET /readyz (database) where it has one.
 ENTRYPOINT ["/usr/local/bin/quiver-server"]
 CMD ["serve"]
