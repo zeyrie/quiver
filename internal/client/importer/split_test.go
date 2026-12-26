@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"math/rand"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -225,11 +226,30 @@ func TestSlugifyAndSuggestProfile(t *testing.T) {
 			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
 		}
 	}
-	// A hostname that gives nothing usable suggests "imported", never "main": every account has main from
-	// sign-up and an import grant can only create a new profile (ADR-017), so "main" would always be refused.
-	for in, want := range map[string]string{"Ann's MacBook.local": "anns-macbook", "build-01.example.com": "build-01", "": "imported"} {
+	// A hostname that gives nothing usable suggests "imported-" plus four random lowercase base32 characters
+	// (a-z2-7), never "main": every account has main from sign-up and an import grant can only create a new
+	// profile (ADR-017), so "main" would always be refused. The random suffix keeps two machines from colliding.
+	for in, want := range map[string]string{"Ann's MacBook.local": "anns-macbook", "build-01.example.com": "build-01"} {
 		if got := SuggestProfile(in); got != want {
 			t.Errorf("SuggestProfile(%q) = %q, want %q", in, got, want)
 		}
+	}
+	fallback := regexp.MustCompile(`^imported-[a-z2-7]{4}$`)
+	for _, host := range []string{"", "   ", "fragment"} {
+		got := SuggestProfile(host)
+		if !fallback.MatchString(got) || !manifest.ValidSkillID(got) {
+			t.Errorf("SuggestProfile(%q) = %q, want imported- and four chars of a-z2-7 (a valid slug)", host, got)
+		}
+	}
+	// The random suffix comes from the source it is given, and two fallbacks differ (across a few draws).
+	if got := suggestProfile("", func(n int) string { return strings.Repeat("a", n) }); got != "imported-aaaa" {
+		t.Errorf("suggestProfile with a fixed suffix = %q, want imported-aaaa", got)
+	}
+	seen := map[string]bool{}
+	for range 20 {
+		seen[SuggestProfile("")] = true
+	}
+	if len(seen) < 2 {
+		t.Errorf("20 fallbacks gave one value (%v); the suffix isn't random", seen)
 	}
 }

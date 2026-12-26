@@ -116,9 +116,10 @@ POST   /api/v1/enrollments/{id}/deny       console
 GET    /api/v1/machines                    list with status, last seen, revision, drift summary
 GET    /api/v1/machines/{id}               one machine
 PATCH  /api/v1/machines/{id}               {label?, profile?} (active machines only)
-POST   /api/v1/machines/{id}/revoke        {reason?} (needs TOTP step-up) → the machine; idempotent. Later (QVR-16) also
-                                           deletes its vault seal and returns the secrets it received and its vault
-                                           generation, for rotation
+POST   /api/v1/machines/{id}/revoke        {reason?} (needs TOTP step-up) → the machine; idempotent; its open import
+                                           grant ends with it (counted in machine.revoked's grants_revoked). Later
+                                           (QVR-16) also deletes its vault seal and returns the secrets it received and
+                                           its vault generation, for rotation
 GET    /api/v1/machines/me                 machine: {machine, account:{username, display_name}}
 GET    /api/v1/machines/me/manifest        machine: resolved manifest; supports If-None-Match (ETag = revision, 304)
 POST   /api/v1/machines/me/report          machine: {applied_revision, cli_version, doctor:{drift, conflicts, skipped,
@@ -127,7 +128,7 @@ POST   /api/v1/machines/me/report          machine: {applied_revision, cli_versi
                                            how many plain-text secrets it found in agent config files (a count only, never
                                            locations or values); a sync leaves it out (null)
 DELETE /api/v1/machines/me                 machine: revoke itself (quiver unenroll) → 204; the token stops at once;
-                                           machine.revoked with reason unenrolled
+                                           machine.revoked with reason unenrolled; its open import grant ends with it
 GET    /api/v1/machines/me/secrets         machine: ciphertext of the secrets granted to it and referenced by its manifest:
                                            [{name, version, ciphertext, wrapped_dek, vault_generation}]. Recorded in secret_deliveries
 POST   /api/v1/machines/me/vault/request   machine: ask for the vault key (shows up in GET /vault/requests)
@@ -141,7 +142,8 @@ that asked for the grant and only to the profile the grant names (anything else 
 (per network unless noted): enroll 10/hour, poll 120/minute, claim 30 per 15 minutes and 20 per 15 minutes per user.
 Machines unused for 90 days are revoked by a daily job (`machine.revoked` with reason `inactive`). A machine
 revoking itself (`DELETE /api/v1/machines/me`, called by `quiver unenroll`) uses reason `unenrolled`, with the
-machine as the event's actor.
+machine as the event's actor. Any revoke ends the machine's open import grants; the event counts them in
+`grants_revoked` (no separate `grant.revoked` events).
 
 #### Machine grants
 

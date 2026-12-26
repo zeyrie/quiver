@@ -584,7 +584,7 @@ func TestMachineRevokesItself(t *testing.T) {
 	tok := e.enrolled(b, "personal")
 	other := e.enrolled(b, "personal")
 
-	// Only a signed-in user's browser session can't use it: a machine endpoint needs a bearer token.
+	// A browser session can't use it: a machine endpoint needs a bearer token.
 	expectProblem(t, b.do("DELETE", "/machines/me", ""), 401, "unauthorized")
 	// An import grant's token (qv_pat_) is refused before the handler: machines-vs-tokens are checked by access.
 	_, grantTok := e.grantToken(b, secret, tok.Token, "imported")

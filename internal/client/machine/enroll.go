@@ -205,6 +205,13 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 	return out, errors.Join(errs...)
 }
 
+// Enrolled reports whether this machine has an enrollment: a config.toml that is enrolled. A missing token in
+// the keychain still counts (the machine may be active on the server).
+func (d *Deps) Enrolled() bool {
+	cfg, err := config.Load(d.Paths.ConfigFile())
+	return err == nil && cfg.Enrolled()
+}
+
 // revokeOnServer tells the server this machine revoked itself (DELETE /machines/me), before its token is wiped:
 // Revoked when the server revoked it now, AlreadyRevoked when it had revoked it already (both true); NotEnrolled
 // when there was no enrollment to revoke (nothing to tell the server); else RevokeErr says why not (offline, an

@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -489,11 +490,30 @@ func setItems(ctx context.Context, lib Library, profile string, drop map[string]
 	}
 }
 
-// SuggestProfile turns a hostname into a profile slug ("Ann's MacBook.local" → "anns-macbook"), or "imported"
-// when the hostname gives nothing usable. It never suggests "main": every account has main from sign-up
-// (QVR-12), and an import grant can only create a new profile or reuse one an earlier import from this
-// machine created (ADR-017), so "main" would always be refused.
+// SuggestProfile turns a hostname into a profile slug ("Ann's MacBook.local" → "anns-macbook"), or "imported-"
+// and four random characters (a-z2-7) when the hostname gives nothing usable, so two machines that suggest it
+// don't collide (409 profile_exists). It never suggests "main": every account has main from sign-up (QVR-12),
+// and an import grant can only create a new profile or reuse one an earlier import from this machine created
+// (ADR-017), so "main" would always be refused.
 func SuggestProfile(hostname string) string {
+	return suggestProfile(hostname, cryptoRandText)
+}
+
+// cryptoRandText returns n random characters from the lowercase base32 alphabet (a-z2-7), for a slug suffix.
+func cryptoRandText(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz234567"
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
+}
+
+// suggestProfile is SuggestProfile with the random source passed in, so tests can make the fallback exact.
+func suggestProfile(hostname string, random func(n int) string) string {
 	h := strings.ToLower(hostname)
 	h = strings.TrimSuffix(h, ".local")
 	if i := strings.IndexByte(h, '.'); i > 0 {
@@ -502,7 +522,7 @@ func SuggestProfile(hostname string) string {
 	h = strings.ReplaceAll(h, "'", "")
 	s := Slugify(h)
 	if s == "fragment" || len(s) > 64 {
-		return "imported"
+		return "imported-" + random(4)
 	}
 	return s
 }

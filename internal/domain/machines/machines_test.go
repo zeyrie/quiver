@@ -482,6 +482,10 @@ func TestRevokeSelf(t *testing.T) {
 		t.Fatalf("%d machine.revoked events after refused calls, want 0", n)
 	}
 
+	grantsBefore := e.grantStatus(ctx, grantTok)
+	if grantsBefore != "issued" {
+		t.Fatalf("grant status before RevokeSelf = %q, want issued", grantsBefore)
+	}
 	// The machine revokes itself.
 	if err := e.svc.RevokeSelf(ctx, mActor); err != nil {
 		t.Fatalf("RevokeSelf: %v", err)
@@ -492,6 +496,19 @@ func TestRevokeSelf(t *testing.T) {
 	}
 	if m.Status != "revoked" || m.RevokeReason != machines.ReasonUnenrolled || m.RevokedAt == nil || m.RevokeNote != "" {
 		t.Errorf("self-revoked machine = %+v, want revoked, reason unenrolled, revoked_at set, no note", m)
+	}
+	// The open import grant ends with the machine: its row is revoked, and the one machine.revoked event says
+	// how many grants it took with it (no separate grant.revoked events).
+	if st := e.grantStatus(ctx, grantTok); st != "revoked" {
+		t.Errorf("grant status after RevokeSelf = %q, want revoked", st)
+	}
+	var grantsRevoked int
+	if err := e.f.Store.Pool.QueryRow(ctx, `SELECT (data->>'grants_revoked')::int FROM events WHERE kind = $1 AND subject_id = $2`,
+		machines.EventMachineRevoked, enrolled.MachineID).Scan(&grantsRevoked); err != nil {
+		t.Fatalf("grants_revoked in the machine.revoked event: %v", err)
+	}
+	if grantsRevoked != 1 {
+		t.Errorf("machine.revoked event grants_revoked = %d, want 1", grantsRevoked)
 	}
 	// One machine.revoked event, with the machine as its actor and reason unenrolled.
 	if n := e.countEvents(ctx, "kind = $1 AND subject_id = $2", machines.EventMachineRevoked, enrolled.MachineID); n != 1 {

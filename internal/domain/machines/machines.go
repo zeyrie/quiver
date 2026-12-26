@@ -320,6 +320,13 @@ func (s *Service) revoke(ctx context.Context, tx store.Tx, a actor.Actor, m db.M
 	}); err != nil {
 		return apperr.Internal(err)
 	}
+	// A revoked machine keeps no open import grant: its token is refused anyway (the machine isn't active),
+	// but the grant ends with the machine. One machine.revoked event carries the count, not one grant.revoked per
+	// grant.
+	grants, err := tx.Queries().RevokeOpenMachineGrants(ctx, db.RevokeOpenMachineGrantsParams{OwnerID: m.OwnerID, MachineID: m.ID, Now: now})
+	if err != nil {
+		return apperr.Internal(err)
+	}
 	// TODO(QVR-16): OnRevoke deletes the machine's vault seal and collects the secrets it downloaded
 	// (secret_deliveries) and its vault generation, for the "rotate these" report the revoke answer returns.
 	if s.o.OnRevoke != nil {
@@ -335,6 +342,9 @@ func (s *Service) revoke(ctx context.Context, tx store.Tx, a actor.Actor, m db.M
 	}
 	if reason == ReasonInactive {
 		data["last_seen_at"] = m.LastSeenAt
+	}
+	if len(grants) > 0 {
+		data["grants_revoked"] = len(grants)
 	}
 	return s.emit(ctx, tx, m.OwnerID, eventActor(a), EventMachineRevoked, subjectMachine, m.ID, data)
 }
