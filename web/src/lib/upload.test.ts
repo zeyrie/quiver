@@ -42,6 +42,36 @@ describe('filesFromFolder', () => {
     await expect(filesFromFolder(atLimit)).rejects.toThrow('a file was read')
   })
 
+  it('ignored files (.DS_Store, __MACOSX/) do not count toward the count, per-file or total limits', async () => {
+    // A File whose size is faked (the bytes stay empty, so reading it is cheap).
+    const sized = (path: string, size: number): File => {
+      const file = fakeFile(path, '')
+      Object.defineProperty(file, 'size', { value: size })
+      return file
+    }
+    // 1001 files, 2 of them ignored: 999 included, so within the 1000-file limit.
+    const many = Array.from({ length: 999 }, (_, i) => fakeFile(`s/f${i}.txt`, 'x'))
+    many.push(sized('s/.DS_Store', 1), sized('s/__MACOSX/._f0.txt', 1))
+    const { files } = await filesFromFolder(many)
+    expect(files).toHaveLength(1001)
+    expect(files.filter((f) => f.include)).toHaveLength(999)
+
+    // An oversized ignored file is fine.
+    const { files: withOversizedIgnored } = await filesFromFolder([
+      fakeFile('s/SKILL.md', 'skill'),
+      sized('s/.DS_Store', 5 * 1024 * 1024 + 1),
+      sized('s/__MACOSX/._SKILL.md', 5 * 1024 * 1024 + 1),
+    ])
+    expect(withOversizedIgnored.filter((f) => f.include)).toHaveLength(1)
+
+    // Ignored files don't count toward the 50 MB total either: 10 x 5 MB included (exactly 50 MB) plus a 5 MB
+    // ignored file would be 55 MB if it counted.
+    const atLimit = Array.from({ length: 10 }, (_, i) => sized(`s/f${i}.bin`, 5 * 1024 * 1024))
+    atLimit.push(sized('s/.DS_Store', 5 * 1024 * 1024))
+    const { files: atLimitFiles } = await filesFromFolder(atLimit)
+    expect(atLimitFiles.filter((f) => f.include)).toHaveLength(10)
+  })
+
   it('leaves .DS_Store and __MACOSX/ unchecked instead of dropping them', async () => {
     const { files } = await filesFromFolder([
       fakeFile('my-skill/SKILL.md', 'skill'),

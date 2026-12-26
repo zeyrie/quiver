@@ -35,16 +35,10 @@ export const MAX_FILES = 1000
  */
 export async function filesFromFolder(fileList: FileList | File[]): Promise<FolderUpload> {
   const files = Array.from(fileList)
-  if (files.length > MAX_FILES) throw new Error('More than 1000 files.')
-  let total = 0
-  for (const file of files) {
-    if (file.size > MAX_FILE_BYTES) throw new Error(`A file is over 5 MB: ${file.name}.`)
-    total += file.size
-  }
-  if (total > MAX_SKILL_BYTES) throw new Error('The skill is over 50 MB.')
-  const out: UploadFile[] = []
+  // Paths and which files are included (ignored ones, such as .DS_Store and __MACOSX/, start unchecked) are known
+  // before anything is read.
   let folderName = ''
-  for (const file of files) {
+  const planned = files.map((file) => {
     const relative = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name
     const parts = relative.split('/').filter((p) => p !== '')
     if (parts.length > 1) {
@@ -52,8 +46,23 @@ export async function filesFromFolder(fileList: FileList | File[]): Promise<Fold
       parts.shift()
     }
     const path = parts.join('/')
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    out.push({ path, bytes, include: !isIgnoredUploadPath(path) })
+    return { file, path, include: !isIgnoredUploadPath(path) }
+  })
+  // The server's limits (docs/04-api.md#skills: 5 MB per file, 50 MB per skill, 1000 files) count only the files
+  // that are uploaded; ignored files don't count toward them. Checked before any file is read, so a huge folder
+  // isn't loaded into memory only to be refused. The server stays the authority.
+  const included = planned.filter((p) => p.include)
+  if (included.length > MAX_FILES) throw new Error('More than 1000 files.')
+  let total = 0
+  for (const p of included) {
+    if (p.file.size > MAX_FILE_BYTES) throw new Error(`A file is over 5 MB: ${p.file.name}.`)
+    total += p.file.size
+  }
+  if (total > MAX_SKILL_BYTES) throw new Error('The skill is over 50 MB.')
+  const out: UploadFile[] = []
+  for (const p of planned) {
+    const bytes = new Uint8Array(await p.file.arrayBuffer())
+    out.push({ path: p.path, bytes, include: p.include })
   }
   out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   return { folderName, files: out }
