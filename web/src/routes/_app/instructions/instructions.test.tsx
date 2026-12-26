@@ -63,19 +63,19 @@ function profile(o: Record<string, unknown> = {}) {
 }
 
 describe('instructions list', () => {
-  it('lists fragments with badges, size and version, and moves one down with a PATCH then a refetch', async () => {
+  it('lists fragments with badges, size and version, and moves one down with one PUT of the whole order, then a refetch', async () => {
     let order = [
       fragment({ slug: 'first', title: 'First rules', targets: null, position: 0, current_version: 3, size: 1536 }),
       fragment({ slug: 'second', title: 'Second rules', targets: ['claude-code'], position: 1000, size: 20 }),
+      fragment({ slug: 'third', title: 'Third rules', targets: ['codex'], position: 2000 }),
     ]
     const mock = mockApi({
       'GET /api/v1/instructions': () => json({ instructions: order }),
-      'PATCH /api/v1/instructions/:slug': ({ params, json: read }) => {
-        const body = read()
-        order = order
-          .map((f) => (f.slug === params.slug ? { ...f, position: body.position as number } : f))
-          .sort((a, b) => a.position - b.position)
-        return json({ instruction: order.find((f) => f.slug === params.slug) })
+      'PUT /api/v1/instructions/order': ({ json: read }) => {
+        const slugs = read().slugs as string[]
+        const positions = order.map((f) => f.position)
+        order = slugs.map((slug, i) => ({ ...order.find((f) => f.slug === slug)!, position: positions[i] }))
+        return json({ instructions: order })
       },
     })
     const { user } = renderApp('/instructions')
@@ -89,19 +89,25 @@ describe('instructions list', () => {
     const listGets = () => mock.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/instructions').length
     const before = listGets()
     await user.click(screen.getByRole('button', { name: 'Move First rules down' }))
-    await waitFor(() => {
-      const patch = mock.calls.find((c) => c.method === 'PATCH')
-      expect(patch).toBeTruthy()
-      expect(patch!.path).toBe('/api/v1/instructions/first')
-      expect(JSON.parse(patch!.text)).toEqual({ position: 2000 })
-    })
-    await waitFor(() => expect(listGets()).toBeGreaterThan(before))
     expect(await screen.findByText('Order saved')).toBeTruthy()
+    await waitFor(() => expect(listGets()).toBeGreaterThan(before))
+    // One request (StrictMode included), with the whole new order; no PATCH.
+    const puts = mock.calls.filter((c) => c.method === 'PUT')
+    expect(puts).toHaveLength(1)
+    expect(puts[0].path).toBe('/api/v1/instructions/order')
+    expect(JSON.parse(puts[0].text)).toEqual({ slugs: ['second', 'first', 'third'] })
+    expect(mock.calls.some((c) => c.method === 'PATCH')).toBe(false)
+    // The table shows the new order.
+    await waitFor(() =>
+      expect(screen.getAllByRole('link', { name: /rules$/ }).map((l) => l.textContent)).toEqual([
+        'Second rules',
+        'First rules',
+        'Third rules',
+      ]),
+    )
   })
 
-  it('with "Show archived" on, a move renumbers only the non-archived fragments', async () => {
-    // All positions 0, an archived fragment between the two others: a renumber would touch it (409
-    // instruction_archived) if it were part of the list.
+  it('with "Show archived" on, a move sends only the non-archived fragments', async () => {
     const rows = [
       fragment({ slug: 'first', title: 'First rules', position: 0 }),
       fragment({ slug: 'old', title: 'Old rules', position: 0, archived_at: '2026-01-02T00:00:00Z' }),
@@ -109,8 +115,7 @@ describe('instructions list', () => {
     ]
     const mock = mockApi({
       'GET /api/v1/instructions': () => json({ instructions: rows }),
-      'PATCH /api/v1/instructions/:slug': ({ params, json: read }) =>
-        json({ instruction: { ...rows.find((r) => r.slug === params.slug), position: read().position } }),
+      'PUT /api/v1/instructions/order': () => json({ instructions: [rows[2], rows[0]] }),
     })
     const { user } = renderApp('/instructions?archived=true')
     expect(await screen.findByRole('link', { name: 'First rules' })).toBeTruthy()
@@ -120,13 +125,97 @@ describe('instructions list', () => {
     expect((screen.getByRole('button', { name: 'Move Old rules down' }) as HTMLButtonElement).disabled).toBe(true)
 
     await user.click(screen.getByRole('button', { name: 'Move First rules down' }))
-    await waitFor(() => expect(mock.calls.some((c) => c.method === 'PATCH')).toBe(true))
-    const patches = mock.calls.filter((c) => c.method === 'PATCH').map((c) => ({ path: c.path, body: JSON.parse(c.text) }))
-    // first moves after third in the non-archived list: third stays at 0 and first gets 1000; old is never
-    // patched (a renumber over all three rows would have sent it, and the server would answer 409).
-    expect(patches).toEqual([{ path: '/api/v1/instructions/first', body: { position: 1000 } }])
-    expect(patches.some((p) => p.path.endsWith('/old'))).toBe(false)
     expect(await screen.findByText('Order saved')).toBeTruthy()
+    const puts = mock.calls.filter((c) => c.method === 'PUT').map((c) => JSON.parse(c.text))
+    // first moves after third in the non-archived list; the archived one isn't part of the order.
+    expect(puts).toEqual([{ slugs: ['third', 'first'] }])
+  })
+
+  it('on a 409 stale_order, says the list changed and shows the reloaded list', async () => {
+    let order = [
+      fragment({ slug: 'first', title: 'First rules', position: 0 }),
+      fragment({ slug: 'second', title: 'Second rules', position: 1000 }),
+    ]
+    const mock = mockApi({
+      'GET /api/v1/instructions': () => json({ instructions: order }),
+      'PUT /api/v1/instructions/order': () => {
+        // Someone else added a fragment meanwhile.
+        order = [...order, fragment({ slug: 'added', title: 'Added rules', position: 2000 })]
+        return problem(409, 'stale_order', 'the instruction fragments changed since the list was read (missing "added")')
+      },
+    })
+    const { user } = renderApp('/instructions')
+    expect(await screen.findByRole('link', { name: 'First rules' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Move Second rules up' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe(
+      'The list of fragments changed since it loaded, so the order wasn’t saved. It has been reloaded: check it and move again.',
+    )
+    expect(await screen.findByRole('link', { name: 'Added rules' })).toBeTruthy()
+    expect(screen.queryByText('Order saved')).toBeNull()
+    expect(mock.calls.filter((c) => c.method === 'PUT')).toHaveLength(1)
+    // The next move starts from the reloaded list and clears the message.
+    mock.calls.length = 0
+    await user.click(screen.getByRole('button', { name: 'Move Added rules up' }))
+    await waitFor(() => expect(mock.calls.some((c) => c.method === 'PUT')).toBe(true))
+    expect(JSON.parse(mock.calls.find((c) => c.method === 'PUT')!.text)).toEqual({ slugs: ['first', 'added', 'second'] })
+  })
+
+  it('keeps the move buttons disabled after a 409 until the reloaded list has arrived', async () => {
+    let order = [
+      fragment({ slug: 'first', title: 'First rules', position: 0 }),
+      fragment({ slug: 'second', title: 'Second rules', position: 1000 }),
+    ]
+    let releaseReload: () => void = () => {}
+    let holdGets = false
+    const mock = mockApi({
+      'GET /api/v1/instructions': async () => {
+        if (holdGets) await new Promise<void>((resolve) => (releaseReload = resolve))
+        return json({ instructions: order })
+      },
+      'PUT /api/v1/instructions/order': () => {
+        order = [...order, fragment({ slug: 'added', title: 'Added rules', position: 2000 })]
+        holdGets = true
+        return problem(409, 'stale_order', 'the instruction fragments changed since the list was read (missing "added")')
+      },
+    })
+    const { user } = renderApp('/instructions')
+    expect(await screen.findByRole('link', { name: 'First rules' })).toBeTruthy()
+    const down = () => screen.getByRole('button', { name: 'Move First rules down' }) as HTMLButtonElement
+    await user.click(down())
+    // The PUT has failed and the reload is on its way, but hasn't arrived: the buttons stay disabled, and the
+    // message that says the list was reloaded isn't shown yet.
+    await waitFor(() => expect(mock.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/instructions').length).toBeGreaterThan(1))
+    expect(down().disabled).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Added rules' })).toBeNull()
+
+    holdGets = false
+    releaseReload()
+    expect(await screen.findByRole('link', { name: 'Added rules' })).toBeTruthy()
+    await waitFor(() => expect(down().disabled).toBe(false))
+    expect((await screen.findByRole('alert')).textContent).toContain('It has been reloaded')
+  })
+
+  it('shows any other error from the server and refetches the list', async () => {
+    const mock = mockApi({
+      'GET /api/v1/instructions': () =>
+        json({
+          instructions: [
+            fragment({ slug: 'first', title: 'First rules', position: 0 }),
+            fragment({ slug: 'second', title: 'Second rules', position: 1000 }),
+          ],
+        }),
+      'PUT /api/v1/instructions/order': () => problem(403, 'forbidden', 'this token needs the library:write scope'),
+    })
+    const { user } = renderApp('/instructions')
+    expect(await screen.findByRole('link', { name: 'First rules' })).toBeTruthy()
+    const listGets = () => mock.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/instructions').length
+    const before = listGets()
+    await user.click(screen.getByRole('button', { name: 'Move First rules down' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('this token needs the library:write scope')
+    await waitFor(() => expect(listGets()).toBeGreaterThan(before))
   })
 })
 

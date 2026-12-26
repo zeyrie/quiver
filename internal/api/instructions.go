@@ -79,6 +79,18 @@ func (h apiHandlers) registerInstructions(api huma.API) {
 		Tags:          []string{"Library"},
 		DefaultStatus: http.StatusCreated,
 	}), h.createInstruction)
+	// The static path /instructions/order sits next to /instructions/{slug}: chi tries the static segment first and
+	// falls back to {slug} for the other methods, so a fragment called "order" still works with GET, PATCH and
+	// DELETE. A future PUT /instructions/{slug} would collide with this route; reserve the slug "order" first.
+	huma.Register(api, libraryOp(huma.Operation{
+		OperationID: "reorder-instructions",
+		Method:      http.MethodPut,
+		Path:        "/instructions/order",
+		Summary:     "Reorder instruction fragments",
+		Description: "slugs is the full new order of the active (non-archived) fragments, each exactly once. Applied in one transaction: one event, and one new revision for each profile whose rendered instructions change. A list already in the current order changes nothing. A list that isn't exactly the active fragments (one missing, or an archived or unknown slug) answers 409 stale_order; a malformed or repeated slug answers 422. Answers the active fragments in their new order.",
+		Tags:        []string{"Library"},
+		Errors:      []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity},
+	}), h.reorderInstructions)
 	huma.Register(api, libraryOp(huma.Operation{
 		OperationID: "get-instruction",
 		Method:      http.MethodGet,
@@ -150,6 +162,29 @@ func (h apiHandlers) listInstructions(ctx context.Context, in *listInstructionsI
 		return nil, err
 	}
 	list, err := h.svc.ListInstructions(ctx, a, in.IncludeArchived)
+	if err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	out := &listInstructionsOutput{}
+	out.Body.Instructions = make([]instructionResponse, 0, len(list))
+	for _, i := range list {
+		out.Body.Instructions = append(out.Body.Instructions, instructionToResponse(i))
+	}
+	return out, nil
+}
+
+type reorderInstructionsInput struct {
+	Body struct {
+		Slugs []string `json:"slugs" maxItems:"10000" doc:"Every active fragment's slug, once each, in the new order"`
+	}
+}
+
+func (h apiHandlers) reorderInstructions(ctx context.Context, in *reorderInstructionsInput) (*listInstructionsOutput, error) {
+	a, err := requireActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list, err := h.svc.ReorderInstructions(ctx, a, in.Body.Slugs)
 	if err != nil {
 		return nil, h.fail(ctx, err)
 	}

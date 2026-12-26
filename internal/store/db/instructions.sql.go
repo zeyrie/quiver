@@ -451,6 +451,48 @@ func (q *Queries) LockInstructionBySlug(ctx context.Context, arg LockInstruction
 	return i, err
 }
 
+const lockInstructionsForOrder = `-- name: LockInstructionsForOrder :many
+SELECT id, slug, position, archived_at
+FROM instruction_fragments
+WHERE owner_id = $1
+ORDER BY id
+FOR UPDATE
+`
+
+type LockInstructionsForOrderRow struct {
+	ID         uuid.UUID  `json:"id"`
+	Slug       string     `json:"slug"`
+	Position   int32      `json:"position"`
+	ArchivedAt *time.Time `json:"archived_at"`
+}
+
+// Every fragment of the owner, archived or not, locked in ID order (the order every transaction locks several
+// fragments in), for PUT /instructions/order.
+func (q *Queries) LockInstructionsForOrder(ctx context.Context, ownerID uuid.UUID) ([]LockInstructionsForOrderRow, error) {
+	rows, err := q.db.Query(ctx, lockInstructionsForOrder, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockInstructionsForOrderRow{}
+	for rows.Next() {
+		var i LockInstructionsForOrderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Position,
+			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextInstructionVersion = `-- name: NextInstructionVersion :one
 SELECT (COALESCE(MAX(version), 0) + 1)::integer AS version
 FROM instruction_versions
@@ -488,6 +530,31 @@ func (q *Queries) SetInstructionCurrentVersion(ctx context.Context, arg SetInstr
 		arg.Now,
 		arg.ID,
 		arg.OwnerID,
+	)
+	return err
+}
+
+const setInstructionPositions = `-- name: SetInstructionPositions :exec
+UPDATE instruction_fragments f
+SET position = v.position, updated_at = $1
+FROM (SELECT unnest($3::uuid[]) AS id, unnest($4::integer[]) AS position) AS v
+WHERE f.owner_id = $2 AND f.id = v.id
+`
+
+type SetInstructionPositionsParams struct {
+	Now       time.Time   `json:"now"`
+	OwnerID   uuid.UUID   `json:"owner_id"`
+	Ids       []uuid.UUID `json:"ids"`
+	Positions []int32     `json:"positions"`
+}
+
+// Callers lock the rows first with LockInstructionsForOrder.
+func (q *Queries) SetInstructionPositions(ctx context.Context, arg SetInstructionPositionsParams) error {
+	_, err := q.db.Exec(ctx, setInstructionPositions,
+		arg.Now,
+		arg.OwnerID,
+		arg.Ids,
+		arg.Positions,
 	)
 	return err
 }

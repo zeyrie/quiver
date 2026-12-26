@@ -232,6 +232,7 @@ func TestLibraryEndpointsRequireActor(t *testing.T) {
 		{http.MethodDelete, "/api/v1/instructions/x", nil},
 		{http.MethodPost, "/api/v1/instructions/x/unarchive", nil},
 		{http.MethodGet, "/api/v1/instructions/x/versions", nil},
+		{http.MethodPut, "/api/v1/instructions/order", map[string]any{"slugs": []string{}}},
 		{http.MethodGet, "/api/v1/profiles/p/instructions/opencode", nil},
 		{http.MethodGet, "/api/v1/profiles", nil},
 		{http.MethodPost, "/api/v1/profiles", map[string]any{"slug": "x", "name": "x"}},

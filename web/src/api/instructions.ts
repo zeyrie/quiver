@@ -71,6 +71,13 @@ export const updateInstruction = (slug: string, input: UpdateInstructionInput) =
     }),
   ).then((r) => r.instruction)
 
+/**
+ * Puts the active (non-archived) fragments in this order with one request: `slugs` must name every one of them
+ * exactly once. The server answers 409 stale_order when the list changed since it was read.
+ */
+export const reorderInstructions = (slugs: string[]) =>
+  answer(api.PUT('/instructions/order', { body: { slugs } })).then((r) => r.instructions ?? [])
+
 export interface SaveVersionInput {
   body: string
   message: string
@@ -111,10 +118,10 @@ export function renderQuery(profileSlug: string, target: string) {
 
 /**
  * Everything that can change when a fragment changes: the lists, the fragment itself, profiles (their revisions
- * bump), renders and manifests. Call after every instruction mutation.
+ * bump), renders and manifests. Call after every instruction mutation. Resolves when the active ones have been
+ * refetched (a failed refetch shows on its query, it doesn't reject this).
  */
-export function invalidateLibrary(queryClient: QueryClient) {
-  for (const key of [['instructions'], ['instruction'], ['profiles'], ['profile'], ['profile-items'], ['render'], ['manifest']]) {
-    void queryClient.invalidateQueries({ queryKey: key })
-  }
+export async function invalidateLibrary(queryClient: QueryClient): Promise<void> {
+  const keys = [['instructions'], ['instruction'], ['profiles'], ['profile'], ['profile-items'], ['render'], ['manifest']]
+  await Promise.all(keys.map((key) => queryClient.invalidateQueries({ queryKey: key })))
 }

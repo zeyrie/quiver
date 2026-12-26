@@ -295,10 +295,10 @@ func TestImportTokenOperationTable(t *testing.T) {
 	}
 }
 
-// The instruction fragment additions: an import token and a machine token get 403 on all three (the allow-list),
-// and none of them is in ImportTokenOperations.
+// The instruction fragment additions: an import token and a machine token get 403 on each (the allow-list), and
+// none of them is in ImportTokenOperations.
 func TestInstructionArchiveAccess(t *testing.T) {
-	for _, id := range []string{"archive-instruction", "unarchive-instruction", "list-instruction-versions"} {
+	for _, id := range []string{"archive-instruction", "unarchive-instruction", "list-instruction-versions", "reorder-instructions"} {
 		if ImportTokenOperations[id] {
 			t.Errorf("%s is in the import allow-list", id)
 		}
@@ -313,7 +313,7 @@ func TestInstructionArchiveAccess(t *testing.T) {
 	_, tok := e.grantToken(b, secret, mt.Token, "imported")
 	expect[struct{}](t, b.do("POST", "/instructions", body(map[string]any{"slug": "rules", "title": "Rules", "body": "Be kind."})), 201)
 
-	// The import token and the machine token get 403 from the guard on all three.
+	// The import token and the machine token get 403 from the guard on these three.
 	for _, c := range []struct{ method, path string }{
 		{"GET", "/instructions/rules/versions"},
 		{"DELETE", "/instructions/rules"},
@@ -321,6 +321,13 @@ func TestInstructionArchiveAccess(t *testing.T) {
 	} {
 		expectProblem(t, e.cli(c.method, c.path, "", tok), 403, "forbidden")
 		expectProblem(t, e.cli(c.method, c.path, "", mt.Token), 403, "forbidden")
+	}
+	// Reordering fragments changes what exists: the guard refuses it for both, whatever the body.
+	for _, bearer := range []string{tok, mt.Token} {
+		expectProblem(t, e.cli("PUT", "/instructions/order", body(map[string]any{"slugs": []string{"rules"}}), bearer), 403, "forbidden")
+	}
+	if rec := b.do("GET", "/instructions/rules", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"position":0`) {
+		t.Errorf("fragment after refused reorders = %d %s", rec.Code, rec.Body)
 	}
 	// Unarchiving a skill is not in the allow-list either.
 	for _, bearer := range []string{tok, mt.Token} {
