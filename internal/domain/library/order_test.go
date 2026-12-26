@@ -2,6 +2,7 @@ package library_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -270,8 +271,9 @@ func TestReorderInstructionsAccess(t *testing.T) {
 	}
 }
 
-// Reorders racing archives, unarchives, fragment versions and profile item changes never fail with anything but
-// stale_order or conflict_retry, and leave a consistent list.
+// Reorders racing archives, unarchives, fragment versions, position changes, profile item changes and profile
+// deletes never fail with anything but stale_order, and leave a consistent list. Every one of them locks fragments
+// before profiles (or locks no fragment), so conflict_retry would mean a deadlock: it fails the test.
 func TestReorderInstructionsConcurrent(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -289,10 +291,13 @@ func TestReorderInstructionsConcurrent(t *testing.T) {
 			return true
 		}
 		ae, ok := apperr.As(err)
-		return ok && (ae.Code == library.CodeStaleOrder || ae.Code == "conflict_retry")
+		return ok && ae.Code == library.CodeStaleOrder
 	}
 	codes := map[string]int{}
 	for round := range 15 {
+		// A profile to delete during the round, including both moved fragments.
+		doomed := e.createProfile(e.a, fmt.Sprintf("doomed-%d", round), "Doomed", "", nil)
+		e.setItems(doomed, []library.ItemInput{inc(a.ID), inc(b.ID)})
 		var wg sync.WaitGroup
 		errs := make(chan error, 8)
 		order := []string{"a", "b", "c"}
@@ -338,6 +343,14 @@ func TestReorderInstructionsConcurrent(t *testing.T) {
 			}
 			errs <- err
 		})
+		wg.Go(func() {
+			errs <- e.svc.DeleteProfile(ctx, e.a, doomed.Slug)
+		})
+		wg.Go(func() {
+			pos := 500 + round
+			_, err := e.svc.UpdateInstruction(ctx, e.a, "a", library.UpdateInstructionInput{Position: &pos})
+			errs <- err
+		})
 		wg.Wait()
 		close(errs)
 		for err := range errs {
@@ -352,5 +365,49 @@ func TestReorderInstructionsConcurrent(t *testing.T) {
 	t.Logf("refusals: %v", codes)
 	if got := e.slugsOf(e.a); len(strings.Split(got, ",")) < 2 {
 		t.Errorf("list after the race = %s", got)
+	}
+}
+
+// A reorder while profiles that include the moved fragments are deleted: the reorder reads the candidate profiles
+// before locking them, and DeleteProfile locks no fragment, so some are gone by the time they are locked. The
+// reorder skips those and succeeds; every delete succeeds too.
+func TestReorderInstructionsWhileProfilesAreDeleted(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.createInstruction(e.a, "a", 0, nil, "A")
+	b := e.createInstruction(e.a, "b", 1000, nil, "B")
+	inc := func(id uuid.UUID) library.ItemInput {
+		return library.ItemInput{Kind: manifest.KindInstructionFragment, RefID: id, Mode: manifest.ModeInclude}
+	}
+	for round := range 20 {
+		var slugs []string
+		for i := range 5 {
+			p := e.createProfile(e.a, fmt.Sprintf("p-%d-%d", round, i), "P", "", nil)
+			e.setItems(p, []library.ItemInput{inc(a.ID), inc(b.ID)})
+			slugs = append(slugs, p.Slug)
+		}
+		order := []string{"b", "a"}
+		if round%2 == 1 {
+			order = []string{"a", "b"}
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 6)
+		wg.Go(func() {
+			_, err := e.svc.ReorderInstructions(ctx, e.a, order)
+			errs <- err
+		})
+		for _, slug := range slugs {
+			wg.Go(func() { errs <- e.svc.DeleteProfile(ctx, e.a, slug) })
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("round %d: %v", round, err)
+			}
+		}
+		if got := e.slugsOf(e.a); got != strings.Join(order, ",") {
+			t.Fatalf("round %d: order %s, want %v", round, got, order)
+		}
 	}
 }

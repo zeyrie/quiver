@@ -201,8 +201,8 @@ func orderPositions(current []db.LockInstructionsForOrderRow) []int {
 
 // profilesReorderChanges returns, locked, the profiles whose manifest changes when the fragments moved take their
 // positions in newPos: the candidates are the profiles with an item for a moved fragment and their children, and
-// each one's manifest is resolved with the old and the new positions. A profile that doesn't resolve is counted as
-// changed.
+// each one's manifest is resolved with the old and the new positions. A profile deleted before it could be locked is
+// skipped. One that resolves only one way counts as changed; one that resolves neither way doesn't.
 func profilesReorderChanges(ctx context.Context, q *db.Queries, ownerID uuid.UUID, moved []uuid.UUID, newPos map[uuid.UUID]int) ([]uuid.UUID, error) {
 	if len(moved) == 0 {
 		return nil, nil
@@ -227,7 +227,10 @@ func profilesReorderChanges(ctx context.Context, q *db.Queries, ownerID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
-	if err := lockProfiles(ctx, q, ownerID, ids); err != nil {
+	// The candidates were read before they were locked, and deleting a profile locks no fragment, so some may be
+	// gone: only the rows the lock returns are used. A locked profile can't be deleted until we commit.
+	locked, err := lockExistingProfiles(ctx, q, ownerID, ids)
+	if err != nil {
 		return nil, err
 	}
 	// As in touchProfilesForRef: attaching a child locks its parent, which we hold now, so a second read sees every
@@ -237,9 +240,11 @@ func profilesReorderChanges(ctx context.Context, q *db.Queries, ownerID uuid.UUI
 	if err != nil {
 		return nil, err
 	}
-	if err := lockProfiles(ctx, q, ownerID, missingIDs(all, ids)); err != nil {
+	late, err := lockExistingProfiles(ctx, q, ownerID, missingIDs(all, ids))
+	if err != nil {
 		return nil, err
 	}
+	locked = append(locked, late...)
 
 	before, err := loadCatalogQ(ctx, q, ownerID)
 	if err != nil {
@@ -253,7 +258,7 @@ func profilesReorderChanges(ctx context.Context, q *db.Queries, ownerID uuid.UUI
 		}
 	}
 	var changed []uuid.UUID
-	for _, id := range all {
+	for _, id := range locked {
 		row, err := q.GetProfileByID(ctx, db.GetProfileByIDParams{OwnerID: ownerID, ID: id})
 		if err != nil {
 			return nil, apperr.Internal(err)
@@ -266,7 +271,11 @@ func profilesReorderChanges(ctx context.Context, q *db.Queries, ownerID uuid.UUI
 		}
 		old, errOld := manifest.Resolve(tree, before)
 		fresh, errNew := manifest.Resolve(tree, after)
-		if errOld != nil || errNew != nil || !maps.EqualFunc(old.Instructions, fresh.Instructions, slices.Equal[[]string]) {
+		switch {
+		case errOld != nil && errNew != nil:
+			// It resolves neither way, so what machines on it get doesn't change.
+		case (errOld == nil) != (errNew == nil),
+			!maps.EqualFunc(old.Instructions, fresh.Instructions, slices.Equal[[]string]):
 			changed = append(changed, id)
 		}
 	}
@@ -283,4 +292,17 @@ func listActiveInstructions(ctx context.Context, q *db.Queries, ownerID uuid.UUI
 		out = append(out, instructionFromListRow(row))
 	}
 	return out, nil
+}
+
+// lockExistingProfiles locks the owner's profiles with the given IDs FOR UPDATE, in ID order, and returns the IDs of
+// those that still exist.
+func lockExistingProfiles(ctx context.Context, q *db.Queries, ownerID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	locked, err := q.LockProfilesByIDs(ctx, db.LockProfilesByIDsParams{OwnerID: ownerID, Ids: ids})
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return locked, nil
 }
