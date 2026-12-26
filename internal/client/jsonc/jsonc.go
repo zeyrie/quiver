@@ -432,8 +432,8 @@ func wrapObject(name string, text []byte) []byte {
 // that, so the engine can remove a file quiver created (and keeps "{}" in a file the user created).
 //
 // Removal works on the syntax tree, so the result is valid by construction: the item goes with its comma, the
-// comments between it and its comma, and (when it's alone on its line) its line, including a trailing comment
-// on that line. Comments on lines of their own stay. When the last item goes the comma before it goes too,
+// comments between it and its comma, and (when it's alone on its line) its line; a comment after it on that
+// line stays, on a line of its own. Comments on lines of their own stay. When the last item goes the comma before it goes too,
 // unless the file used a trailing comma.
 func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
 	out, err := e.delete(doc, keyPath)
@@ -596,13 +596,20 @@ func removeAt(cv *hujson.Value, i int) {
 // joinAround returns what replaces lead + item + next once the item is gone.
 //
 //   - The item is alone on its line (lead ends with a line break and indentation, next has a line break): the
-//     item's line goes, with whatever followed the item on it (a trailing comment).
+//     item's line goes. A comment that followed the item on that line is the user's (quiver writes none): it
+//     stays, on a line of its own at the item's indentation. A comment alone on its line is valid wherever
+//     whitespace is, so this can't break the file.
 //   - Otherwise, before another item: lead stays, next's leading spaces go (`[1, 2, 3]` → `[1, 3]`).
 //   - Otherwise, the last item: lead's trailing spaces go (`[1, 2]` → `[1]`; `["u" /* c */]` stays as it was).
 func joinAround(lead, next hujson.Extra, last bool) hujson.Extra {
 	if nl := bytes.LastIndexByte(lead, '\n'); nl >= 0 && isIndent(lead[nl+1:]) {
 		if j := firstNewline(next); j >= 0 {
-			return concat(lead[:nl+1], next[j+1:])
+			comment := bytes.TrimLeft(next[:j], " \t")
+			if blank(comment) {
+				return concat(lead[:nl+1], next[j+1:])
+			}
+			// lead[nl+1:] is the item's indentation; the comment keeps what ended its line (a CR, say).
+			return concat(concat(lead, comment), next[j:])
 		}
 	}
 	if !last {

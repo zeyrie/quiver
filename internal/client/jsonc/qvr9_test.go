@@ -48,9 +48,9 @@ func TestDeleteAroundComments(t *testing.T) {
 			`{"a": 1, /* c */}`, jsonc.Editor{},
 		},
 		{
-			"block comment after a trailing comma, on the member's line",
+			"block comment after a trailing comma, on the member's line: it stays on a line of its own",
 			"{\n  \"a\": 1,\n  \"b\": 2, /* c */\n}\n", "b",
-			"{\n  \"a\": 1,\n}\n", jsonc.Editor{},
+			"{\n  \"a\": 1,\n  /* c */\n}\n", jsonc.Editor{},
 		},
 		{
 			"a commented-out entry in the array stays (only the element goes)",
@@ -58,19 +58,29 @@ func TestDeleteAroundComments(t *testing.T) {
 			"{\n  \"instructions\": [\n    // \"~/old-rules.md\",\n  ]\n}\n", owned,
 		},
 		{
-			"a line element's trailing comment goes with it; the user's stays",
+			"a line element's trailing comment stays on a line of its own; the user's stays",
 			"{\n  \"instructions\": [\n    \"u\", // mine\n    \"/q/opencode.md\" // quiver's\n  ]\n}\n", "instructions[]",
-			"{\n  \"instructions\": [\n    \"u\" // mine\n  ]\n}\n", owned,
+			"{\n  \"instructions\": [\n    \"u\" // mine\n    // quiver's\n  ]\n}\n", owned,
 		},
 		{
 			"first element with a trailing comment",
 			"{\n  \"instructions\": [\n    \"/q/opencode.md\", // quiver's\n    \"u\" // mine\n  ]\n}\n", "instructions[]",
-			"{\n  \"instructions\": [\n    \"u\" // mine\n  ]\n}\n", owned,
+			"{\n  \"instructions\": [\n    // quiver's\n    \"u\" // mine\n  ]\n}\n", owned,
 		},
 		{
-			"whole member with a trailing comment; the comma before it goes, the comment on that line stays",
+			"whole member with a trailing comment; the comma before it goes, both comments stay",
 			"{\n  \"x\": 1, // keep\n  \"instructions\": [\"/q/opencode.md\"] // quiver's\n}\n", "instructions[]",
-			"{\n  \"x\": 1 // keep\n}\n", owned,
+			"{\n  \"x\": 1 // keep\n  // quiver's\n}\n", owned,
+		},
+		{
+			"a block comment after the item keeps its line ending (CRLF)",
+			"{\r\n  \"a\": 1,\r\n  \"b\": 2, /* c */\r\n  \"d\": 3\r\n}\r\n", "b",
+			"{\r\n  \"a\": 1,\r\n  /* c */\r\n  \"d\": 3\r\n}\r\n", jsonc.Editor{},
+		},
+		{
+			"a comment after the only member: the object isn't empty any more",
+			"{\n  \"instructions\": [\"/q/opencode.md\"] // why\n}\n", "instructions[]",
+			"{\n  // why\n}\n", owned,
 		},
 		{
 			"line comment in an inline array",
