@@ -364,7 +364,7 @@ describe('new skill', () => {
     expect(fromText(sent[0].files[0].content_base64)).toBe('the skill')
   })
 
-  it('does not read ignored files unless they are included; one included before Create is read then and sent', async () => {
+  it('reads an ignored file only once it is included, at Create, and sends it', async () => {
     const sent: any[] = []
     mockApi({
       'POST /api/v1/skills': ({ json: read }: { json: () => any }) => {
@@ -398,8 +398,9 @@ describe('new skill', () => {
     ])
     await waitFor(() => expect(screen.getByLabelText('Include SKILL.md')).toBeTruthy())
     // Listed unchecked with their sizes, but not read.
-    expect(screen.getByRole('checkbox', { name: 'Include .DS_Store' }).getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByRole('checkbox', { name: 'Include __MACOSX/._SKILL.md' }).getAttribute('aria-checked')).toBe('false')
+    const checked = (path: string) => screen.getByRole('checkbox', { name: `Include ${path}` }).getAttribute('aria-checked')
+    expect(checked('.DS_Store')).toBe('false')
+    expect(checked('__MACOSX/._SKILL.md')).toBe('false')
     const row = (path: string) => screen.getByText(path, { selector: 'td' }).closest('tr')!
     expect(within(row('.DS_Store')).getByText('4 B')).toBeTruthy()
     expect(within(row('__MACOSX/._SKILL.md')).getByText('3 B')).toBeTruthy()
@@ -413,6 +414,58 @@ describe('new skill', () => {
     expect(sent[0].files.map((f: any) => f.path)).toEqual(['.DS_Store', 'SKILL.md'])
     expect(sent[0].files.map((f: any) => fromText(f.content_base64))).toEqual(['junk', 'the skill'])
     expect(reads).toEqual({ 'my-skill/SKILL.md': 1, 'my-skill/.DS_Store': 1 })
+  })
+
+  it('an included ignored file that breaks the limits, or cannot be read, stops Create with a message', async () => {
+    const posts: unknown[] = []
+    mockApi({
+      'POST /api/v1/skills': ({ json: read }: { json: () => any }) => {
+        posts.push(read())
+        return json({ skill: skill({ slug: 'my-skill' }), version: version({ version: 1 }), warnings: [] }, 201)
+      },
+    })
+    const reads: Record<string, number> = {}
+    const make = (relative: string, content: string, opts: { size?: number; fails?: boolean } = {}) => {
+      const f = new File([content], relative.split('/').pop()!, { type: 'text/plain' })
+      Object.defineProperty(f, 'webkitRelativePath', { value: relative })
+      if (opts.size !== undefined) Object.defineProperty(f, 'size', { value: opts.size })
+      const read = f.arrayBuffer.bind(f)
+      f.arrayBuffer = () => {
+        reads[relative] = (reads[relative] ?? 0) + 1
+        return opts.fails ? Promise.reject(new DOMException('The file changed.', 'NotReadableError')) : read()
+      }
+      return f
+    }
+    const chooseAndCreate = async (files: File[]) => {
+      const { user, unmount } = renderApp('/skills/new')
+      await screen.findByRole('heading', { name: 'New skill' })
+      await user.click(screen.getByRole('tab', { name: 'Upload a folder' }))
+      await user.upload(screen.getByLabelText('Folder'), files)
+      await user.click(await screen.findByRole('checkbox', { name: 'Include .DS_Store' }))
+      await user.click(screen.getByRole('button', { name: 'Create' }))
+      return unmount
+    }
+
+    // An oversized .DS_Store, ticked: the limit message, and it is never read.
+    let unmount = await chooseAndCreate([
+      make('my-skill/SKILL.md', 'the skill'),
+      make('my-skill/.DS_Store', '', { size: 5 * 1024 * 1024 + 1 }),
+    ])
+    expect((await screen.findByRole('alert')).textContent).toContain('A file is over 5 MB: .DS_Store.')
+    expect(reads['my-skill/.DS_Store']).toBeUndefined()
+    unmount()
+
+    // A .DS_Store whose read fails: the message names it.
+    unmount = await chooseAndCreate([
+      make('my-skill/SKILL.md', 'the skill'),
+      make('my-skill/.DS_Store', 'junk', { fails: true }),
+    ])
+    const unreadable = (await screen.findByRole('alert')).textContent
+    expect(unreadable).toContain("Couldn't read .DS_Store. Choose the folder again.")
+    expect(reads['my-skill/.DS_Store']).toBe(1)
+    unmount()
+
+    expect(posts).toEqual([])
   })
 
   it('shows the error and reads nothing when the chosen folder is over the limits', async () => {

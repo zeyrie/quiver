@@ -9,7 +9,7 @@ import { EditorState } from '@codemirror/state'
 import { tags as t } from '@lezer/highlight'
 import { render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { DiffView } from '@/components/diff-view'
 import { dropInto, editorShadowRoots, editorView, pasteInto, typeInto } from '@/test/editor'
@@ -339,6 +339,7 @@ describe('CRLF documents (lineSeparator "\\r\\n")', () => {
     const view = editorView(container)
     // The spy calls through; it records what CodeMirror's drop handler dispatched.
     const dispatch = vi.spyOn(view, 'dispatch')
+    onTestFinished(() => dispatch.mockRestore())
     const userEvents = () => dispatch.mock.calls.map(([spec]) => (spec as { userEvent?: string }).userEvent)
     // At the start of line 2: "a\nb" arrives as "a\r\nb".
     expect(dropInto(view, 'a\nb', view.state.doc.line(2).from)).toBe(true)
@@ -348,7 +349,6 @@ describe('CRLF documents (lineSeparator "\\r\\n")', () => {
     expect(view.state.sliceDoc()).toBe('x\r\ny\r\nz\rwone\r\na\r\nbtwo\r\n')
     expect(userEvents()).toEqual(['input.drop', 'input.drop'])
     expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
-    dispatch.mockRestore()
   })
 
   it('the browser sequence: End+X, Backspace at a line start, Delete at a line end, Enter+Y', () => {

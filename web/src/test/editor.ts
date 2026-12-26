@@ -63,7 +63,8 @@ export function pasteInto(view: EditorView, text: string, at = view.state.select
  * state's `clipboardInputFilter` and dispatches the insert as `input.drop`, exactly as for a browser drop. jsdom
  * has no layout, so the drop position (CodeMirror reads it with posAtCoords from the event's coordinates) is given
  * here, and dropText's view.focus() is skipped (in a shadow root jsdom has no selection API, so CodeMirror falls
- * back to document.execCommand, which jsdom lacks); focus doesn't change what is inserted. Returns whether CodeMirror handled the event (it calls preventDefault when it does).
+ * back to document.execCommand, which jsdom lacks); focus doesn't change what is inserted. Returns whether
+ * CodeMirror handled the event (it calls preventDefault when it does).
  */
 export function dropInto(view: EditorView, text: string, at: number): boolean {
   // Own properties shadow EditorView.prototype's posAtCoords and focus for this one drop.
