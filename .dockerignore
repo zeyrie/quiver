@@ -1,0 +1,15 @@
+# Keep the build context to what the Dockerfile copies. Never send secrets or local state.
+**/.env
+**/.env.*
+.git
+.githooks
+.opencode
+.task
+bin
+docs
+**/*.test
+**/.DS_Store
+**/*.local
+web/node_modules
+web/dist/*
+!web/dist/.gitkeep

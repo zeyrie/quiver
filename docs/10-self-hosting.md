@@ -8,20 +8,66 @@ console: no `git`, Node or `uv`, because the server never fetches sources or run
 **Network:** the server needs no outbound access except the mail API (OpenShip) for magic links. It can run
 behind an egress firewall that allows only that.
 
+## Image
+
+The `Dockerfile` at the repository root builds the image in three stages:
+
+1. **Console:** pinned Node and pnpm (the `packageManager` version) build `web/dist` from the frozen lockfile.
+2. **Server:** pinned Go builds a static `quiver-server` (`CGO_ENABLED=0`) with the console embedded and the
+   version stamped from the build args `VERSION` and `COMMIT` (`.git` isn't in the build context, so without them
+   `--version` says `dev (none)`). The build fails if the console is missing.
+3. **Runtime:** distroless `static` (CA certificates for the mail API, time zone data, user `nonroot` 65532).
+   No shell, package manager, `git`, Node or `uv`. About 7 MB compressed.
+
+Base images are pinned by tag and digest. The build stages run on the build machine's platform and
+cross-compile, so an arm64 Mac can build for an amd64 server without emulation.
+
+```sh
+task image                                       # quiver-server:dev for this machine
+task image IMAGE=registry.example.com/quiver-server:0.1.0 VERSION=0.1.0 PLATFORM=linux/amd64
+docker build --build-arg VERSION=0.1.0 --build-arg COMMIT=$(git rev-parse --short HEAD) -t quiver-server .
+```
+
+The container runs `quiver-server serve` and listens on `:8080`. **Migrations:** `serve` applies pending
+migrations under a Postgres advisory lock before it starts listening, so no separate step is needed, and two
+replicas starting at once don't race. `quiver-server migrate` exists for running them on their own (it doesn't
+need the master key).
+
+**Health:** `GET /healthz` answers `ok` while the process runs; `GET /readyz` also pings the database. The image
+has no `HEALTHCHECK`, because it has no HTTP client to run one; use the platform's HTTP check if it has one.
+
+**Admin commands:** there's no shell in the image, so a "terminal into the container" that starts `sh` doesn't
+work. Run the binary directly in the running container instead, e.g.
+`docker exec -it <container> /usr/local/bin/quiver-server admin create-owner --username <name> --email <address>`
+from the host. It uses the container's environment (database URL, master key).
+
 ## Deployment (Dokploy)
 
-Follows the global rules for this setup:
+The reference deployment uses Dokploy with separate build and deployment servers:
 
-- **Build** on **Debian-builder** with the build registry **registry.zeyrie.link**. The deployment server only
-  pulls the image. Set `buildServerId` and `buildRegistryId` on the Dokploy app. If the builder is unavailable,
-  build on the Mac with `container build`, push to the registry, and deploy the image.
-- **Run** on an internal deployment server (**zeyrie-vs2** or **zeyrie-vks4**). Quiver is personal
-  infrastructure, not a public app. To be confirmed ([01](01-vision-scope.md#open-questions)).
-- **Domain:** `quiver.zeyrie.link` (decided on QVR-1), TLS by Dokploy/Traefik. Changing it later means
-  updating each machine's server URL (`~/.config/quiver/config.toml`).
-- **Postgres:** a Dokploy-managed Postgres service on the same server, not exposed publicly.
-- **Branches:** like CrossHit. `development` deploys a dev instance (its own database and master key, never
-  real secrets). `main` deploys production on release.
+- **Build** on a dedicated build server and push to a private registry (the app's build server and build
+  registry settings). The deployment server only pulls the image; it never builds. If the build server is
+  unavailable, build elsewhere with `task image PLATFORM=…`, push to the registry, and deploy the app from that
+  image instead of from git.
+- **Source:** the app builds from this repository with build type Dockerfile (`Dockerfile`, context `.`). Pass
+  `VERSION` and `COMMIT` as build args.
+- **Instances:** `main` deploys production (`quiver.zeyrie.link`); `development` deploys a dev instance
+  (`quiver-dev.zeyrie.link`) with its own database and master key, never real users or secrets. Each instance
+  is one app and one Postgres service, with a single replica.
+- **Domain and TLS:** a Dokploy domain on container port 8080 with HTTPS and a Let's Encrypt certificate
+  (Traefik). Traefik should add HSTS ([Configuration](#configuration)). Changing the domain later means updating each machine's server
+  URL (`~/.config/quiver/config.toml`).
+- **Postgres:** a Dokploy-managed Postgres 18 service on the same server, reachable only on Dokploy's internal
+  network (no published port). `QUIVER_DATABASE_URL` uses its internal host name, e.g.
+  `postgres://quiver:<password>@<postgres-app-name>:5432/quiver?sslmode=disable` (traffic stays on the
+  internal network).
+- **Environment:** the variables in [Configuration](#configuration). `QUIVER_TRUSTED_PROXIES` is the subnet of
+  the network Traefik reaches the app on (`docker network inspect dokploy-network`). `QUIVER_DEV` is never set,
+  on the dev instance either: it uses OpenShip like production.
+- **Secrets in the environment:** the master key and the OpenShip API key are set in Dokploy's environment by
+  the owner, never committed or pasted into tickets or chat.
+- **Stop grace period:** Docker's default 10 s matches the server's shutdown budget ([Shutdown](#shutdown)).
+- **Backups:** Dokploy's scheduled Postgres backup to an off-server S3-compatible destination ([Backups](#backups)).
 
 ## Configuration
 
@@ -66,8 +112,9 @@ service for margin, or if you raise these timeouts or run long jobs.
 ## First run
 
 1. Deploy with a fresh master key, and **save the master key outside the server** (password manager or paper).
-2. `quiver-server admin create-owner --username <name> --email <address>` (Dokploy terminal) creates the first
-   user, the server admin, and prints a one-time setup link (24 hours). It refuses if there is an owner already.
+2. `quiver-server admin create-owner --username <name> --email <address>` (in the running container: see
+   **Admin commands** under [Image](#image)) creates the first user, the server admin, and prints a one-time
+   setup link (24 hours). It refuses if there is an owner already.
 3. Open the link, add the TOTP to Bitwarden (QR code or `otpauth://` URI), confirm with a code, and save the
    recovery codes.
 4. To add a friend until the console can invite people: `quiver-server admin create-user --username <name> --email
