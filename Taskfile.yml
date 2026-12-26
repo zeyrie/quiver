@@ -81,6 +81,14 @@ tasks:
       # on (QVR-14: GoReleaser builds darwin natively with CGO_ENABLED=1; Linux builds may use CGO_ENABLED=0).
       - go build -trimpath -ldflags="{{.LDFLAGS}}" -o bin/quiver ./cmd/quiver
 
+  image:
+    desc: Build the server image with Apple's container CLI (IMAGE=…, default quiver-server:dev; PLATFORM=linux/amd64 for x86 servers)
+    vars:
+      IMAGE: '{{.IMAGE | default "quiver-server:dev"}}'
+    cmd: >-
+      container build -t {{.IMAGE}} -f Dockerfile {{if .PLATFORM}}--platform {{.PLATFORM}}{{end}}
+      --build-arg VERSION={{.VERSION | default "dev"}} --build-arg COMMIT={{.COMMIT}} .
+
   test:
     desc: Go tests with the race detector (integration tests use the dev database container) + web type check and tests
     cmds:

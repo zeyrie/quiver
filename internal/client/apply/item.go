@@ -51,6 +51,10 @@ type Item struct {
 	Editor  string // KindConfigEdit: name of the ConfigEditor that edits this file format
 	KeyPath string // KindConfigEdit: the key, in the editor's syntax (e.g. "mcp.servers.hub")
 	Value   []byte // KindConfigEdit: the desired value, in the editor's encoding (e.g. JSON)
+	// Entries, for a KindConfigEdit of an array whose other entries are the user's: the exact entries quiver
+	// adds. They are recorded in state.json, so the target's editor keeps treating them as quiver's after the
+	// path that produced them changes (Env.RecordedEntries), and the next sync replaces them (QVR-32).
+	Entries []string
 
 	// Err, when set by the adapter, means the item can't be applied as desired (the result would break a
 	// tool's limit, say): it is planned as an error with this message and nothing is written for it.
@@ -203,6 +207,37 @@ func (e Env) Recorded(path string) bool {
 		}
 	}
 	return false
+}
+
+// RecordedEntries returns the array entries state.json records target adding at keyPath (Item.Entries), in any
+// file. They stay quiver's even when they no longer match what the target would add now (QUIVER_HOME moved, say),
+// so an editor told about them replaces or removes them. Only known during Engine.Plan; elsewhere it's empty.
+func (e Env) RecordedEntries(target, keyPath string) []string {
+	if e.state == nil {
+		return nil
+	}
+	var out []string
+	for _, s := range e.state.Items {
+		if s.Target == target && s.Kind == KindConfigEdit && s.KeyPath == keyPath {
+			out = append(out, s.Entries...)
+		}
+	}
+	return out
+}
+
+// RecordedFiles returns the paths of the whole files state.json records target writing. Only known during
+// Engine.Plan; elsewhere it's empty.
+func (e Env) RecordedFiles(target string) []string {
+	if e.state == nil {
+		return nil
+	}
+	var out []string
+	for _, s := range e.state.Items {
+		if s.Target == target && s.Kind == KindFile {
+			out = append(out, s.Path)
+		}
+	}
+	return out
 }
 
 // SkillDir is the store directory of a skill: the target of the symlinks adapters create.

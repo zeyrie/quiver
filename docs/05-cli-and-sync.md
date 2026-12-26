@@ -143,7 +143,10 @@ above), the adapter produces a list of *desired items*: a file with content, a s
 file, a Keychain item. The engine compares each one with two things:
 
 - `state.json` (in `~/.local/state/quiver`): what quiver wrote last time (path, kind, content hash, config key
-  path).
+  path; for a config array shared with the user, such as OpenCode's `instructions`, the exact entries quiver
+  added, in `entries`). The entries keep quiver's entry recognised after the path it came from moves (a new
+  `QUIVER_HOME` or `XDG_DATA_HOME`), so the next sync replaces it and unenroll removes it. The field is optional
+  (format 1 unchanged): state from a CLI without it still works, and the next sync records the entries.
 - The real disk: what's there now.
 
 | Disk vs last applied | Desired vs last applied | Action |

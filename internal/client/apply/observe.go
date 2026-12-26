@@ -139,7 +139,7 @@ func checkSafe(path string, roots []string) error {
 		}
 	}
 	if root == "" {
-		return fmt.Errorf("%s is outside the directories this target may write (%s)", path, strings.Join(roots, ", "))
+		return fmt.Errorf("%s is outside the paths this target may write (%s)", path, strings.Join(roots, ", "))
 	}
 	realRoot := root
 	if r, err := filepath.EvalSymlinks(root); err == nil {

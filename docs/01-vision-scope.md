@@ -81,10 +81,12 @@ quiver.
 
 ## Open questions
 
-1. **Host:** zeyrie-vs2 or zeyrie-vks4 (internal). Decided at deployment (QVR-13).
-2. **Owner email address and mail sender** for magic links. Asked at deployment. Quiver never picks an address
-   by itself.
+1. **Owner email address** (the first account). Asked at deployment. Quiver never picks an address by itself.
 
 Decided on QVR-1 (2026-12-25): domain `quiver.zeyrie.link`; sign-in with magic link + TOTP (ADR-007); skills
 from other sources (ADR-011). The server only stores; no MCP gateway on shared servers; machines fetch sources;
 secrets are end-to-end encrypted (ADR-015).
+
+Decided on QVR-13 (2026-12-26): hosted on the owner's shared production server (Dokploy; ADR-014).
+Production `quiver.zeyrie.link` from `main`, a dev instance `quiver-dev.zeyrie.link` from `development`. Mail
+through OpenShip ([10](10-self-hosting.md)).

@@ -293,7 +293,9 @@ func (e *Engine) planItem(target string, it Item, prev *StateItem, adoptAllowed 
 
 	switch {
 	case obs.exists && obs.hash == want:
-		if prev == nil || prev.Hash != want || prev.Kind != it.Kind {
+		// Entries differ when state.json predates them or the target's entries moved: record them now, so they
+		// stay known as quiver's.
+		if prev == nil || prev.Hash != want || prev.Kind != it.Kind || !slices.Equal(prev.Entries, it.Entries) {
 			c.Action = ActionRecord
 		} else {
 			c.Action = ActionNone

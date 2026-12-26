@@ -122,7 +122,19 @@ is the header line alone.
 
 - **OpenCode:** the rendered path is written as an **absolute path** in `instructions` (JSON array). Only the
   entry quiver added is quiver's: the user's own entries in the same array are kept, don't count as drift and
-  are left when quiver's entry is removed. The config file edited is `opencode.jsonc` when it exists,
+  are left when quiver's entry is removed. Quiver's entries are the rendered file's current path and the exact
+  strings `state.json` records quiver adding (`entries`, [05](05-cli-and-sync.md#applying-how-sync-works)); a user's
+  entry that only looks like one (written with `~`, another data directory) is never quiver's. When the
+  rendered path moves (`QUIVER_HOME` or `XDG_DATA_HOME` changed, the state staying or moving along), the
+  recorded entry is stale: `diff` and `doctor` show it as an update, sync replaces it **in place** (its
+  position and comment stay) and records the new one, and unenroll removes it. The old rendered file, recorded
+  in `state.json` as this target's `<dir>/rendered/opencode.md`, is removed too (backed up first, like any
+  removal): that exact file becomes writable for the target, never the rest of its directory, and not when the
+  `rendered` directory itself is a symlink (the removal is then an error and the file stays; symlinked
+  directories above it, such as `/var` on macOS or a linked `~/.local/share`, are fine). A symlink where the
+  file was is let go of, never deleted. State
+  written before entries were recorded knows only the current path: an entry that moved before the upgrade is
+  left in the config. The config file edited is `opencode.jsonc` when it exists,
   otherwise `opencode.json` (created with the one key if neither exists); when both exist the `.jsonc` one is
   edited. When quiver's entry goes, the whole `instructions` member goes only if the array held nothing but
   quiver's entries (no user entries, no comments); otherwise just the entry goes. Comments on
@@ -277,7 +289,7 @@ the Keychain at the moment it's needed. The machine token is never written to a 
 
 | File | Format | Written by the tool too? | Quiver's approach |
 |---|---|---|---|
-| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths (comments, order and formatting of everything else stay byte-for-byte), atomic write. Additions splice the text in the file's layout; removals edit the syntax tree, taking the item's comma and, when it's alone on its line, the line. Comments are never removed (quiver writes none, so they're the user's): comments between the item and its comma and after it on its line stay, in order, on a line of their own when the line goes. Every result must parse before it's written. A file with a byte order mark isn't valid JSONC and is refused. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
+| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths (comments, order and formatting of everything else stay byte-for-byte), atomic write. Additions splice the text in the file's layout; removals edit the syntax tree, taking the item's comma and, when it's alone on its line, the line. Comments are never removed (quiver writes none, so they're the user's): comments between the item and its comma and after it on its line stay, in order, on a line of their own when the line goes. Every result must parse before it's written. A file with a byte order mark isn't valid JSONC and is refused. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's; quiver's entries that aren't wanted any more take the place of missing ones, the rest and repeats of a wanted one are removed); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
 | `~/.claude.json` | JSON | Constantly | `claude mcp add-json/remove`. Direct patch only as a fallback |
 | `~/.claude/settings.json` | strict JSON | Yes | Phase 5 only (managed settings), JSON patch of owned keys |
 | `~/.codex/config.toml` | TOML | Yes | Format-preserving table edits, owned tables marked |
