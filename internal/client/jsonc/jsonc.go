@@ -39,7 +39,8 @@ const Name = "jsonc"
 
 // Editor edits JSONC config files. Owned, when set, reports whether a string value in a `name[]` array is
 // quiver's: Get and Delete then see only those entries (the user's entries in the same array are left
-// alone and don't count as changes). Set always adds the desired entries and keeps the user's.
+// alone and don't count as changes). Set always adds the desired entries and keeps the user's; quiver's entries
+// that aren't desired any more (Owned, but not in the value) are replaced in place or removed.
 type Editor struct {
 	Owned func(value string) bool
 }
@@ -388,7 +389,18 @@ func (e Editor) set(doc []byte, keyPath string, value []byte) ([]byte, error) {
 		return addMember(doc, obj, missing[0].name, text), nil
 	}
 	if last.list {
-		return mergeArray(doc, a.val, parsed.Value.(*hujson.Array)), nil
+		want := parsed.Value.(*hujson.Array)
+		if e.Owned != nil && e.replaceStale(a.val, want) {
+			// Re-parse, so the merge below works on the offsets of the edited text.
+			doc = root.Pack()
+			if root, err = hujson.Parse(doc); err != nil {
+				return nil, fmt.Errorf("%s: %w", keyPath, syntaxError("editing the file would make it invalid", err))
+			}
+			if a, err = locate(&root, steps); err != nil {
+				return nil, err
+			}
+		}
+		return mergeArray(doc, a.val, want), nil
 	}
 	return splice(doc, a.val.StartOffset, a.val.EndOffset, raw), nil
 }
@@ -1008,6 +1020,56 @@ func indentUnit(doc []byte) []byte {
 		}
 	}
 	return []byte("  ")
+}
+
+// replaceStale handles quiver's entries (e.Owned) in the array at arrV that aren't in want, such as the entry for
+// a rendered file that moved (QVR-32): each takes, in order, the place of an entry of want the array lacks, keeping
+// its position, comments and layout; the ones left over are removed. It reports whether it changed the tree.
+func (e Editor) replaceStale(arrV *hujson.Value, want *hujson.Array) bool {
+	arr := arrV.Value.(*hujson.Array)
+	have := make(map[string]bool, len(arr.Elements))
+	for _, el := range arr.Elements {
+		if c, err := canonicalAST(el); err == nil {
+			have[string(c)] = true
+		}
+	}
+	wanted := make(map[string]bool, len(want.Elements))
+	var missing []hujson.Value
+	for _, el := range want.Elements {
+		c, err := canonicalAST(el)
+		if err != nil {
+			continue
+		}
+		if !have[string(c)] && !wanted[string(c)] {
+			missing = append(missing, el)
+		}
+		wanted[string(c)] = true
+	}
+	var stale []int
+	for i, el := range arr.Elements {
+		if !e.owned(el) {
+			continue
+		}
+		if c, err := canonicalAST(el); err == nil && !wanted[string(c)] {
+			stale = append(stale, i)
+		}
+	}
+	if len(stale) == 0 {
+		return false
+	}
+	var drop []int
+	for _, i := range stale {
+		if len(missing) == 0 {
+			drop = append(drop, i)
+			continue
+		}
+		arr.Elements[i].Value = missing[0].Value
+		missing = missing[1:]
+	}
+	for j := len(drop) - 1; j >= 0; j-- {
+		removeAt(arrV, drop[j])
+	}
+	return true
 }
 
 // mergeArray appends the elements of want that aren't in the array at arrV already (by canonical value).
