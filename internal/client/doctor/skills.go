@@ -281,9 +281,12 @@ func LocalSkillIDs(s *importer.SkillScan) []string {
 	return out
 }
 
-// DuplicateSkillsCheck builds the duplicate_skills check.
+// DuplicateSkillsCheck builds the duplicate_skills check. Its summary names each tool: Codex reads exactly two
+// skill directories, so a duplicate there is listed twice; OpenCode reads up to three and reports only copies
+// with different content.
 func DuplicateSkillsCheck(home string, dups []Duplicate) Check {
 	c := newCheck(CheckDuplicateSkills, "no skill ID is read twice")
+	codex, opencode := 0, 0
 	for _, d := range dups {
 		a, b := "", ""
 		if len(d.Paths) > 0 {
@@ -294,17 +297,26 @@ func DuplicateSkillsCheck(home string, dups []Duplicate) Check {
 		}
 		switch d.Tool {
 		case manifest.TargetCodex:
+			codex++
 			c.add(Finding{Status: StatusProblem, Kind: KindDuplicateID, Target: manifest.TargetCodex,
 				Message: "Codex lists skill " + d.ID + " twice: " + a + " and " + b,
 				Fix:     "remove one copy, e.g. rm -r " + shellPath(codexSkillCopy(home, d))})
 		default:
+			opencode++
 			c.add(Finding{Status: StatusProblem, Kind: KindDifferentContent, Target: d.Tool,
 				Message: "OpenCode reads skill " + d.ID + " from " + joinAnd(d.Paths) + " with different content and uses only one",
 				Fix:     "keep one copy: remove or rename the others (quiver import can take one into the library)"})
 		}
 	}
-	if len(dups) > 0 {
-		c.Summary = Plural(len(dups), "duplicate skill ID", "duplicate skill IDs") + " found"
+	var parts []string
+	if codex > 0 {
+		parts = append(parts, "Codex lists "+Plural(codex, "skill ID", "skill IDs")+" twice")
+	}
+	if opencode > 0 {
+		parts = append(parts, "OpenCode sees "+Plural(opencode, "skill ID", "skill IDs")+" more than once, with different content")
+	}
+	if len(parts) > 0 {
+		c.Summary = strings.Join(parts, "; ")
 	}
 	return c
 }
@@ -324,29 +336,57 @@ func codexSkillCopy(home string, d Duplicate) string {
 	return ""
 }
 
-// UnmanagedSkillsCheck builds the unmanaged_skills check (info: never a problem).
+// Unmanaged skill origin messages, for origins that are left alone (a copy is "a copy" and gets the import
+// fix). Kept here so the finding text has one source.
+const (
+	originInstallerNote = "linked from another tool's directory; managed by another tool; left alone"
+	originLocalNote     = "linked from outside the tools' skill directories; your own copy; left alone"
+	originCheckoutNote  = "your own checkout, with a .git directory; left alone"
+)
+
+// unmanagedLeaveNote is what a finding for an unmanaged skill that import leaves alone says: why it is left
+// alone. "" for a copy (import can take it) and for an unknown origin.
+func unmanagedLeaveNote(origin string) string {
+	switch origin {
+	case OriginInstaller:
+		return originInstallerNote
+	case OriginLocal:
+		return originLocalNote
+	case OriginCheckout:
+		return originCheckoutNote
+	}
+	return ""
+}
+
+// UnmanagedSkillsCheck builds the unmanaged_skills check (info: never a problem; only copies get the quiver
+// import fix; links from another tool's directory, links from elsewhere and .git checkouts are left alone).
 func UnmanagedSkillsCheck(local []LocalSkill) Check {
 	c := newCheck(CheckUnmanagedSkills, "no unmanaged skills found")
+	importable, leftAlone := 0, 0
 	for _, l := range local {
-		origin := ""
-		switch l.Origin {
-		case OriginCopy:
-			origin = "a copy"
-		case OriginInstaller:
-			origin = "linked from another tool's directory"
-		case OriginLocal:
-			origin = "linked from outside the tools' skill directories"
-		case OriginCheckout:
-			origin = "your own checkout (has a .git directory)"
-		}
+		f := Finding{Status: StatusInfo, Kind: KindLocalSkill}
 		msg := joinAnd(l.Paths)
-		if origin != "" {
-			msg += " (" + origin + ")"
+		if l.Origin == OriginCopy {
+			importable++
+			f.Message, f.Fix = msg+" (a copy)", "quiver import"
+		} else {
+			leftAlone++
+			if note := unmanagedLeaveNote(l.Origin); note != "" {
+				msg += " (" + note + ")"
+			}
+			f.Message = msg
 		}
-		c.add(Finding{Status: StatusInfo, Kind: KindLocalSkill, Message: msg, Fix: "quiver import"})
+		c.add(f)
 	}
-	if len(local) > 0 {
-		c.Summary = Plural(len(local), "unmanaged skill", "unmanaged skills") + " found"
+	var parts []string
+	if importable > 0 {
+		parts = append(parts, Plural(importable, "unmanaged skill quiver import can take", "unmanaged skills quiver import can take"))
+	}
+	if leftAlone > 0 {
+		parts = append(parts, Plural(leftAlone, "unmanaged skill left alone (another tool's or your own)", "unmanaged skills left alone (another tool's or your own)"))
+	}
+	if len(parts) > 0 {
+		c.Summary = strings.Join(parts, "; ")
 	}
 	return c
 }
