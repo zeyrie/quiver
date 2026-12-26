@@ -138,7 +138,8 @@ is the header line alone.
   otherwise `opencode.json` (created with the one key if neither exists); when both exist the `.jsonc` one is
   edited. When quiver's entry goes, the whole `instructions` member goes only if the array held nothing but
   quiver's entries (no user entries, no comments); otherwise just the entry goes. Comments on
-  its line (before or after its comma) are the user's: they stay, in order, on a line of their own.
+  its line (before or after its comma) are the user's: they stay, in order, on a line of their own when the entry
+  was alone on its line, inline otherwise.
   The file is removed if quiver created it and nothing at all is left in it (no keys, no comments); otherwise
   `{}` stays.
 - **Claude Code:** `~/.claude/rules/quiver.md` is a whole file quiver owns; the user's other rule files and
@@ -289,7 +290,7 @@ the Keychain at the moment it's needed. The machine token is never written to a 
 
 | File | Format | Written by the tool too? | Quiver's approach |
 |---|---|---|---|
-| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths (comments, order and formatting of everything else stay byte-for-byte), atomic write. Additions splice the text in the file's layout; removals edit the syntax tree, taking the item's comma and, when it's alone on its line, the line. Comments are never removed (quiver writes none, so they're the user's): comments between the item and its comma and after it on its line stay, in order, on a line of their own when the line goes. Every result must parse before it's written. A file with a byte order mark isn't valid JSONC and is refused. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's; quiver's entries that aren't wanted any more take the place of missing ones, the rest and repeats of a wanted one are removed); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
+| `~/.config/opencode/opencode.json(c)` | JSONC | Yes (`opencode mcp add`, settings UI) | hujson: parse, patch quiver's paths (comments, order and formatting of everything else stay byte-for-byte), atomic write. Additions splice the text in the file's layout; removals edit the syntax tree, taking the item's comma and, when it's alone on its line, the line. Comments around a removed item are never removed (quiver writes none, so they're the user's): comments between the item and its comma and after it on its line stay, in order, on a line of their own when the whole line goes, inline otherwise. Comments inside a removed member's value go with it. Every result must parse before it's written. A file with a byte order mark isn't valid JSONC and is refused. Key paths: `instructions[]` is the `instructions` array (merges quiver's entries, keeps the user's; quiver's entries that aren't wanted any more take the place of missing ones, the rest and repeats of a wanted one are removed); `a.#1.b` addresses key `b` of the second element of array `a`; `mcp.servers.hub` adds missing objects on the way. A value of the wrong kind (a string where an array belongs) is an error, never replaced |
 | `~/.claude.json` | JSON | Constantly | `claude mcp add-json/remove`. Direct patch only as a fallback |
 | `~/.claude/settings.json` | strict JSON | Yes | Phase 5 only (managed settings), JSON patch of owned keys |
 | `~/.codex/config.toml` | TOML | Yes | Format-preserving table edits, owned tables marked |

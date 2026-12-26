@@ -53,6 +53,8 @@ func FuzzEdit(f *testing.F) {
 		`{"instructions": ["u", /* c */]}`,
 		"{\n  \"x\": 1, // keep\n  \"instructions\": [\"/q/opencode.md\"] // why\n}\n",
 		"{\r\n  \"instructions\": [\r\n    \"/q/opencode.md\", /* c */\r\n    \"u\"\r\n  ]\r\n}\r\n",
+		// A user's comment on the line before a stale entry that Set replaces.
+		"{\n  \"instructions\": [\n    // mine\n    \"/q/old.md\"\n  ]\n}\n",
 		"{}",
 		"",
 	}
