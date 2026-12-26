@@ -76,7 +76,7 @@ func TestChecksAndStatus(t *testing.T) {
 		t.Errorf("codex_override without the file = %+v", c)
 	}
 
-	// duplicate_skills.
+	// duplicate_skills: per-tool summaries joined with "; ", Codex first; a Codex-only and an OpenCode-only check.
 	sk := doctor.DuplicateSkillsCheck("/home/u", []doctor.Duplicate{
 		{Tool: "codex", ID: "x", Paths: []string{"~/.agents/skills/x", "~/.codex/skills/x"}},
 		{Tool: "opencode", ID: "demo", Paths: []string{"~/.claude/skills/demo", "~/.config/opencode/skills/demo"}, DifferentContent: true},
@@ -87,11 +87,23 @@ func TestChecksAndStatus(t *testing.T) {
 	have(wantFinding{status: doctor.StatusProblem, kind: doctor.KindDifferentContent, target: "opencode",
 		message: "OpenCode reads skill demo from ~/.claude/skills/demo and ~/.config/opencode/skills/demo with different content and uses only one",
 		fix:     "keep one copy: remove or rename the others (quiver import can take one into the library)"})
+	if want := "Codex lists 1 skill ID twice; OpenCode sees 1 skill ID more than once, with different content"; sk.Summary != want {
+		t.Errorf("duplicate_skills summary = %q, want %q", sk.Summary, want)
+	}
+	// OpenCode only: two IDs.
+	oc := doctor.DuplicateSkillsCheck("/home/u", []doctor.Duplicate{
+		{Tool: "opencode", ID: "a", Paths: []string{"~/.claude/skills/a", "~/.config/opencode/skills/a"}, DifferentContent: true},
+		{Tool: "opencode", ID: "b", Paths: []string{"~/.agents/skills/b", "~/.config/opencode/skills/b"}, DifferentContent: true},
+	})
+	if want := "OpenCode sees 2 skill IDs more than once, with different content"; oc.Summary != want {
+		t.Errorf("OpenCode-only duplicate_skills summary = %q, want %q", oc.Summary, want)
+	}
 	if c := doctor.DuplicateSkillsCheck("/home/u", nil); c.Status != doctor.StatusOK || c.Summary != "no skill ID is read twice" || len(c.Findings) != 0 {
 		t.Errorf("no duplicates check = %+v", c)
 	}
 
-	// unmanaged_skills: info only, never a problem.
+	// unmanaged_skills: info only, never a problem. Only copies get the import fix; links from another tool's
+	// directory, links from elsewhere and .git checkouts are left alone.
 	un := doctor.UnmanagedSkillsCheck([]doctor.LocalSkill{
 		{ID: "a", Paths: []string{"~/.agents/skills/a"}, Origin: doctor.OriginCopy},
 		{ID: "b", Paths: []string{"~/.claude/skills/b"}, Origin: doctor.OriginInstaller},
@@ -103,8 +115,31 @@ func TestChecksAndStatus(t *testing.T) {
 	}
 	uh := having(t, un)
 	uh(wantFinding{status: doctor.StatusInfo, kind: doctor.KindLocalSkill, message: "~/.agents/skills/a (a copy)", fix: "quiver import"})
-	uh(wantFinding{status: doctor.StatusInfo, kind: doctor.KindLocalSkill, message: "~/.claude/skills/b (linked from another tool's directory)", fix: "quiver import"})
-	uh(wantFinding{status: doctor.StatusInfo, kind: doctor.KindLocalSkill, message: "~/.agents/skills/d (your own checkout (has a .git directory))", fix: "quiver import"})
+	uh(wantFinding{status: doctor.StatusInfo, kind: doctor.KindLocalSkill, message: "~/.claude/skills/b (linked from another tool's directory; managed by another tool; left alone)"})
+	uh(wantFinding{status: doctor.StatusInfo, kind: doctor.KindLocalSkill, message: "~/.agents/skills/c (linked from outside the tools' skill directories; your own copy; left alone)"})
+	uh(wantFinding{status: doctor.StatusInfo, kind: doctor.KindLocalSkill, message: "~/.agents/skills/d (your own checkout, with a .git directory; left alone)"})
+	if want := "1 unmanaged skill quiver import can take; 3 unmanaged skills left alone (another tool's or your own)"; un.Summary != want {
+		t.Errorf("unmanaged_skills summary (both) = %q, want %q", un.Summary, want)
+	}
+	// Summary for each group alone, and none.
+	if c := doctor.UnmanagedSkillsCheck([]doctor.LocalSkill{
+		{ID: "a", Paths: []string{"~/.agents/skills/a"}, Origin: doctor.OriginCopy},
+		{ID: "b", Paths: []string{"~/.agents/skills/b"}, Origin: doctor.OriginCopy},
+	}); c.Summary != "2 unmanaged skills quiver import can take" {
+		t.Errorf("importable-only summary = %q", c.Summary)
+	}
+	if c := doctor.UnmanagedSkillsCheck([]doctor.LocalSkill{
+		{ID: "c", Paths: []string{"~/.agents/skills/c"}, Origin: doctor.OriginLocal},
+	}); c.Summary != "1 unmanaged skill left alone (another tool's or your own)" {
+		t.Errorf("left-alone-only summary = %q", c.Summary)
+	}
+	// An unknown origin: the paths alone, no fix, left alone.
+	if c := doctor.UnmanagedSkillsCheck([]doctor.LocalSkill{{ID: "e", Paths: []string{"~/.agents/skills/e"}}}); c.Summary != "1 unmanaged skill left alone (another tool's or your own)" || len(c.Findings) != 1 || c.Findings[0].Message != "~/.agents/skills/e" || c.Findings[0].Fix != "" {
+		t.Errorf("unknown-origin unmanaged_skills = %+v", c)
+	}
+	if c := doctor.UnmanagedSkillsCheck(nil); c.Status != doctor.StatusOK || c.Summary != "no unmanaged skills found" || len(c.Findings) != 0 {
+		t.Errorf("no unmanaged skills check = %+v", c)
+	}
 
 	// import: stale journal, pending switch-over, kept retirements, leftovers, originals.
 	ic := doctor.ImportCheck("/home/u", doctor.ImportOptions{

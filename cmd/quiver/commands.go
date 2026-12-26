@@ -443,14 +443,19 @@ func (a *app) unenrollCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// Only an enrolled machine has a token to revoke on the server.
+				enrolled := d.Enrolled()
 				if a.jsonOut {
-					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items)})
+					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items), "revoke_on_server": enrolled})
 					return nil
 				}
 				if !keepFiles {
 					a.say("Would back up and remove the %d items quiver wrote.", len(st.Items))
 				}
 				a.say("Would delete quiver's keychain items, %s, config.toml and the cached manifest.", apply.Tilde(d.Paths.Home, d.Paths.Secrets()))
+				if enrolled {
+					a.say("Would revoke this machine's token on the server (or ask you to revoke it in the console when the server can't be reached).")
+				}
 				if n := len(originals.Items); n > 0 && !noRestore {
 					a.say("Would offer to put back %s that quiver import replaced.", plural(n, "original"))
 				}
@@ -504,8 +509,22 @@ func (a *app) unenrollCmd() *cobra.Command {
 					left++
 				}
 			}
+			// At the very end, still under the lock, and only when the unenroll itself succeeded (every original
+			// that was asked back is back): after RestoreOriginals (which needs state.json and originals) and
+			// before the final lines. A tidy error is a warning; it doesn't change the exit code.
+			var tidied []string
+			if left == 0 {
+				var tidyErr error
+				if tidied, tidyErr = d.TidyAfterUnenroll(); tidyErr != nil {
+					a.warn("Couldn't remove some of quiver's empty directories: %v", tidyErr)
+				}
+			}
 			if a.jsonOut {
-				out := map[string]any{"unenrolled": true}
+				out := map[string]any{"unenrolled": true, "server_revoked": res.Revoked, "server_already_revoked": res.AlreadyRevoked,
+					"not_enrolled": res.NotEnrolled}
+				if res.RevokeErr != nil {
+					out["server_revoke_error"] = res.RevokeErr.Error()
+				}
 				if res.Removed != nil {
 					out["removed"] = resultJSON(res.Removed)
 				}
@@ -514,6 +533,7 @@ func (a *app) unenrollCmd() *cobra.Command {
 					rs = append(rs, map[string]any{"path": r.Path, "restored": r.Done, "already": r.Already, "reason": r.Reason})
 				}
 				out["restored"] = rs
+				out["tidied"] = nonNil(tidied)
 				a.printJSON(out)
 			} else {
 				for _, r := range restored {
@@ -529,7 +549,16 @@ func (a *app) unenrollCmd() *cobra.Command {
 				if left > 0 {
 					a.say("The originals not put back are in %s.", apply.Tilde(d.Paths.Home, filepath.Join(d.Paths.StateDir, importer.OriginalsDir)))
 				}
-				a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
+				switch {
+				case res.NotEnrolled:
+					a.say("This machine isn't enrolled; there was nothing to revoke on the server.")
+				case res.RevokeErr != nil:
+					a.say("This machine is no longer enrolled, but the server couldn't be told (%v). Revoke it in the console too, so its old token stops working.", res.RevokeErr)
+				case res.AlreadyRevoked:
+					a.say("This machine is no longer enrolled; the server had already revoked its token.")
+				default:
+					a.say("This machine is no longer enrolled, and the server revoked its token.")
+				}
 			}
 			if left > 0 {
 				return fmt.Errorf("%s couldn't be put back", plural(left, "original"))

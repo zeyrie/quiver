@@ -148,6 +148,104 @@ func fileBytesMode(t *testing.T, path string) ([]byte, os.FileMode) {
 	return b, fi.Mode().Perm()
 }
 
+// TestDoctorUnmanagedSkillOrigins: doctor tells an unmanaged skill quiver import can take (a copy) from ones
+// left alone: a link into another tool's directory (installer), and the user's own .git checkout. Every
+// finding is info; only the copy gets the import fix and the summary counts the two groups separately.
+func TestDoctorUnmanagedSkillOrigins(t *testing.T) {
+	c := newCLI(t)
+	c.allTargets = true
+	c.sb.WriteFile(t, c.home(".config/opencode/opencode.json"), "{\n  \"theme\": \"dark\"\n}\n")
+	if err := os.MkdirAll(c.home(".claude/rules"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	c.sb.WriteFile(t, c.home(".codex/AGENTS.md"), "# my codex notes\n")
+	// A copy in ~/.agents/skills: the only one quiver import can take.
+	c.sb.WriteFile(t, c.home(".agents/skills/other-tool/SKILL.md"), "theirs\n")
+	// An installer-style link: ~/.some-installer/skills/ext linked from ~/.claude/skills/ext.
+	c.sb.WriteFile(t, c.home(".some-installer/skills/ext/SKILL.md"), "---\nname: ext\ndescription: Ext\n---\nExt\n")
+	if err := os.MkdirAll(c.home(".claude/skills"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(c.home(".some-installer/skills/ext"), c.home(".claude/skills/ext")); err != nil {
+		t.Fatal(err)
+	}
+	// The user's own checkout: a directory with a .git directory.
+	c.sb.WriteFile(t, c.home(".agents/skills/mine/SKILL.md"), "---\nname: mine\ndescription: Mine\n---\nMine\n")
+	if err := os.MkdirAll(c.home(".agents/skills/mine/.git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	tree := c.srv.AddTree(map[string]string{"SKILL.md": "---\nname: demo\ndescription: d\n---\nBody\n"})
+	instr := func(s ...string) []string {
+		out := make([]string, 0, len(s))
+		for _, b := range s {
+			out = append(out, c.srv.AddBlob([]byte(b)))
+		}
+		return out
+	}
+	c.srv.SetManifest(manifest.Manifest{
+		Revision: 1, Profile: "personal",
+		Targets: []string{manifest.TargetOpenCode, manifest.TargetClaudeCode, manifest.TargetCodex},
+		Skills:  []manifest.Skill{{ID: "demo", Origin: "own", Version: 1, Tree: tree}},
+		Instructions: map[string][]string{
+			manifest.TargetOpenCode: instr("Be kind.\n"), manifest.TargetClaudeCode: instr("Be kind.\n"),
+			manifest.TargetCodex: instr("Be kind.\n"), manifest.TargetAgents: instr("Be kind.\n"),
+		},
+	})
+	c.srv.ApproveAfterPolls = 1
+	c.mustRun("enroll", c.srv.URL, "--label", "test")
+	c.mustRun("sync", "--yes", "--adopt")
+
+	out, errOut, code := c.run("doctor", "--json")
+	if code != 0 {
+		t.Fatalf("doctor --json: exit %d\n%s%s", code, out, errOut)
+	}
+	doc := parseDoctor(t, out)
+	u := doc.check("unmanaged_skills")
+	if u.Status != "ok" {
+		t.Errorf("unmanaged_skills status = %q, want ok", u.Status)
+	}
+	// Every finding is info; the copy has the import fix, the installer link and the .git checkout are left
+	// alone and say so.
+	fixes := map[string]string{}
+	msgs := map[string]string{}
+	for _, f := range u.findings("local_skill") {
+		if f.Status != "info" {
+			t.Errorf("local_skill = %+v, want info", f)
+		}
+		fixes[f.Message] = f.Fix
+		msgs[f.Message] = f.Message
+	}
+	found := map[string]bool{}
+	for msg, fix := range fixes {
+		switch {
+		case strings.Contains(msg, "~/.agents/skills/other-tool"):
+			found["copy"] = true
+			if fix != "quiver import" {
+				t.Errorf("the copy's fix = %q, want quiver import (message %q)", fix, msg)
+			}
+		case strings.Contains(msg, "~/.claude/skills/ext"):
+			found["installer"] = true
+			if fix != "" || !strings.Contains(msg, "left alone") {
+				t.Errorf("the installer link's finding = fix %q, message %q; want no fix and left alone", fix, msg)
+			}
+		case strings.Contains(msg, "~/.agents/skills/mine"):
+			found["checkout"] = true
+			if fix != "" || !strings.Contains(msg, "left alone") {
+				t.Errorf("the .git checkout's finding = fix %q, message %q; want no fix and left alone", fix, msg)
+			}
+		}
+	}
+	if !found["copy"] || !found["installer"] || !found["checkout"] {
+		t.Fatalf("local_skill findings = %v (found %v), want the copy, the installer link and the .git checkout", msgs, found)
+	}
+	if len(u.findings("local_skill")) != 3 {
+		t.Errorf("local_skill findings = %d, want 3: %v", len(u.findings("local_skill")), msgs)
+	}
+	if want := "1 unmanaged skill quiver import can take; 2 unmanaged skills left alone (another tool's or your own)"; u.Summary != want {
+		t.Errorf("unmanaged_skills summary = %q, want %q", u.Summary, want)
+	}
+}
+
 // TestDoctorEndToEnd: a clean doctor exits 0 and reports; problems are found with their kinds, paths and fixes;
 // --fix repairs only what quiver safely can (a missing link, a loose state.json) and leaves everything else
 // byte-for-byte alone; the report carries the summary, never a secret or a secret's key path.

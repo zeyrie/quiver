@@ -126,6 +126,7 @@ const (
   "mcp": {
     "notes": {"type": "local", "command": ["notes-mcp"], "environment": {"NOTES_TOKEN": "` + fakeMCPSecret + `"}},
     "docs": {"type": "remote", "url": "https://docs.example/mcp"},
+    "refs": {"type": "local", "command": ["refs-mcp"], "environment": {"REFS_TOKEN": "${REFS_TOKEN}"}},
   },
 }
 `
@@ -198,13 +199,20 @@ func TestImportAgainstRealServer(t *testing.T) {
 	o := a.mustRun(false, "", "import", "--dry-run")
 	for _, want := range []string{
 		"merged    alpha", "conflict  beta", "new       gamma", "installer ext", "reserved",
-		"found 3 MCP servers, 1 with inline secrets; they'll be imported once the vault exists",
+		"found 4 MCP servers, 1 with plain-text secrets (by quiver doctor's rule); they'll be imported once the vault exists",
 		"Profile: test-mac (new", "retire   ~/.codex/AGENTS.md", "retire   ~/.config/opencode/skills/beta", "link     ~/.agents/skills/alpha",
 		"Dry run: nothing was uploaded",
 	} {
 		if !strings.Contains(o, want) {
 			t.Errorf("dry run lacks %q", want)
 		}
+	}
+	if strings.Contains(o, "with inline secrets") {
+		t.Errorf("dry run still says inline secrets:\n%s", o)
+	}
+	rawDry := a.mustRun(false, "", "import", "--dry-run", "--json")
+	if strings.Contains(rawDry, "with_inline_secrets") {
+		t.Errorf("dry run JSON still has with_inline_secrets:\n%s", rawDry)
 	}
 	var dry struct {
 		Import struct {
@@ -214,14 +222,16 @@ func TestImportAgainstRealServer(t *testing.T) {
 			} `json:"skills"`
 			MCP struct {
 				Servers int `json:"servers"`
-				Secrets int `json:"with_inline_secrets"`
+				Secrets int `json:"with_plain_text_secrets"`
 			} `json:"mcp"`
 		} `json:"import"`
 	}
-	if err := json.Unmarshal([]byte(a.mustRun(false, "", "import", "--dry-run", "--json")), &dry); err != nil {
+	if err := json.Unmarshal([]byte(rawDry), &dry); err != nil {
 		t.Fatal(err)
 	}
-	if len(dry.Import.Skills) != 3 || dry.Import.Skills[1].Status != "conflict" || dry.Import.MCP.Servers != 3 || dry.Import.MCP.Secrets != 1 {
+	// The server with the fake secret counts; the one whose env holds only ${REFS_TOKEN} and the one with no
+	// env don't (the old key-name rule counted the ${…} reference too).
+	if len(dry.Import.Skills) != 3 || dry.Import.Skills[1].Status != "conflict" || dry.Import.MCP.Servers != 4 || dry.Import.MCP.Secrets != 1 {
 		t.Fatalf("dry run JSON = %+v", dry.Import)
 	}
 
@@ -278,6 +288,31 @@ func TestImportAgainstRealServer(t *testing.T) {
 		t.Fatalf("%d grant tokens left unrevoked", n)
 	}
 
+	// Then doctor's secret scan, by the same value rule, reports plain-text secrets under exactly that one
+	// server: its findings' key paths name one MCP server (mcp.notes…), never the reference-only one
+	// (mcp.refs…). (After the JSON dry run: that run is a failed import without --yes and exits 1.)
+	secretServers := func() map[string]bool {
+		docOut, docCode := a.run(false, "", "doctor", "--json", "--no-report")
+		if docCode != 0 && docCode != 1 {
+			t.Fatalf("doctor --json --no-report: exit %d\n%s", docCode, docOut)
+		}
+		doc := parseDoctor(t, docOut)
+		servers := map[string]bool{}
+		for _, f := range doc.check("secrets").findings("plain_text_secret") {
+			if !strings.HasPrefix(f.KeyPath, "mcp.") {
+				t.Errorf("secret finding outside MCP: %+v", f)
+				continue
+			}
+			rest := strings.TrimPrefix(f.KeyPath, "mcp.")
+			name, _, _ := strings.Cut(rest, ".")
+			servers[name] = true
+		}
+		return servers
+	}
+	if servers := secretServers(); len(servers) != 1 || !servers["notes"] {
+		t.Errorf("doctor found plain-text secrets under %v, want only the notes server", servers)
+	}
+
 	// sync shows the pending switch-over, and does it only with the adopt confirmation.
 	o = a.mustRun(false, "", "sync", "--dry-run")
 	if !strings.Contains(o, "retire (now managed by quiver)") || !strings.Contains(o, "~/.claude/CLAUDE.md (instructions)") {
@@ -295,6 +330,12 @@ func TestImportAgainstRealServer(t *testing.T) {
 		t.Fatalf("sync --adopt: %s", o)
 	}
 	a.checkSwitchedOver(claudeJSONBefore)
+	// After the switch-over the synced opencode.json now points at quiver's rendered instructions, and doctor's
+	// scan (over now four agent config files) still finds plain-text secrets under only the notes server: the
+	// reference-only refs server never counts.
+	if servers := secretServers(); len(servers) != 1 || !servers["notes"] {
+		t.Errorf("after the switch-over doctor found plain-text secrets under %v, want only the notes server", servers)
+	}
 
 	// The pending switch-over is done; import finds nothing more.
 	if j, err := journalOf(a); err != nil || j.Pending != nil || len(j.Profiles) != 1 || j.MachineID == "" || j.Server == "" {

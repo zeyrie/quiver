@@ -392,11 +392,28 @@ func TestUnenroll(t *testing.T) {
 	c.sb.WriteFile(t, c.home(".fake/AGENTS.md"), "# mine\n")
 	c.mustRun("sync", "--yes")
 
-	out := c.mustRun("unenroll", "--dry-run")
-	if !strings.Contains(out, "Would back up and remove") {
-		t.Fatalf("dry run: %s", out)
+	out, _, code := c.run("unenroll", "--dry-run")
+	if code != 0 || !strings.Contains(out, "Would back up and remove") ||
+		!strings.Contains(out, "Would revoke this machine's token on the server (or ask you to revoke it in the console when the server can't be reached).") {
+		t.Fatalf("dry run: exit %d: %s", code, out)
 	}
-	c.mustRun("unenroll", "--yes")
+	if c.srv.SelfRevokes() != 0 {
+		t.Fatalf("--dry-run revoked the machine on the server (%d calls)", c.srv.SelfRevokes())
+	}
+	// --dry-run changes nothing: state.json, sync.lock, config.toml and quiver's directories are still there.
+	for _, kept := range []string{c.sb.Paths.StateFile(), c.sb.Paths.Lock(), c.sb.Paths.ConfigFile(), c.sb.Paths.ConfigDir,
+		c.sb.Paths.Skills(), c.sb.Paths.Rendered(), c.sb.Paths.Work(), c.sb.Paths.Secrets()} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("--dry-run removed %s: %v", kept, err)
+		}
+	}
+	out = c.mustRun("unenroll", "--yes")
+	if !strings.Contains(out, "This machine is no longer enrolled, and the server revoked its token.") {
+		t.Fatalf("unenroll output: %s", out)
+	}
+	if c.srv.SelfRevokes() != 1 {
+		t.Fatalf("self revokes = %d, want 1", c.srv.SelfRevokes())
+	}
 	if _, err := os.Stat(c.home(".fake/settings.txt")); !os.IsNotExist(err) {
 		t.Fatal("managed file left after unenroll")
 	}
@@ -408,6 +425,24 @@ func TestUnenroll(t *testing.T) {
 	}
 	if got := c.sb.ReadFile(t, c.home(".fake/AGENTS.md")); got != "# mine\n" {
 		t.Fatalf("the user's file wasn't restored around the block: %q", got)
+	}
+	// Tidy after unenroll: the empty directories quiver made are gone (config, skills, rendered, secrets, work),
+	// and so are the empty state.json and sync.lock. The backups directory holds the unenroll's backups, so the
+	// state directory stays; the cache holds the downloaded blobs, so it stays too.
+	for _, gone := range []string{c.sb.Paths.ConfigDir, c.sb.Paths.Skills(), c.sb.Paths.Rendered(), c.sb.Paths.Work(), c.sb.Paths.Secrets(),
+		c.sb.Paths.StateFile(), c.sb.Paths.Lock()} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s left after unenroll", gone)
+		}
+	}
+	if entries, err := os.ReadDir(c.sb.Paths.Backups()); err != nil || len(entries) == 0 {
+		t.Errorf("backups after unenroll = %v, %v; want the unenroll's backups kept", entries, err)
+	}
+	if entries, err := os.ReadDir(c.sb.Paths.BlobStore()); err != nil || len(entries) == 0 {
+		t.Errorf("blob cache after unenroll = %v, %v; want the cached blobs kept", entries, err)
+	}
+	if _, err := os.Stat(c.sb.Paths.StateDir); err != nil {
+		t.Errorf("state directory removed, but backups are in it: %v", err)
 	}
 	if accts, _ := c.kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain items left: %v", accts)
@@ -427,6 +462,171 @@ func TestUnenroll(t *testing.T) {
 	}
 	if accts, _ := c2.kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain items left: %v", accts)
+	}
+	// With --keep-files the state lists items, so it stays (tidy leaves it). The empty config directory goes.
+	if st, err := apply.LoadState(c2.sb.Paths.StateFile()); err != nil || len(st.Items) == 0 {
+		t.Errorf("state.json after --keep-files = %+v, %v; want it kept with its items", st, err)
+	}
+	if _, err := os.Lstat(c2.sb.Paths.ConfigDir); !os.IsNotExist(err) {
+		t.Errorf("the empty config directory stayed after --keep-files")
+	}
+}
+
+// TestUnenrollNotEnrolled: a machine that was never enrolled: unenroll --yes exits 0, says there was nothing
+// to revoke on the server (no console message), and calls nothing on the server.
+func TestUnenrollNotEnrolled(t *testing.T) {
+	c := newCLI(t)
+	out, _, code := c.run("unenroll", "--yes")
+	if code != 0 {
+		t.Fatalf("unenroll on a machine that was never enrolled: exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "This machine isn't enrolled; there was nothing to revoke on the server.") {
+		t.Errorf("unenroll output lacks the not-enrolled line:\n%s", out)
+	}
+	if strings.Contains(out, "Revoke it in the console") || strings.Contains(out, "couldn't be told") {
+		t.Errorf("unenroll on a never-enrolled machine asks to revoke it in the console:\n%s", out)
+	}
+	if c.srv.SelfRevokes() != 0 {
+		t.Fatalf("self revokes = %d, want 0 (never enrolled)", c.srv.SelfRevokes())
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("--json", "unenroll", "--yes")), &res); err != nil {
+		t.Fatalf("unenroll --yes --json: %v", err)
+	}
+	if res["not_enrolled"] != true || res["server_revoked"] != false {
+		t.Errorf("unenroll --json on a never-enrolled machine = %v, want not_enrolled true, server_revoked false", res)
+	}
+	if _, ok := res["server_revoke_error"]; ok {
+		t.Errorf("unenroll --json has server_revoke_error on a never-enrolled machine: %v", res)
+	}
+}
+
+// TestUnenrollDryRunNotEnrolled: a dry run on a machine that isn't enrolled doesn't offer to revoke a token on
+// the server (there is none): no server line, and revoke_on_server is false.
+func TestUnenrollDryRunNotEnrolled(t *testing.T) {
+	c := newCLI(t)
+	out, _, code := c.run("unenroll", "--dry-run")
+	if code != 0 {
+		t.Fatalf("unenroll --dry-run on a never-enrolled machine: exit %d: %s", code, out)
+	}
+	if strings.Contains(out, "Would revoke this machine's token on the server") {
+		t.Errorf("the dry run offers to revoke a token on the server for a machine that was never enrolled:\n%s", out)
+	}
+	if !strings.Contains(out, "Dry run: nothing was changed.") {
+		t.Errorf("dry run output:\n%s", out)
+	}
+	var dry map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("--json", "unenroll", "--dry-run")), &dry); err != nil {
+		t.Fatalf("unenroll --dry-run --json: %v", err)
+	}
+	if v, ok := dry["revoke_on_server"]; !ok || v != false {
+		t.Errorf("unenroll --dry-run --json on a never-enrolled machine = %v, want revoke_on_server false", dry)
+	}
+}
+
+// TestUnenrollJSON: unenroll --yes --json says the server revoked the token; --dry-run --json says it would.
+func TestUnenrollJSON(t *testing.T) {
+	c := newCLI(t)
+	c.profile(1, "x\n")
+	c.enroll()
+	c.mustRun("sync", "--yes")
+	var dry map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("--json", "unenroll", "--dry-run")), &dry); err != nil || dry["revoke_on_server"] != true {
+		t.Fatalf("unenroll --dry-run --json: %v %v", err, dry)
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("--json", "unenroll", "--yes")), &res); err != nil {
+		t.Fatalf("unenroll --yes --json isn't JSON: %v", err)
+	}
+	if res["unenrolled"] != true || res["server_revoked"] != true || res["server_already_revoked"] != false {
+		t.Errorf("unenroll --json = %v, want unenrolled, server_revoked true, server_already_revoked false", res)
+	}
+	if _, ok := res["server_revoke_error"]; ok {
+		t.Errorf("unenroll --json has server_revoke_error when the server was told: %v", res)
+	}
+}
+
+// TestUnenrollOffline: the server can't be reached: the local unenroll still works (exit 0), credentials go,
+// and the output says to revoke the machine in the console too.
+func TestUnenrollOffline(t *testing.T) {
+	c := newCLI(t)
+	c.profile(1, "x\n")
+	c.enroll()
+	c.mustRun("sync", "--yes")
+	c.srv.Close()
+	out, _, code := c.run("unenroll", "--yes")
+	if code != 0 || !strings.Contains(out, "couldn't be told") || !strings.Contains(out, "Revoke it in the console too") {
+		t.Fatalf("offline unenroll: exit %d: %s", code, out)
+	}
+	if accts, _ := c.kc.List(); len(accts) != 0 {
+		t.Fatalf("keychain items left: %v", accts)
+	}
+	if _, err := os.Stat(c.sb.Paths.ConfigFile()); !os.IsNotExist(err) {
+		t.Fatal("config.toml left")
+	}
+	if strings.Contains(c.outputs.String(), c.srv.Token) {
+		t.Fatal("the machine token appeared in the output")
+	}
+	// In JSON: server_revoked false, server_revoke_error present.
+	c2 := newCLI(t)
+	c2.profile(1, "x\n")
+	c2.enroll()
+	c2.mustRun("sync", "--yes")
+	c2.srv.Close()
+	var res map[string]any
+	if err := json.Unmarshal([]byte(c2.mustRun("--json", "unenroll", "--yes")), &res); err != nil {
+		t.Fatalf("offline unenroll --json: %v", err)
+	}
+	if res["server_revoked"] != false || res["server_revoke_error"] == nil || !strings.Contains(res["server_revoke_error"].(string), "can't reach the server") {
+		t.Errorf("offline unenroll --json = %v, want server_revoked false and a server_revoke_error", res)
+	}
+	if strings.Contains(c2.outputs.String(), c2.srv.Token) {
+		t.Fatal("the machine token appeared in the output")
+	}
+}
+
+// TestUnenrollServerError: the server answers 500 to the self-revoke: same fallback (exit 0, the console line).
+func TestUnenrollServerError(t *testing.T) {
+	c := newCLI(t)
+	c.profile(1, "x\n")
+	c.enroll()
+	c.mustRun("sync", "--yes")
+	c.srv.FailSelfRevoke = true
+	out, _, code := c.run("unenroll", "--yes")
+	if code != 0 || !strings.Contains(out, "couldn't be told") || !strings.Contains(out, "Revoke it in the console too") {
+		t.Fatalf("unenroll with a failing server: exit %d: %s", code, out)
+	}
+	if c.srv.SelfRevokes() != 0 {
+		t.Fatalf("self revokes = %d, want 0 (the server failed it)", c.srv.SelfRevokes())
+	}
+	if accts, _ := c.kc.List(); len(accts) != 0 {
+		t.Fatalf("keychain items left: %v", accts)
+	}
+	if _, err := os.Stat(c.sb.Paths.ConfigFile()); !os.IsNotExist(err) {
+		t.Fatal("config.toml left")
+	}
+}
+
+// TestUnenrollAlreadyRevoked: the machine was revoked in the console already: unenroll says so and exits 0
+// without the revoked-machine wipe's error.
+func TestUnenrollAlreadyRevoked(t *testing.T) {
+	c := newCLI(t)
+	c.profile(1, "x\n")
+	c.enroll()
+	c.mustRun("sync", "--yes")
+	c.srv.Revoke()
+	out, _, code := c.run("unenroll", "--yes")
+	if code != 0 || !strings.Contains(out, "had already revoked its token") {
+		t.Fatalf("unenroll of a revoked machine: exit %d: %s", code, out)
+	}
+	if accts, _ := c.kc.List(); len(accts) != 0 {
+		t.Fatalf("keychain items left: %v", accts)
+	}
+	if _, err := os.Stat(c.sb.Paths.ConfigFile()); !os.IsNotExist(err) {
+		t.Fatal("config.toml left")
+	}
+	if strings.Contains(c.outputs.String(), c.srv.Token) {
+		t.Fatal("the machine token appeared in the output")
 	}
 }
 

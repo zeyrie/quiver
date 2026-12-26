@@ -8,6 +8,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/zeyrie/gokit/secret"
+
 	"github.com/zeyrie/quiver/internal/actor"
 	"github.com/zeyrie/quiver/internal/apperr"
 	"github.com/zeyrie/quiver/internal/auth/authtest"
@@ -78,6 +80,58 @@ func TestGrantActors(t *testing.T) {
 	_, err = e.svc.RequestGrant(ctx, ta, machines.GrantInput{Purpose: machines.GrantPurposeImport, Profile: "x"})
 	wantKind(t, err, apperr.KindForbidden)
 	authtest.AssertNoLeak(t, "the log", e.f.Logs.String(), e.secrets...)
+}
+
+// grantStatus returns the machine_grants.status of the grant that issued tok (via its token hash).
+func (e *env) grantStatus(ctx context.Context, tok string) string {
+	e.t.Helper()
+	var status string
+	if err := e.f.Store.Pool.QueryRow(ctx, `SELECT status FROM machine_grants WHERE token_hash = $1`, secret.Hash(tok)).Scan(&status); err != nil {
+		e.t.Fatalf("grant status: %v", err)
+	}
+	return status
+}
+
+// A machine's open import grant ends when the machine is revoked in the console too (the same revoke path as
+// the machine's own self-revoke and the inactivity job): the grant row is revoked, and the machine.revoked
+// event counts it in grants_revoked.
+func TestUserRevokeEndsOpenGrants(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	enrolled := e.approveAndPoll(e.enroll(), "personal")
+	m, err := e.svc.AuthenticateMachine(ctx, enrolled.Token)
+	if err != nil {
+		t.Fatalf("AuthenticateMachine: %v", err)
+	}
+	_, grantTok := e.issued(m, "imported")
+	if st := e.grantStatus(ctx, grantTok); st != "issued" {
+		t.Fatalf("grant status = %q before the revoke, want issued", st)
+	}
+	revoked, err := e.svc.Revoke(ctx, e.actor, enrolled.MachineID, "lost")
+	if err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if revoked.Status != "revoked" || revoked.RevokeReason != machines.ReasonUser {
+		t.Fatalf("revoked = %+v", revoked)
+	}
+	if st := e.grantStatus(ctx, grantTok); st != "revoked" {
+		t.Errorf("grant status after Revoke = %q, want revoked", st)
+	}
+	var grantsRevoked int
+	if err := e.f.Store.Pool.QueryRow(ctx, `SELECT (data->>'grants_revoked')::int FROM events WHERE kind = $1 AND subject_id = $2`,
+		machines.EventMachineRevoked, enrolled.MachineID).Scan(&grantsRevoked); err != nil {
+		t.Fatalf("grants_revoked in the machine.revoked event: %v", err)
+	}
+	if grantsRevoked != 1 {
+		t.Errorf("machine.revoked event grants_revoked = %d, want 1", grantsRevoked)
+	}
+	// Revoking again (already revoked) changes nothing and emits nothing more.
+	if _, err := e.svc.Revoke(ctx, e.actor, enrolled.MachineID, "lost"); err != nil {
+		t.Fatalf("second Revoke: %v", err)
+	}
+	if n := e.countEvents(ctx, "kind = $1 AND subject_id = $2", machines.EventMachineRevoked, enrolled.MachineID); n != 1 {
+		t.Errorf("machine.revoked events = %d, want 1", n)
+	}
 }
 
 // The daily job deletes ended grants after 30 days and keeps their events.

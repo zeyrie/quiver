@@ -27,7 +27,7 @@ func TestMCPCountDeepFiles(t *testing.T) {
 	inlineTOML := filepath.Join(p.CodexDir(), "inline.toml")
 	sb.WriteFile(t, inlineTOML, "a = "+strings.Repeat("{b = ", 100_000)+"1"+strings.Repeat("}", 100_000))
 
-	count := ScanMCP(p)
+	count := ScanMCP(p, nil)
 	byPath := map[string]MCPFile{}
 	for _, f := range count.Files {
 		byPath[f.Path] = f
@@ -41,7 +41,7 @@ func TestMCPCountDeepFiles(t *testing.T) {
 	if f, ok := byPath[claude]; !ok || f.Problem != "isn't valid JSON" || f.Servers != 0 {
 		t.Errorf("claude = %+v, want the isn't-valid-JSON problem", f)
 	}
-	if f := countTOML(manifest.TargetCodex, inlineTOML); f.Problem != "is too deeply nested" || f.Servers != 0 {
+	if f := countTOML(manifest.TargetCodex, inlineTOML, nil); f.Problem != "is too deeply nested" || f.Servers != 0 {
 		t.Errorf("inline-table TOML = %+v, want the too-deeply-nested problem", f)
 	}
 	// Deeply dotted keys (S1): bare, inline-table and header forms, refused quickly.
@@ -56,7 +56,7 @@ func TestMCPCountDeepFiles(t *testing.T) {
 		dotted := filepath.Join(p.CodexDir(), "dotted-"+strings.ReplaceAll(name, " ", "-")+".toml")
 		sb.WriteFile(t, dotted, doc)
 		start := time.Now()
-		f := countTOML(manifest.TargetCodex, dotted)
+		f := countTOML(manifest.TargetCodex, dotted, nil)
 		if f.Problem != "is too deeply nested" || f.Servers != 0 {
 			t.Errorf("%s dotted key = %+v, want the too-deeply-nested problem", name, f)
 		}
@@ -78,7 +78,7 @@ func TestMCPCountFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan MCPCount, 1)
-	go func() { done <- ScanMCP(p) }()
+	go func() { done <- ScanMCP(p, nil) }()
 	select {
 	case count := <-done:
 		found := false

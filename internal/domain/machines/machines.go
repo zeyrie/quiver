@@ -290,12 +290,41 @@ func (s *Service) Revoke(ctx context.Context, a actor.Actor, id uuid.UUID, note 
 	return s.get(ctx, a.ID, id)
 }
 
+// RevokeSelf revokes the calling machine (quiver unenroll): its token stops working at once, as with Revoke
+// from the console, with reason unenrolled and the machine as the event's actor. A machine already revoked
+// changes nothing (its token can't get here anyway: AuthenticateMachine refuses it).
+func (s *Service) RevokeSelf(ctx context.Context, a actor.Actor) error {
+	if err := requireMachine(a); err != nil {
+		return err
+	}
+	return s.inTx(ctx, func(tx store.Tx) error {
+		m, err := tx.Queries().LockMachine(ctx, db.LockMachineParams{OwnerID: a.OwnerID, ID: a.ID})
+		if noRows(err) {
+			return apperr.NotFound("no such machine")
+		}
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if m.Status != "active" {
+			return nil
+		}
+		return s.revoke(ctx, tx, a, m, ReasonUnenrolled, "")
+	})
+}
+
 // revoke revokes a locked, active machine inside tx and records it.
 func (s *Service) revoke(ctx context.Context, tx store.Tx, a actor.Actor, m db.Machine, reason, note string) error {
 	now := s.now()
 	if err := tx.Queries().RevokeMachine(ctx, db.RevokeMachineParams{
 		OwnerID: m.OwnerID, ID: m.ID, Now: now, Reason: reason, Note: note,
 	}); err != nil {
+		return apperr.Internal(err)
+	}
+	// A revoked machine keeps no open import grant: its token is refused anyway (the machine isn't active),
+	// but the grant ends with the machine. One machine.revoked event carries the count, not one grant.revoked per
+	// grant.
+	grants, err := tx.Queries().RevokeOpenMachineGrants(ctx, db.RevokeOpenMachineGrantsParams{OwnerID: m.OwnerID, MachineID: m.ID, Now: now})
+	if err != nil {
 		return apperr.Internal(err)
 	}
 	// TODO(QVR-16): OnRevoke deletes the machine's vault seal and collects the secrets it downloaded
@@ -313,6 +342,9 @@ func (s *Service) revoke(ctx context.Context, tx store.Tx, a actor.Actor, m db.M
 	}
 	if reason == ReasonInactive {
 		data["last_seen_at"] = m.LastSeenAt
+	}
+	if len(grants) > 0 {
+		data["grants_revoked"] = len(grants)
 	}
 	return s.emit(ctx, tx, m.OwnerID, eventActor(a), EventMachineRevoked, subjectMachine, m.ID, data)
 }

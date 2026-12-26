@@ -119,15 +119,35 @@ func syncAndCheck(t *testing.T, c *cli, config, data, state, cache string) {
 		t.Errorf("status --json quiver_home = %q, want %q", st.QuiverHome, want)
 	}
 
-	// unenroll removes everything quiver wrote for the agent tools; the backups stay.
+	// unenroll removes everything quiver wrote for the agent tools; the backups stay. After tidy, the empty
+	// quiver directories and files are gone; with QUIVER_HOME, the directory stays with its marker (and the
+	// backups, and the cached blobs), and nothing else.
 	c.mustRun("unenroll", "--yes")
 	if _, err := os.Lstat(store); !os.IsNotExist(err) {
 		t.Errorf("skill store left after unenroll")
 	}
-	if _, err := os.Lstat(filepath.Join(config, "config.toml")); !os.IsNotExist(err) {
-		t.Errorf("config.toml left after unenroll")
+	for _, gone := range []string{filepath.Join(config, "config.toml"), filepath.Join(state, "state.json"), filepath.Join(state, "sync.lock")} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s left after unenroll", gone)
+		}
 	}
 	nonEmptyDir(t, filepath.Join(state, "backups"))
+	if c.sb.Paths.QuiverHome != "" {
+		// The QUIVER_HOME directory and its .quiver-home marker stay; its empty subdirectories are gone.
+		mustExist(t, c.sb.Paths.QuiverHome, filepath.Join(c.sb.Paths.QuiverHome, ".quiver-home"))
+		for _, sub := range []string{"skills", "rendered", "secrets", "work", "logs", "keyring", "originals"} {
+			if _, err := os.Lstat(filepath.Join(c.sb.Paths.QuiverHome, sub)); !os.IsNotExist(err) {
+				t.Errorf("%s left in QUIVER_HOME after unenroll", sub)
+			}
+		}
+	} else {
+		for _, gone := range []string{config, filepath.Join(data, "skills"), filepath.Join(data, "rendered"), filepath.Join(data, "secrets"),
+			filepath.Join(data, "work")} {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Errorf("%s left after unenroll", gone)
+			}
+		}
+	}
 }
 
 // TestDefaultLocations runs the CLI the way a real machine does: no QUIVER_HOME and no XDG variables, only

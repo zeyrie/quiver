@@ -23,8 +23,9 @@ type Plan struct {
 }
 
 // NewPlan scans the machine. p is where the agent tools keep their files, own is quiver's layout (its skill
-// store's links count as already managed).
-func NewPlan(p targetkit.Paths, own paths.Paths) (*Plan, error) {
+// store's links count as already managed), and hasSecret is the rule that decides which MCP servers hold
+// plain-text secrets (doctor.HasPlainTextSecret in the CLI; nil counts servers only).
+func NewPlan(p targetkit.Paths, own paths.Paths, hasSecret SecretRule) (*Plan, error) {
 	skills, err := ScanSkills(p, own)
 	if err != nil {
 		return nil, err
@@ -33,7 +34,7 @@ func NewPlan(p targetkit.Paths, own paths.Paths) (*Plan, error) {
 	frags, notes := MergeFragments(files)
 	return &Plan{
 		Home: p.Home, Skills: skills, Instructions: files, InstructionSkipped: skipped,
-		Fragments: frags, FragmentNotes: notes, MCP: ScanMCP(p),
+		Fragments: frags, FragmentNotes: notes, MCP: ScanMCP(p, hasSecret),
 	}, nil
 }
 

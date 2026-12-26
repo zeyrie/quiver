@@ -882,6 +882,7 @@ components:
           enum:
             - user
             - inactive
+            - unenrolled
           type:
             - string
             - "null"
@@ -3010,6 +3011,23 @@ paths:
       tags:
         - Machines
   /machines/me:
+    delete:
+      description: "`quiver unenroll` calls this before it deletes its credentials. The machine's token stops working at once (later requests answer 401 machine_revoked), as if revoked in the console; the event `machine.revoked` has reason `unenrolled`. No step-up: only the machine's own token can do this, and only to itself."
+      operationId: revoke-machine-self
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - machine: []
+      summary: Revoke the calling machine (machine token)
+      tags:
+        - Machines
     get:
       operationId: get-machine-self
       responses:

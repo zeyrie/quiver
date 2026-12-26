@@ -133,7 +133,7 @@ type MachineInfo struct {
 	EnrolledIP          *string       `json:"enrolled_ip"`
 	ApprovedAt          time.Time     `json:"approved_at"`
 	RevokedAt           *time.Time    `json:"revoked_at"`
-	RevokeReason        *string       `json:"revoke_reason" enum:"user,inactive"`
+	RevokeReason        *string       `json:"revoke_reason" enum:"user,inactive,unenrolled"`
 	RevokeNote          string        `json:"revoke_note"`
 	LastSeenAt          time.Time     `json:"last_seen_at" doc:"Accurate to a few minutes"`
 	LastReportAt        *time.Time    `json:"last_report_at"`
@@ -286,6 +286,15 @@ func (h machineHandlers) register(api huma.API) {
 		MaxBodyBytes:  maxReportBodyBytes,
 		Errors:        []int{http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge},
 	}, AccessMachine), h.report)
+	huma.Register(api, withAccess(huma.Operation{
+		OperationID:   "revoke-machine-self",
+		Method:        http.MethodDelete,
+		Path:          "/machines/me",
+		Summary:       "Revoke the calling machine (machine token)",
+		Description:   "`quiver unenroll` calls this before it deletes its credentials. The machine's token stops working at once (later requests answer 401 machine_revoked), as if revoked in the console; the event `machine.revoked` has reason `unenrolled`. No step-up: only the machine's own token can do this, and only to itself.",
+		Tags:          tags,
+		DefaultStatus: http.StatusNoContent,
+	}, AccessMachine), h.revokeSelf)
 	huma.Register(api, withAccess(huma.Operation{
 		OperationID: "get-machine",
 		Method:      http.MethodGet,
@@ -700,6 +709,17 @@ func (h machineHandlers) report(ctx context.Context, in *reportInput) (*struct{}
 			Errors: reportItemsIn(d.Errors), LocalSkills: in.Body.LocalSkills, PlainTextSecrets: d.PlainTextSecrets,
 		},
 	}); err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	return nil, nil
+}
+
+func (h machineHandlers) revokeSelf(ctx context.Context, _ *struct{}) (*struct{}, error) {
+	a, err := requireActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.svc.RevokeSelf(ctx, a); err != nil {
 		return nil, h.fail(ctx, err)
 	}
 	return nil, nil

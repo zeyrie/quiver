@@ -145,7 +145,7 @@ func TestSkillWithGitIsKeptLocal(t *testing.T) {
 	}
 
 	// The takeover of a full upload, where every skill group is included, touches no copy of mine.
-	p, err := NewPlan(tk, sb.Paths)
+	p, err := NewPlan(tk, sb.Paths, nil)
 	if err != nil {
 		t.Fatalf("NewPlan: %v", err)
 	}

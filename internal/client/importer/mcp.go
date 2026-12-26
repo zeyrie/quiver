@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
-	"regexp"
 	"sort"
 
 	"github.com/BurntSushi/toml"
@@ -18,15 +17,22 @@ import (
 )
 
 // MCP servers aren't imported in phase 1: they need the vault for their secrets (docs/05, import step 4). Import
-// only counts them, so it can say what waits for the vault. It never reads a secret value: it decides from key
-// names alone whether a server has inline secrets (a non-empty env, environment or headers table, or a key named
-// like a token, key, secret or password), and keeps nothing but the counts. MCP config files stay untouched.
+// only counts them, so it can say what waits for the vault. Whether a server holds a plain-text secret is
+// decided by the same rule as `quiver doctor`'s secret scan (doctor.HasPlainTextSecret, passed in as a
+// SecretRule): values are looked at in memory only, the rule keeps nothing, and import keeps only counts.
+// Nothing is printed, logged, stored or sent; MCP config files stay untouched.
+
+// SecretRule reports whether one MCP server's table (a parsed JSON or TOML object) holds a plain-text secret.
+// In the CLI it is doctor.HasPlainTextSecret, so import and doctor use the same value rule. A nil rule counts
+// servers only.
+type SecretRule func(server any) bool
 
 // MCPFile is one tool's MCP config file and what it holds.
 type MCPFile struct {
-	Tool        string
-	Path        string
-	Servers     int
+	Tool    string
+	Path    string
+	Servers int
+	// WithSecrets is how many of the servers hold at least one plain-text secret (by the SecretRule).
 	WithSecrets int
 	Problem     string // the file couldn't be parsed; counted as zero
 }
@@ -35,18 +41,12 @@ type MCPFile struct {
 type MCPCount struct {
 	Files       []MCPFile
 	Servers     int
-	WithSecrets int
+	WithSecrets int // servers with at least one plain-text secret
 }
 
-var (
-	// secretKeyName matches key names that usually hold a credential.
-	secretKeyName = regexp.MustCompile(`(?i)(token|secret|password|passwd|api[_-]?key|apikey|authorization|bearer|credential|private[_-]?key)`)
-	// secretTables are tables whose entries are usually credentials or carry them (env vars, HTTP headers).
-	secretTables = map[string]bool{"env": true, "environment": true, "headers": true, "http_headers": true, "env_http_headers": true}
-)
-
-// ScanMCP counts the MCP servers in OpenCode's, Claude Code's and Codex's config files.
-func ScanMCP(p targetkit.Paths) MCPCount {
+// ScanMCP counts the MCP servers in OpenCode's, Claude Code's and Codex's config files. hasSecret decides
+// which of them hold plain-text secrets; nil counts servers only (WithSecrets stays 0).
+func ScanMCP(p targetkit.Paths, hasSecret SecretRule) MCPCount {
 	var out MCPCount
 	for _, f := range p.OpenCodeConfigFiles() {
 		out.add(countJSON(manifest.TargetOpenCode, f, func(doc map[string]any) []any {
@@ -64,7 +64,7 @@ func ScanMCP(p targetkit.Paths) MCPCount {
 				servers = append(servers, v) // V1: mcp.<name>
 			}
 			return servers
-		}))
+		}, hasSecret))
 	}
 	out.add(countJSON(manifest.TargetClaudeCode, p.ClaudeJSON(), func(doc map[string]any) []any {
 		m, _ := doc["mcpServers"].(map[string]any)
@@ -73,8 +73,8 @@ func ScanMCP(p targetkit.Paths) MCPCount {
 			servers = append(servers, s)
 		}
 		return servers
-	}))
-	out.add(countTOML(manifest.TargetCodex, filepath.Join(p.CodexDir(), "config.toml")))
+	}, hasSecret))
+	out.add(countTOML(manifest.TargetCodex, filepath.Join(p.CodexDir(), "config.toml"), hasSecret))
 	sort.SliceStable(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
 	return out
 }
@@ -89,7 +89,7 @@ func (c *MCPCount) add(f *MCPFile) {
 }
 
 // countJSON parses a JSON or JSONC file and counts the servers servers() finds in it. A missing file is nil.
-func countJSON(tool, path string, servers func(map[string]any) []any) *MCPFile {
+func countJSON(tool, path string, servers func(map[string]any) []any, hasSecret SecretRule) *MCPFile {
 	data, err := fsx.ReadRegular(path, mcpConfigLimit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -116,7 +116,7 @@ func countJSON(tool, path string, servers func(map[string]any) []any) *MCPFile {
 			continue
 		}
 		f.Servers++
-		if hasInlineSecrets(obj) {
+		if hasSecret != nil && hasSecret(obj) {
 			f.WithSecrets++
 		}
 	}
@@ -124,7 +124,7 @@ func countJSON(tool, path string, servers func(map[string]any) []any) *MCPFile {
 }
 
 // countTOML counts Codex's [mcp_servers.<name>] tables.
-func countTOML(tool, path string) *MCPFile {
+func countTOML(tool, path string, hasSecret SecretRule) *MCPFile {
 	data, err := fsx.ReadRegular(path, mcpConfigLimit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -147,7 +147,7 @@ func countTOML(tool, path string) *MCPFile {
 	}
 	for _, s := range doc.Servers {
 		f.Servers++
-		if hasInlineSecrets(s) {
+		if hasSecret != nil && hasSecret(s) {
 			f.WithSecrets++
 		}
 	}
@@ -168,24 +168,4 @@ func readProblem(err error) string {
 		return "is larger than 16 MiB"
 	}
 	return "can't read it"
-}
-
-// hasInlineSecrets decides from key names and value kinds only, never from a value's text.
-func hasInlineSecrets(obj map[string]any) bool {
-	for k, v := range obj {
-		switch val := v.(type) {
-		case map[string]any:
-			if secretTables[k] && len(val) > 0 {
-				return true
-			}
-			if hasInlineSecrets(val) {
-				return true
-			}
-		case string:
-			if secretKeyName.MatchString(k) && val != "" {
-				return true
-			}
-		}
-	}
-	return false
 }

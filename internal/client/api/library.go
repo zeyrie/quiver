@@ -103,6 +103,12 @@ func (c *Client) RevokeGrant(ctx context.Context, id string) error {
 	return c.jsonCall(ctx, http.MethodDelete, "/api/v1/machines/me/grants/"+url.PathEscape(id), nil, nil)
 }
 
+// RevokeSelf revokes the calling machine on the server (DELETE /machines/me, `quiver unenroll`): its token stops
+// working at once. A machine the server had revoked already answers ErrMachineRevoked, as any other call does.
+func (c *Client) RevokeSelf(ctx context.Context) error {
+	return c.jsonCall(ctx, http.MethodDelete, "/api/v1/machines/me", nil, nil)
+}
+
 // --- library (access token) ---
 
 // Skill is a library skill.

@@ -93,8 +93,9 @@ const (
 
 // Revoke reasons.
 const (
-	ReasonUser     = "user"     // revoked in the console
-	ReasonInactive = "inactive" // unused for InactiveAfter
+	ReasonUser       = "user"       // revoked in the console
+	ReasonInactive   = "inactive"   // unused for InactiveAfter
+	ReasonUnenrolled = "unenrolled" // the machine revoked itself (quiver unenroll)
 )
 
 // Client is where an anonymous request (enrolling) comes from.
