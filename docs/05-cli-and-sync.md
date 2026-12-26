@@ -31,7 +31,8 @@ quiver source list | check [<slug>] | pin <slug> <rev>  sources (phase 2)
 
 quiver agent install | uninstall | run | status        background agent (launchd / systemd user unit)
 quiver backup list | restore <id>                      restore files quiver replaced (local backups)
-quiver unenroll [--keep-files] [--restore|--no-restore]  remove the machine token, the Keychain items and (by default) everything quiver wrote;
+quiver unenroll [--keep-files] [--restore|--no-restore]  revoke the machine on the server, remove the machine token, the Keychain items, (by default)
+                                                       everything quiver wrote, and quiver's directories left empty;
                                                        --restore puts back the originals quiver import replaced
 quiver self-update
 ```
@@ -236,9 +237,14 @@ keychain item under service `quiver`, the secrets directory, the cached manifest
 `config.toml` (so the machine counts as not enrolled), runs the revocation hooks (for later cleanup such as managed MCP entries),
 and tells the user. Files written for agent tools stay; they hold no secrets.
 
-**Unenroll** backs up and removes everything in `state.json` (unless `--keep-files`), then deletes the keychain
-items, `secrets/`, `config.toml` and the cached manifest. It doesn't contact the server (there's no endpoint
-for that), so it tells the user to revoke the machine in the console too.
+**Unenroll** goes in this order: it backs up and removes everything in `state.json` (unless `--keep-files`),
+then tells the server to revoke this machine's token (`DELETE /api/v1/machines/me`, [04](04-api.md)), so the
+token stops working at once; then deletes the keychain items, `secrets/`, `config.toml` and the cached manifest;
+then offers to put back the originals `quiver import` replaced (`--restore` / `--no-restore`); and finally
+removes what is left empty in quiver's own directories. Offline, or when the server answers an error, the local
+unenroll still goes through (exit 0) and the output says to revoke the machine in the console too; a machine the
+server had revoked already says so and exits 0. `--dry-run` calls nothing on the server and changes nothing.
+With the machine revoked, an open import grant of it stops working too.
 
 **Talking to the server.** The CLI never follows redirects (the request carries the machine token); a 3xx is
 reported as a wrong server URL. `429 too_many_requests` is retried: after `Retry-After` (capped at 30 s) or
@@ -296,10 +302,17 @@ Phase 1 checks, in this order:
 3. **`duplicate_skills`** — for each tool detected as installed: Codex lists a skill ID twice when it is in both
    `~/.agents/skills` and `~/.codex/skills` (problem); OpenCode reads a skill ID from two or more of
    `~/.agents/skills`, `~/.claude/skills` and its own `skills/` at different real paths with different content
-   (problem; identical copies are fine). Claude Code reads one directory.
-4. **`unmanaged_skills`** — info per skill ID in the tools' skill directories that quiver doesn't manage (a copy,
-   a link from another tool's directory, a link from elsewhere, or the user's own `.git` checkout); the fix is
-   `quiver import`. These IDs are the report's `local_skills`. Matching them to a known source comes later.
+   (problem; identical copies are fine). Claude Code reads one directory. The summary names the tools: `Codex
+   lists N skill IDs twice` and/or `OpenCode sees N skill IDs more than once, with different content`, joined
+   with `; ` (Codex first).
+4. **`unmanaged_skills`** — info per skill ID in the tools' skill directories that quiver doesn't manage. Only a
+   copy in a tool's skill directory gets the fix `quiver import`: `~/.agents/skills/x (a copy)`. Ones import
+   leaves alone say so and have no fix: a link from another tool's directory (`linked from another tool's
+   directory; managed by another tool; left alone`), a link from elsewhere (`linked from outside the tools' skill
+   directories; your own copy; left alone`) and the user's own `.git` checkout (`your own checkout, with a .git
+   directory; left alone`). The summary counts the two groups separately, e.g. `1 unmanaged skill quiver import
+   can take; 2 unmanaged skills left alone (another tool's or your own)`. These IDs are the report's
+   `local_skills`. Matching them to a known source comes later.
 5. **`codex_override`** — `~/.codex/AGENTS.override.md` exists: warning, since Codex reads it instead of
    `~/.codex/AGENTS.md` (and ignores quiver's block there when the codex target runs).
 6. **`import`** — leftovers of `quiver import` (see step 6 below): a journal of another enrollment (warning,
@@ -507,14 +520,17 @@ the library, not the original files.
 MCP servers need the vault for their secrets, which arrives later (QVR-16), so phase 1 doesn't import them and
 leaves every MCP config untouched. Import counts the servers in OpenCode's config (`mcp.<name>` and
 `mcp.servers.<name>`), `~/.claude.json` (`mcpServers`) and `~/.codex/config.toml` (`[mcp_servers.<name>]`), and
-which of them hold inline secrets, deciding **from key names only**: a non-empty `env`, `environment`,
-`headers`, `http_headers` or `env_http_headers` table, or a key named like a token, secret, password, API key,
-authorization, bearer or credential with a non-empty value. Values are never printed, logged, stored or sent.
-It prints:
+which of them hold at least one plain-text secret, deciding by the same rule as `quiver doctor`'s secret scan
+(step 8 of [Doctor](#doctor)): values are looked at in memory only, and are never printed, logged, stored or
+sent. References (`${VAR}`, `{env:VAR}`, `{file:…}`, `$NAME`) and placeholders don't count, whatever the key is
+called; known token shapes, secret URL query parameters, credential flags in arguments and high-entropy values
+under secret-looking keys do. It prints:
 
 ```
-MCP: found N MCP servers, M with inline secrets; they'll be imported once the vault exists. Their config stays as it is.
+MCP: found N MCP servers, M with plain-text secrets (by quiver doctor's rule); they'll be imported once the vault exists. Their config stays as it is.
 ```
+
+(`--json`: `mcp.servers`, `mcp.with_plain_text_secrets`, and per file `servers` and `with_plain_text_secrets`.)
 
 When the vault exists, import will encrypt inline secrets on the machine, move them into the vault, rewrite the
 config to use a reference, and tell the user which secrets were in plain text, so they can rotate them; each
@@ -523,9 +539,12 @@ server becomes `local-stdio` or `direct-remote`.
 ### 5. Profile and upload
 
 Import asks for the **name of the new profile** (lowercase letters, digits and single hyphens), suggesting this
-machine's hostname (`Ann's MacBook.local` → `anns-macbook`), or `main` when the hostname gives nothing usable.
+machine's hostname (`Ann's MacBook.local` → `anns-macbook`), or `imported` when the hostname gives nothing usable.
 `--profile P` answers it; with `--yes` and no `--profile` the suggestion is used. Every imported skill and
-fragment goes into that profile, and the machine moves to it.
+fragment goes into that profile, and the machine moves to it. It can't be `main` or any other existing profile:
+every account starts with an empty `main` (QVR-12), and a grant only creates a new profile or refills one an
+earlier import from this machine created (ADR-017). Move other machines to the new profile in the console, or
+rename profiles there.
 
 A machine token is read-only towards the library ([08](08-security.md#tokens)), so the upload needs the owner's
 approval, the same way enrollment does: a **machine grant** ([04](04-api.md#machine-grants)).
@@ -649,8 +668,12 @@ refused, with its location.
 The plan lists each skill as `new`, `merged` (identical copies) or `conflict` (with its versions), the links
 left to other tools, the skipped paths with their reasons, each instructions file with its fragment count, every
 fragment with its targets, the MCP count and the switch-over. `--json` prints the same as one object
-(`dry_run`, `import` with `skills`, `external_skills`, `local_skills`, `instructions` (with `notes`), `mcp`,
-`skipped`, `switch_over`; after an upload also `uploaded`, `retired`, `sync`, `duplicates`, `pending`). Exit code
+(`dry_run`, `import` with `skills`, `external_skills`, `local_skills`, `instructions` (with `notes`), `mcp`
+(with `servers`, `with_plain_text_secrets` and `files`), `skipped`, `switch_over`; after an upload also
+`uploaded`, `retired`, `sync`, `duplicates`, `pending`). `quiver unenroll --json` prints `unenrolled`,
+`server_revoked`, `server_already_revoked` (and `server_revoke_error` when the server couldn't be told),
+`removed`, `restored` and `tidied` (the absolute paths tidy removed); `--dry-run --json` adds `revoke_on_server`.
+Exit code
 0 means everything went through, including kept retirements (reported with their warning); 1 means an error, an
 unanswered conflict, or items that failed to switch over (the message says which).
 
