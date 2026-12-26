@@ -50,15 +50,17 @@ function Instructions() {
       await invalidateLibrary(queryClient)
       status.announce('Order saved')
     },
-    onError: (err) => {
+    onError: async (err) => {
+      // Refetch everything that depends on order, so the list matches the server. The mutation stays pending (and
+      // the move buttons disabled) until the reload has finished; the error shows once it has, so "It has been
+      // reloaded" is true when it is read.
+      await invalidateLibrary(queryClient)
       // 409 stale_order: a fragment was added, archived or restored since the list loaded. Nothing was saved.
       setMoveError(
         errorCode(err) === 'stale_order'
           ? new Error('The list of fragments changed since it loaded, so the order wasn’t saved. It has been reloaded: check it and move again.')
           : err,
       )
-      // On an error, show it and refetch everything that depends on order, so the list matches the server.
-      invalidateLibrary(queryClient)
     },
   })
 

@@ -162,6 +162,42 @@ describe('instructions list', () => {
     expect(JSON.parse(mock.calls.find((c) => c.method === 'PUT')!.text)).toEqual({ slugs: ['first', 'added', 'second'] })
   })
 
+  it('keeps the move buttons disabled after a 409 until the reloaded list has arrived', async () => {
+    let order = [
+      fragment({ slug: 'first', title: 'First rules', position: 0 }),
+      fragment({ slug: 'second', title: 'Second rules', position: 1000 }),
+    ]
+    let releaseReload: () => void = () => {}
+    let holdGets = false
+    const mock = mockApi({
+      'GET /api/v1/instructions': async () => {
+        if (holdGets) await new Promise<void>((resolve) => (releaseReload = resolve))
+        return json({ instructions: order })
+      },
+      'PUT /api/v1/instructions/order': () => {
+        order = [...order, fragment({ slug: 'added', title: 'Added rules', position: 2000 })]
+        holdGets = true
+        return problem(409, 'stale_order', 'the instruction fragments changed since the list was read (missing "added")')
+      },
+    })
+    const { user } = renderApp('/instructions')
+    expect(await screen.findByRole('link', { name: 'First rules' })).toBeTruthy()
+    const down = () => screen.getByRole('button', { name: 'Move First rules down' }) as HTMLButtonElement
+    await user.click(down())
+    // The PUT has failed and the reload is on its way, but hasn't arrived: the buttons stay disabled, and the
+    // message that says the list was reloaded isn't shown yet.
+    await waitFor(() => expect(mock.calls.filter((c) => c.method === 'GET' && c.path === '/api/v1/instructions').length).toBeGreaterThan(1))
+    expect(down().disabled).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Added rules' })).toBeNull()
+
+    holdGets = false
+    releaseReload()
+    expect(await screen.findByRole('link', { name: 'Added rules' })).toBeTruthy()
+    await waitFor(() => expect(down().disabled).toBe(false))
+    expect((await screen.findByRole('alert')).textContent).toContain('It has been reloaded')
+  })
+
   it('shows any other error from the server and refetches the list', async () => {
     const mock = mockApi({
       'GET /api/v1/instructions': () =>

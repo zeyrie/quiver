@@ -118,10 +118,10 @@ export function renderQuery(profileSlug: string, target: string) {
 
 /**
  * Everything that can change when a fragment changes: the lists, the fragment itself, profiles (their revisions
- * bump), renders and manifests. Call after every instruction mutation.
+ * bump), renders and manifests. Call after every instruction mutation. Resolves when the active ones have been
+ * refetched (a failed refetch shows on its query, it doesn't reject this).
  */
-export function invalidateLibrary(queryClient: QueryClient) {
-  for (const key of [['instructions'], ['instruction'], ['profiles'], ['profile'], ['profile-items'], ['render'], ['manifest']]) {
-    void queryClient.invalidateQueries({ queryKey: key })
-  }
+export async function invalidateLibrary(queryClient: QueryClient): Promise<void> {
+  const keys = [['instructions'], ['instruction'], ['profiles'], ['profile'], ['profile-items'], ['render'], ['manifest']]
+  await Promise.all(keys.map((key) => queryClient.invalidateQueries({ queryKey: key })))
 }

@@ -79,6 +79,9 @@ func (h apiHandlers) registerInstructions(api huma.API) {
 		Tags:          []string{"Library"},
 		DefaultStatus: http.StatusCreated,
 	}), h.createInstruction)
+	// The static path /instructions/order sits next to /instructions/{slug}: chi tries the static segment first and
+	// falls back to {slug} for the other methods, so a fragment called "order" still works with GET, PATCH and
+	// DELETE. A future PUT /instructions/{slug} would collide with this route; reserve the slug "order" first.
 	huma.Register(api, libraryOp(huma.Operation{
 		OperationID: "reorder-instructions",
 		Method:      http.MethodPut,
