@@ -44,16 +44,51 @@ func New() Target { return Target{} }
 // Name implements apply.Target.
 func (Target) Name() string { return Name }
 
-// Roots implements apply.Target: OpenCode's config directory and quiver's rendered-instructions directory.
+// Roots implements apply.Target: OpenCode's config directory and quiver's rendered-instructions directory. A
+// rendered file from before QUIVER_HOME or XDG_DATA_HOME changed is elsewhere: when state.json records this target
+// writing a file with exactly the rendered file's shape (<dir>/rendered/opencode.md), that one file is a root too
+// (never its directory, so nothing else there can be touched), and the next sync removes it (QVR-32) instead of
+// failing on it every time. It's skipped when the `rendered` directory itself is a symlink.
 func (Target) Roots(env apply.Env) []string {
-	return []string{targetkit.ForEnv(env).OpenCodeConfigDir(), targetkit.RenderedDir(env)}
+	roots := []string{targetkit.ForEnv(env).OpenCodeConfigDir(), targetkit.RenderedDir(env)}
+	for _, f := range env.RecordedFiles(Name) {
+		if isRenderedFile(f) && filepath.Dir(f) != targetkit.RenderedDir(env) && realDir(filepath.Dir(f)) {
+			roots = append(roots, f)
+		}
+	}
+	return roots
 }
 
-// Editors implements apply.EditorProvider: the JSONC editor, told which instructions entries are quiver's
-// (the rendered file).
+// realDir reports whether dir (the old `rendered` directory) is itself a real directory, or gone: then the file
+// in it is gone too, and its record is only forgotten. A symlink there (or anything else) is skipped. Its
+// ancestors are trusted like those of quiver's other roots (a symlinked /var or ~/.local/share is fine).
+func realDir(dir string) bool {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return err == nil && fi.IsDir()
+}
+
+// isRenderedFile reports whether v is a clean absolute path shaped like the rendered file: <dir>/rendered/opencode.md.
+func isRenderedFile(v string) bool {
+	return filepath.IsAbs(v) && filepath.Clean(v) == v &&
+		filepath.Base(v) == renderedName && filepath.Base(filepath.Dir(v)) == "rendered"
+}
+
+// renderedName is the rendered file's name in quiver's rendered directory (targetkit.OpenCodeRenderedFile).
+const renderedName = "opencode.md"
+
+// Editors implements apply.EditorProvider: the JSONC editor, told which instructions entries are quiver's: the
+// rendered file's current path, and the exact entries state.json records quiver adding (a path from before
+// QUIVER_HOME or XDG_DATA_HOME changed, say), so a stale entry is replaced or removed instead of forgotten (QVR-32).
+// A user's entry that only looks like quiver's is never matched.
 func (Target) Editors(env apply.Env) []apply.ConfigEditor {
-	ours := targetkit.OpenCodeRenderedFile(env)
-	return []apply.ConfigEditor{jsonc.Editor{Owned: func(v string) bool { return v == ours }}}
+	ours := map[string]bool{targetkit.OpenCodeRenderedFile(env): true}
+	for _, v := range env.RecordedEntries(Name, InstructionsKey) {
+		ours[v] = true
+	}
+	return []apply.ConfigEditor{jsonc.Editor{Owned: func(v string) bool { return ours[v] }}}
 }
 
 // Desired implements apply.Target.
@@ -80,7 +115,9 @@ func (Target) Desired(_ context.Context, env apply.Env) ([]apply.Item, error) {
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, apply.ConfigKey(p.OpenCodeConfigFile(), jsonc.Name, InstructionsKey, value))
+		entry := apply.ConfigKey(p.OpenCodeConfigFile(), jsonc.Name, InstructionsKey, value)
+		entry.Entries = []string{rendered}
+		items = append(items, entry)
 
 		if placeholder := agentsPlaceholder(env, p); placeholder != nil {
 			items = append(items, *placeholder)

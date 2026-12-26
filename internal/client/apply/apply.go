@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/zeyrie/quiver/internal/client/fsx"
 )
@@ -249,6 +250,8 @@ func (e *Engine) record(st *State, c Change, rev int64) {
 		si.Mode = it.fileMode()
 	case KindDir:
 		si.Mode = it.fileMode()
+	case KindConfigEdit:
+		si.Entries = slices.Clone(it.Entries)
 	}
 	switch {
 	case it.Kind == KindDir && c.Prev != nil && c.Prev.Kind == KindDir:
