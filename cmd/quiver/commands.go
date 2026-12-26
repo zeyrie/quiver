@@ -487,16 +487,20 @@ func (a *app) unenrollCmd() *cobra.Command {
 					return fmt.Errorf("unenrolled, but putting the originals back failed: %w", err)
 				}
 			}
-			// At the very end, still under the lock: after RestoreOriginals, which needs state.json and
-			// originals. A tidy error is a warning; it doesn't change the exit code.
-			tidied, tidyErr := d.TidyAfterUnenroll()
-			if tidyErr != nil {
-				a.warn("Couldn't remove some of quiver's empty directories: %v", tidyErr)
-			}
 			left := 0
 			for _, r := range restored {
 				if !r.Done {
 					left++
+				}
+			}
+			// At the very end, still under the lock, and only when the unenroll itself succeeded (every original
+			// that was asked back is back): after RestoreOriginals (which needs state.json and originals) and
+			// before the final lines. A tidy error is a warning; it doesn't change the exit code.
+			var tidied []string
+			if left == 0 {
+				var tidyErr error
+				if tidied, tidyErr = d.TidyAfterUnenroll(); tidyErr != nil {
+					a.warn("Couldn't remove some of quiver's empty directories: %v", tidyErr)
 				}
 			}
 			if a.jsonOut {
