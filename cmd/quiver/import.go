@@ -40,7 +40,7 @@ func (a *app) importCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&fl.yes, "yes", "y", false, "don't ask: use --profile and --prefer, upload, and switch over to the managed files")
 	cmd.Flags().BoolVar(&fl.noSync, "no-sync", false, "upload only; leave the local files until the next quiver sync")
 	cmd.Flags().BoolVar(&fl.noBrowser, "no-browser", false, "don't open the approval page in a browser")
-	cmd.Flags().StringVar(&fl.profile, "profile", "", "name of the new profile (default: asked, suggesting this machine's hostname)")
+	cmd.Flags().StringVar(&fl.profile, "profile", "", "name of the new profile import creates (default: asked, suggesting this machine's hostname; not main, which every account has already)")
 	cmd.Flags().StringSliceVar(&fl.prefer, "prefer", nil, "for a skill whose copies differ, keep the one in the first of these that has one: "+
 		strings.Join(importer.PreferValues, ", ")+" (repeat or comma-separate)")
 	return cmd
@@ -323,7 +323,7 @@ func unresolved(plan *importer.Plan, lib map[string]*importer.LibrarySkill, pref
 // askProfile asks for the new profile's name.
 func (a *app) askProfile(suggested string) (string, error) {
 	for {
-		ans, err := a.ask(fmt.Sprintf("Name of the new profile for this machine [%s]: ", suggested))
+		ans, err := a.ask(fmt.Sprintf("Name of the new profile for this machine (import creates it; main exists already) [%s]: ", suggested))
 		if err != nil {
 			return "", err
 		}

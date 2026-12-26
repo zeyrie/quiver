@@ -489,7 +489,10 @@ func setItems(ctx context.Context, lib Library, profile string, drop map[string]
 	}
 }
 
-// SuggestProfile turns a hostname into a profile slug ("Ann's MacBook.local" → "anns-macbook"), or "main".
+// SuggestProfile turns a hostname into a profile slug ("Ann's MacBook.local" → "anns-macbook"), or "imported"
+// when the hostname gives nothing usable. It never suggests "main": every account has main from sign-up
+// (QVR-12), and an import grant can only create a new profile or reuse one an earlier import from this
+// machine created (ADR-017), so "main" would always be refused.
 func SuggestProfile(hostname string) string {
 	h := strings.ToLower(hostname)
 	h = strings.TrimSuffix(h, ".local")
@@ -499,7 +502,7 @@ func SuggestProfile(hostname string) string {
 	h = strings.ReplaceAll(h, "'", "")
 	s := Slugify(h)
 	if s == "fragment" || len(s) > 64 {
-		return "main"
+		return "imported"
 	}
 	return s
 }

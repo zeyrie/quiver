@@ -225,7 +225,9 @@ func TestSlugifyAndSuggestProfile(t *testing.T) {
 			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
 		}
 	}
-	for in, want := range map[string]string{"Ann's MacBook.local": "anns-macbook", "build-01.example.com": "build-01", "": "main"} {
+	// A hostname that gives nothing usable suggests "imported", never "main": every account has main from
+	// sign-up and an import grant can only create a new profile (ADR-017), so "main" would always be refused.
+	for in, want := range map[string]string{"Ann's MacBook.local": "anns-macbook", "build-01.example.com": "build-01", "": "imported"} {
 		if got := SuggestProfile(in); got != want {
 			t.Errorf("SuggestProfile(%q) = %q, want %q", in, got, want)
 		}
