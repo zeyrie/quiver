@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -635,6 +636,90 @@ func TestSkillOwnerIsolation(t *testing.T) {
 	}
 }
 
+func TestSkillBaseVersionAndUnarchive(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	skill, _ := e.createSkill(e.a, "demo")
+	v2, _, err := e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{
+		Message: "second", Files: filesFor("demo", "Second"), BaseVersion: 1,
+	})
+	if err != nil || v2.Version != 2 {
+		t.Fatalf("current base version = %+v, %v", v2, err)
+	}
+	// A stale base is 409 stale_version and writes no version (and no event).
+	eventsBefore := len(e.events(e.ownerA))
+	_, _, err = e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{
+		Message: "lost", Files: filesFor("demo", "Lost"), BaseVersion: 1,
+	})
+	wantCode(t, err, "stale_version")
+	if versions, _ := e.svc.ListSkillVersions(ctx, e.a, "demo"); len(versions) != 2 {
+		t.Errorf("stale push wrote a version: %d versions", len(versions))
+	}
+	if len(e.events(e.ownerA)) != eventsBefore {
+		t.Errorf("stale push wrote events: %v", e.eventKinds(e.ownerA))
+	}
+	// Base 0 skips the check.
+	if v3, _, err := e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{Files: filesFor("demo", "Third")}); err != nil || v3.Version != 3 {
+		t.Fatalf("unchecked push = %+v, %v", v3, err)
+	}
+	// A negative base is invalid before anything is read or written.
+	_, _, err = e.svc.AddSkillVersion(ctx, e.a, "demo", library.AddSkillVersionInput{Files: filesFor("demo", "x"), BaseVersion: -1})
+	wantKind(t, err, apperr.KindInvalid)
+
+	// A profile includes the skill: the manifest lists it.
+	base := e.createProfile(e.a, "base", "Base", "", []string{"opencode"})
+	e.setItems(base, []library.ItemInput{{Kind: manifest.KindSkill, RefID: skill.ID, Mode: manifest.ModeInclude}})
+	m, err := e.svc.ResolveManifest(ctx, e.a, "base")
+	if err != nil || len(m.Skills) != 1 || m.Skills[0].ID != "demo" || m.Skills[0].Version != 3 {
+		t.Fatalf("manifest before archive = %+v, %v", m, err)
+	}
+	revBefore := e.profileRev("base")
+
+	// Archive drops it from the manifest and bumps the revision; unarchive brings it back with a new revision.
+	if _, err := e.svc.ArchiveSkill(ctx, e.a, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := e.svc.ResolveManifest(ctx, e.a, "base"); len(m.Skills) != 0 {
+		t.Errorf("manifest after archive = %+v", m.Skills)
+	}
+	if got := e.profileRev("base"); got != revBefore+1 {
+		t.Errorf("archive revision = %d, want %d", got, revBefore+1)
+	}
+	eventsBefore = len(e.events(e.ownerA))
+	restored, err := e.svc.UnarchiveSkill(ctx, e.a, "demo")
+	if err != nil || restored.ArchivedAt != nil {
+		t.Fatalf("unarchive = %+v, %v", restored, err)
+	}
+	evs := e.events(e.ownerA)[eventsBefore:]
+	if len(evs) != 1 || evs[0].Kind != library.EventSkillUnarchived || evs[0].Data["slug"] != "demo" {
+		t.Errorf("unarchive events = %+v", evs)
+	}
+	if list, _ := e.svc.ListSkills(ctx, e.a, false); len(list) != 1 || list[0].Slug != "demo" {
+		t.Errorf("list after unarchive = %+v", list)
+	}
+	if m, _ := e.svc.ResolveManifest(ctx, e.a, "base"); len(m.Skills) != 1 || m.Skills[0].ID != "demo" {
+		t.Errorf("manifest after unarchive = %+v", m.Skills)
+	}
+	if got := e.profileRev("base"); got != revBefore+2 {
+		t.Errorf("unarchive revision = %d, want %d", got, revBefore+2)
+	}
+	// Unarchiving a skill that isn't archived is a no-op that writes nothing.
+	eventsBefore = len(e.events(e.ownerA))
+	if again, err := e.svc.UnarchiveSkill(ctx, e.a, "demo"); err != nil || again.ArchivedAt != nil {
+		t.Errorf("second unarchive = %+v, %v", again, err)
+	}
+	if len(e.events(e.ownerA)) != eventsBefore {
+		t.Error("second unarchive wrote an event")
+	}
+	if got := e.profileRev("base"); got != revBefore+2 {
+		t.Errorf("second unarchive bumped the revision to %d", got)
+	}
+	// Unarchive needs a writer and the owner's slug.
+	if _, err := e.svc.UnarchiveSkill(ctx, e.b, "demo"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("bob unarchive = %v", err)
+	}
+}
+
 func TestInstructionLifecycle(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -657,9 +742,20 @@ func TestInstructionLifecycle(t *testing.T) {
 	if v1.Version != 1 || v1.BodySHA256 != content.HashBytes([]byte("Be kind.")) {
 		t.Errorf("v1 = %+v", v1)
 	}
+	if frag.BodySHA256 != content.HashBytes([]byte("Be kind.")) {
+		t.Errorf("created fragment's body hash = %s, want the hash of the first body", frag.BodySHA256.Prefixed())
+	}
 	detail, err := e.svc.GetInstruction(ctx, e.a, "house-rules")
 	if err != nil || string(detail.Body) != "Be kind." || detail.Version.ID != v1.ID {
 		t.Errorf("detail = %+v, %v", detail, err)
+	}
+	// The detail and the list both carry the current version's body hash.
+	if detail.Instruction.BodySHA256 != content.HashBytes([]byte("Be kind.")) {
+		t.Errorf("detail body hash = %s, want the current body's", detail.Instruction.BodySHA256.Prefixed())
+	}
+	if listed, err := e.svc.ListInstructions(ctx, e.a, false); err != nil || len(listed) != 1 ||
+		listed[0].BodySHA256 != content.HashBytes([]byte("Be kind.")) {
+		t.Errorf("listed = %+v, %v", listed, err)
 	}
 
 	// Validation.
@@ -693,6 +789,14 @@ func TestInstructionLifecycle(t *testing.T) {
 	detail, _ = e.svc.GetInstruction(ctx, e.a, "house-rules")
 	if string(detail.Body) != "Be kind, and clear." || detail.Version.Version != 2 {
 		t.Errorf("stale edit changed the fragment: %+v", detail)
+	}
+	// The body hash follows the new current version, in the detail and in the list.
+	wantV2 := content.HashBytes([]byte("Be kind, and clear."))
+	if detail.Instruction.BodySHA256 != wantV2 || detail.Instruction.BodySHA256 == frag.BodySHA256 {
+		t.Errorf("detail body hash after v2 = %s, want %s", detail.Instruction.BodySHA256.Prefixed(), wantV2.Prefixed())
+	}
+	if listed, err := e.svc.ListInstructions(ctx, e.a, false); err != nil || len(listed) != 1 || listed[0].BodySHA256 != wantV2 {
+		t.Errorf("listed after v2 = %+v, %v", listed, err)
 	}
 	// base_version 0 skips the check (for imports).
 	v3, err := e.svc.AddInstructionVersion(ctx, e.a, "house-rules", library.AddInstructionVersionInput{Body: []byte("third")})
@@ -731,7 +835,7 @@ func TestInstructionLifecycle(t *testing.T) {
 	// Listing is ordered by position then slug.
 	e.createInstruction(e.a, "alpha", 1, nil, "alpha body")
 	e.createInstruction(e.a, "zeta", 5, nil, "zeta body")
-	list, err := e.svc.ListInstructions(ctx, e.a)
+	list, err := e.svc.ListInstructions(ctx, e.a, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -766,7 +870,7 @@ func TestInstructionOwnerIsolation(t *testing.T) {
 	for name, call := range map[string]func() error{
 		"get": func() error { _, err := e.svc.GetInstruction(ctx, e.b, "rules"); return err },
 		"list": func() error {
-			list, err := e.svc.ListInstructions(ctx, e.b)
+			list, err := e.svc.ListInstructions(ctx, e.b, false)
 			if err == nil && len(list) != 0 {
 				t.Errorf("B sees A's instructions: %+v", list)
 			}
@@ -779,6 +883,12 @@ func TestInstructionOwnerIsolation(t *testing.T) {
 		},
 		"version": func() error {
 			_, err := e.svc.AddInstructionVersion(ctx, e.b, "rules", library.AddInstructionVersionInput{Body: []byte("x"), BaseVersion: 1})
+			return err
+		},
+		"versions": func() error { _, err := e.svc.ListInstructionVersions(ctx, e.b, "rules"); return err },
+		"archive":  func() error { _, err := e.svc.ArchiveInstruction(ctx, e.b, "rules"); return err },
+		"unarchive": func() error {
+			_, err := e.svc.UnarchiveInstruction(ctx, e.b, "rules")
 			return err
 		},
 	} {
@@ -798,6 +908,174 @@ func TestInstructionOwnerIsolation(t *testing.T) {
 	}
 	if len(e.eventKinds(e.ownerB)) != 0 {
 		t.Errorf("B wrote events: %v", e.eventKinds(e.ownerB))
+	}
+}
+
+func TestInstructionArchive(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	frag := e.createInstruction(e.a, "rules", 10, nil, "Be kind.\r\n")
+	if v, err := e.svc.AddInstructionVersion(ctx, e.a, "rules", library.AddInstructionVersionInput{Body: []byte("Be kind.\r\nv2"), BaseVersion: 1}); err != nil || v.Version != 2 {
+		t.Fatalf("v2 = %+v, %v", v, err)
+	}
+
+	// The list reports the current body's byte size, and the detail does too.
+	list, err := e.svc.ListInstructions(ctx, e.a, false)
+	if err != nil || len(list) != 1 || list[0].Size != int64(len("Be kind.\r\nv2")) {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	detail, err := e.svc.GetInstruction(ctx, e.a, "rules")
+	if err != nil || detail.Instruction.Size != int64(len("Be kind.\r\nv2")) || string(detail.Body) != "Be kind.\r\nv2" {
+		t.Fatalf("detail = %+v, %v", detail, err)
+	}
+
+	// Versions are newest first.
+	versions, err := e.svc.ListInstructionVersions(ctx, e.a, "rules")
+	if err != nil || len(versions) != 2 || versions[0].Version != 2 || versions[1].Version != 1 || versions[1].Message != "" {
+		t.Fatalf("versions = %+v, %v", versions, err)
+	}
+	if _, err := e.svc.ListInstructionVersions(ctx, e.a, "nope"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("versions of an unknown fragment: %v", err)
+	}
+
+	// A profile includes the fragment; its manifest and render list the fragment.
+	base := e.createProfile(e.a, "base", "Base", "", []string{"opencode", "codex"})
+	e.setItems(base, []library.ItemInput{{Kind: manifest.KindInstructionFragment, RefID: frag.ID, Mode: manifest.ModeInclude}})
+	m, err := e.svc.ResolveManifest(ctx, e.a, "base")
+	if err != nil || len(m.Instructions["opencode"]) != 1 {
+		t.Fatalf("manifest before archive = %+v, %v", m, err)
+	}
+	revBefore := e.profileRev("base")
+
+	// Archive: it leaves the default list and manifests, and profiles that include it get a new revision.
+	eventsBefore := len(e.events(e.ownerA))
+	e.clock.Advance(time.Minute)
+	archived, err := e.svc.ArchiveInstruction(ctx, e.a, "rules")
+	if err != nil || archived.ArchivedAt == nil || !archived.ArchivedAt.Equal(e.clock.Now()) || archived.Size != int64(len("Be kind.\r\nv2")) {
+		t.Fatalf("archive = %+v, %v", archived, err)
+	}
+	if got := e.eventKinds(e.ownerA); len(got) != eventsBefore+1 || got[len(got)-1] != library.EventInstructionArchived {
+		t.Errorf("archive events = %v", got)
+	}
+	lastEvent := e.events(e.ownerA)[len(e.events(e.ownerA))-1]
+	if lastEvent.SubjectType != "instruction_fragment" || lastEvent.SubjectID == nil || *lastEvent.SubjectID != frag.ID || lastEvent.Data["slug"] != "rules" {
+		t.Errorf("archive event = %+v", lastEvent)
+	}
+	if list, err := e.svc.ListInstructions(ctx, e.a, false); err != nil || len(list) != 0 {
+		t.Errorf("archived fragment in default list: %+v, %v", list, err)
+	}
+	if list, err := e.svc.ListInstructions(ctx, e.a, true); err != nil || len(list) != 1 || list[0].ArchivedAt == nil {
+		t.Errorf("include_archived list = %+v, %v", list, err)
+	}
+	if got := e.profileRev("base"); got != revBefore+1 {
+		t.Errorf("archive revision = %d, want %d", got, revBefore+1)
+	}
+	m, err = e.svc.ResolveManifest(ctx, e.a, "base")
+	if err != nil || len(m.Instructions["opencode"]) != 0 || len(m.Instructions["codex"]) != 0 {
+		t.Errorf("manifest after archive = %+v, %v", m, err)
+	}
+	rendered, err := e.svc.RenderInstructions(ctx, e.a, "base", "opencode")
+	if err != nil || strings.Contains(string(rendered.Content), "Be kind.") {
+		t.Errorf("render after archive = %q, %v", rendered.Content, err)
+	}
+
+	// Archiving twice is a no-op: no event, no revision bump.
+	eventsAfterArchive := len(e.events(e.ownerA))
+	revAfterArchive := e.profileRev("base")
+	again, err := e.svc.ArchiveInstruction(ctx, e.a, "rules")
+	if err != nil || again.ArchivedAt == nil || !again.ArchivedAt.Equal(*archived.ArchivedAt) {
+		t.Errorf("second archive = %+v, %v", again, err)
+	}
+	if len(e.events(e.ownerA)) != eventsAfterArchive || e.profileRev("base") != revAfterArchive {
+		t.Error("second archive wrote an event or bumped a revision")
+	}
+
+	// An archived fragment keeps its versions readable, but a new version or a PATCH is 409 instruction_archived.
+	if _, err := e.svc.ListInstructionVersions(ctx, e.a, "rules"); err != nil {
+		t.Errorf("versions of an archived fragment: %v", err)
+	}
+	if _, err := e.svc.GetInstruction(ctx, e.a, "rules"); err != nil {
+		t.Errorf("archived fragment should still be gettable: %v", err)
+	}
+	_, err = e.svc.AddInstructionVersion(ctx, e.a, "rules", library.AddInstructionVersionInput{Body: []byte("nope"), BaseVersion: 2})
+	wantCode(t, err, "instruction_archived")
+	title := "Renamed"
+	_, err = e.svc.UpdateInstruction(ctx, e.a, "rules", library.UpdateInstructionInput{Title: &title})
+	wantCode(t, err, "instruction_archived")
+	pos := 20
+	_, err = e.svc.UpdateInstruction(ctx, e.a, "rules", library.UpdateInstructionInput{Position: &pos})
+	wantCode(t, err, "instruction_archived")
+	if len(e.events(e.ownerA)) != eventsAfterArchive || e.profileRev("base") != revAfterArchive {
+		t.Error("refused writes wrote an event or bumped a revision")
+	}
+
+	// Including an archived fragment is invalid for a profile that doesn't already include it; a profile that
+	// already includes it can keep it (its items stay saveable), and excluding one is allowed (removes an
+	// inherited fragment).
+	current := e.getItems(base)
+	if _, err := e.svc.ReplaceProfileItems(ctx, e.a, "base", current.Revision, []library.ItemInput{
+		{Kind: manifest.KindInstructionFragment, RefID: frag.ID, Mode: manifest.ModeInclude},
+	}); err != nil {
+		t.Errorf("keeping an archived fragment the profile already includes: %v", err)
+	}
+	other := e.createProfile(e.a, "other", "Other", "", nil)
+	otherItems := e.getItems(other)
+	_, err = e.svc.ReplaceProfileItems(ctx, e.a, "other", otherItems.Revision, []library.ItemInput{
+		{Kind: manifest.KindInstructionFragment, RefID: frag.ID, Mode: manifest.ModeInclude},
+	})
+	wantKind(t, err, apperr.KindInvalid)
+	child := e.createProfile(e.a, "child", "Child", "base", nil)
+	childItems := e.getItems(child)
+	if _, err := e.svc.ReplaceProfileItems(ctx, e.a, "child", childItems.Revision, []library.ItemInput{
+		{Kind: manifest.KindInstructionFragment, RefID: frag.ID, Mode: manifest.ModeExclude},
+	}); err != nil {
+		t.Errorf("excluding an archived fragment: %v", err)
+	}
+
+	// Unarchive: it comes back into the list, manifest and render, and bumps the revision again.
+	e.clock.Advance(time.Minute)
+	revBeforeUnarchive := e.profileRev("base")
+	restored, err := e.svc.UnarchiveInstruction(ctx, e.a, "rules")
+	if err != nil || restored.ArchivedAt != nil {
+		t.Fatalf("unarchive = %+v, %v", restored, err)
+	}
+	if got := e.eventKinds(e.ownerA); got[len(got)-1] != library.EventInstructionUnarchived {
+		t.Errorf("unarchive event = %v", got)
+	}
+	if list, err := e.svc.ListInstructions(ctx, e.a, false); err != nil || len(list) != 1 || list[0].ArchivedAt != nil {
+		t.Errorf("list after unarchive = %+v, %v", list, err)
+	}
+	if got := e.profileRev("base"); got != revBeforeUnarchive+1 {
+		t.Errorf("unarchive revision = %d, want %d", got, revBeforeUnarchive+1)
+	}
+	if m, err := e.svc.ResolveManifest(ctx, e.a, "base"); err != nil || len(m.Instructions["opencode"]) != 1 {
+		t.Errorf("manifest after unarchive = %+v, %v", m, err)
+	}
+	if rendered, err := e.svc.RenderInstructions(ctx, e.a, "base", "opencode"); err != nil || !strings.Contains(string(rendered.Content), "Be kind.") {
+		t.Errorf("render after unarchive = %q, %v", rendered.Content, err)
+	}
+	// Unarchiving one that isn't archived is a no-op.
+	eventsAfterUnarchive := len(e.events(e.ownerA))
+	revAfterUnarchive := e.profileRev("base")
+	if again, err := e.svc.UnarchiveInstruction(ctx, e.a, "rules"); err != nil || again.ArchivedAt != nil {
+		t.Errorf("second unarchive = %+v, %v", again, err)
+	}
+	if len(e.events(e.ownerA)) != eventsAfterUnarchive || e.profileRev("base") != revAfterUnarchive {
+		t.Error("second unarchive wrote an event or bumped a revision")
+	}
+
+	// Unknown fragment and another owner's fragment.
+	if _, err := e.svc.ArchiveInstruction(ctx, e.a, "nope"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("archive unknown: %v", err)
+	}
+	if _, err := e.svc.UnarchiveInstruction(ctx, e.a, "nope"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("unarchive unknown: %v", err)
+	}
+	if _, err := e.svc.ArchiveInstruction(ctx, e.b, "rules"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("archive another owner's fragment: %v", err)
+	}
+	if list, _ := e.svc.ListInstructions(ctx, e.b, true); len(list) != 0 {
+		t.Errorf("B sees A's fragments: %+v", list)
 	}
 }
 
@@ -916,6 +1194,75 @@ func TestProfileLifecycle(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// Every new account starts with the empty profile "main", created in the same transaction as the account.
+func TestCreateAccountProfile(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner := uuid.NewV7()
+	if _, err := e.st.Pool.Exec(ctx,
+		`INSERT INTO users (id, username, email, created_at, updated_at) VALUES ($1, 'carol', 'carol@example.com', $2, $2)`,
+		owner, start); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	// CreateAccountProfile takes the caller's transaction, so it commits or rolls back with the rest of account creation.
+	if err := e.st.InTx(ctx, func(tx store.Tx) error { return e.svc.CreateAccountProfile(ctx, tx, owner) }); err != nil {
+		t.Fatal(err)
+	}
+	carol := actor.Actor{Kind: actor.User, ID: owner, OwnerID: owner}
+	p, err := e.svc.GetProfile(ctx, carol, library.MainProfileSlug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Slug != "main" || p.Name != library.MainProfileName || p.Revision != 1 || p.ParentSlug != nil || p.ParentID != nil {
+		t.Errorf("profile = %+v", p)
+	}
+	if strings.Join(p.Targets, ",") != "opencode,claude-code,codex,agents" {
+		t.Errorf("targets = %v", p.Targets)
+	}
+	if items, err := e.svc.GetProfileItems(ctx, carol, library.MainProfileSlug); err != nil || len(items.Items) != 0 || items.Revision != 1 {
+		t.Errorf("items = %+v, %v", items, err)
+	}
+	// One profile.created event, actor system, with the same fields CreateProfile writes plus the reason.
+	evs := e.events(owner)
+	if len(evs) != 1 {
+		t.Fatalf("events = %+v, want one", evs)
+	}
+	ev := evs[0]
+	if ev.Kind != library.EventProfileCreated || ev.ActorType != string(events.ActorSystem) || ev.SubjectType != "profile" ||
+		ev.SubjectID == nil || *ev.SubjectID != p.ID {
+		t.Errorf("event = %+v", ev)
+	}
+	want := map[string]any{
+		"slug": "main", "name": "Main", "parent": "", "revision": float64(1), "reason": "account_created",
+		"targets": []any{"opencode", "claude-code", "codex", "agents"},
+	}
+	if fmt.Sprint(ev.Data) != fmt.Sprint(want) {
+		t.Errorf("event data = %v\n want %v", ev.Data, want)
+	}
+	// A rolled-back account-creation transaction leaves no profile and no event.
+	other := uuid.NewV7()
+	if _, err := e.st.Pool.Exec(ctx,
+		`INSERT INTO users (id, username, email, created_at, updated_at) VALUES ($1, 'dave', 'dave@example.com', $2, $2)`,
+		other, start); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	boom := errors.New("account creation failed")
+	if err := e.st.InTx(ctx, func(tx store.Tx) error {
+		if err := e.svc.CreateAccountProfile(ctx, tx, other); err != nil {
+			return err
+		}
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want %v", err, boom)
+	}
+	if _, err := e.svc.GetProfile(ctx, actor.Actor{Kind: actor.User, ID: other, OwnerID: other}, "main"); !apperr.IsCode(err, apperr.CodeNotFound) {
+		t.Errorf("profile after rollback: %v", err)
+	}
+	if got := e.eventKinds(other); len(got) != 0 {
+		t.Errorf("events after rollback = %v", got)
+	}
+}
 
 func TestProfileOwnerIsolation(t *testing.T) {
 	e := newEnv(t)
@@ -1068,6 +1415,86 @@ func TestProfileItemsAndRevisions(t *testing.T) {
 	}
 }
 
+// Archiving a skill or fragment a profile already includes doesn't make the profile unsaveable: a PUT keeping the
+// archived item (plus another change) succeeds, while adding a different archived item is still 422 invalid.
+func TestProfileItemsKeepArchivedIncludes(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	keptSkill, _ := e.createSkill(e.a, "kept-skill")
+	otherSkill, _ := e.createSkill(e.a, "other-skill")
+	keptFrag := e.createInstruction(e.a, "kept-frag", 0, nil, "Kept")
+	otherFrag := e.createInstruction(e.a, "other-frag", 1000, nil, "Other")
+	fresh, _ := e.createSkill(e.a, "fresh-skill")
+	p := e.createProfile(e.a, "personal", "Personal", "", nil)
+	items := e.setItems(p, []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: keptSkill.ID, Mode: manifest.ModeInclude},
+		{Kind: manifest.KindInstructionFragment, RefID: keptFrag.ID, Mode: manifest.ModeInclude},
+	})
+	// Archive both included references.
+	if _, err := e.svc.ArchiveSkill(ctx, e.a, "kept-skill"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ArchiveSkill(ctx, e.a, "other-skill"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ArchiveInstruction(ctx, e.a, "kept-frag"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ArchiveInstruction(ctx, e.a, "other-frag"); err != nil {
+		t.Fatal(err)
+	}
+	// Archiving bumped the profile's revision.
+	cur := e.getItems(p)
+	if cur.Revision == items.Revision {
+		t.Fatalf("archiving didn't bump the revision: still %d", cur.Revision)
+	}
+
+	// Keeping the archived skill and fragment (plus adding a fresh skill) succeeds.
+	kept := []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: keptSkill.ID, Mode: manifest.ModeInclude},
+		{Kind: manifest.KindInstructionFragment, RefID: keptFrag.ID, Mode: manifest.ModeInclude},
+		{Kind: manifest.KindSkill, RefID: fresh.ID, Mode: manifest.ModeInclude},
+	}
+	after, err := e.svc.ReplaceProfileItems(ctx, e.a, "personal", cur.Revision, kept)
+	if err != nil {
+		t.Fatalf("replace keeping archived includes: %v", err)
+	}
+	if len(after.Items) != 3 {
+		t.Errorf("items after replace = %+v", after.Items)
+	}
+	// The manifest still leaves the archived ones out.
+	m, err := e.svc.ResolveManifest(ctx, e.a, "personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Skills) != 1 || m.Skills[0].ID != "fresh-skill" || len(m.Instructions["opencode"]) != 0 {
+		t.Errorf("manifest = %+v", m)
+	}
+
+	// Adding a different archived skill is refused, even when the archived-included ones stay.
+	for name, extra := range map[string]library.ItemInput{
+		"archived skill":    {Kind: manifest.KindSkill, RefID: otherSkill.ID, Mode: manifest.ModeInclude},
+		"archived fragment": {Kind: manifest.KindInstructionFragment, RefID: otherFrag.ID, Mode: manifest.ModeInclude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cur := e.getItems(p)
+			_, err := e.svc.ReplaceProfileItems(ctx, e.a, "personal", cur.Revision, append(append([]library.ItemInput{}, kept...), extra))
+			wantKind(t, err, apperr.KindInvalid)
+			if err == nil || !strings.Contains(err.Error(), "is archived") {
+				t.Errorf("err = %v, want archived", err)
+			}
+		})
+	}
+	// A profile that includes an archived item can also drop it.
+	cur = e.getItems(p)
+	dropped, err := e.svc.ReplaceProfileItems(ctx, e.a, "personal", cur.Revision, []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: fresh.ID, Mode: manifest.ModeInclude},
+	})
+	if err != nil || len(dropped.Items) != 1 {
+		t.Errorf("dropping the archived include: %+v, %v", dropped, err)
+	}
+}
+
 func TestRevisionBumpsOnLibraryChanges(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
@@ -1153,9 +1580,17 @@ func TestRevisionBumpsOnLibraryChanges(t *testing.T) {
 		t.Errorf("archive revisions: base %d->%d child %d->%d excluded %d->%d",
 			baseRev, e.profileRev("base"), childRev2, e.profileRev("child"), exclRev, e.profileRev("excluded"))
 	}
-	// Including an archived skill in a profile is invalid.
+	// A profile that doesn't include the archived skill can't start including it; one that already includes it
+	// can keep it.
 	baseNow := e.getItems(base)
-	_, err := e.svc.ReplaceProfileItems(ctx, e.a, "base", baseNow.Revision, []library.ItemInput{
+	if _, err := e.svc.ReplaceProfileItems(ctx, e.a, "base", baseNow.Revision, []library.ItemInput{
+		{Kind: manifest.KindSkill, RefID: skill.ID, Mode: manifest.ModeInclude},
+	}); err != nil {
+		t.Errorf("keeping an archived skill the profile already includes: %v", err)
+	}
+	fresh := e.createProfile(e.a, "fresh", "Fresh", "", nil)
+	freshNow := e.getItems(fresh)
+	_, err := e.svc.ReplaceProfileItems(ctx, e.a, "fresh", freshNow.Revision, []library.ItemInput{
 		{Kind: manifest.KindSkill, RefID: skill.ID, Mode: manifest.ModeInclude},
 	})
 	wantKind(t, err, apperr.KindInvalid)
@@ -1292,7 +1727,7 @@ func TestRenderInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, _ := e.svc.GetProfile(ctx, e.a, "personal")
-	want := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit in the console or with `quiver instructions edit`. -->\n\nB body without newline\n", profile.Revision)
+	want := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit it in the Quiver console. -->\n\nB body without newline\n", profile.Revision)
 	if string(rendered.Content) != want {
 		t.Errorf("rendered opencode:\n%q\nwant:\n%q", rendered.Content, want)
 	}
@@ -1304,7 +1739,7 @@ func TestRenderInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantClaude := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit in the console or with `quiver instructions edit`. -->\n\nA body\n\nB body without newline\n", profile.Revision)
+	wantClaude := fmt.Sprintf("<!-- Managed by quiver (profile: personal, revision %d). Edit it in the Quiver console. -->\n\nA body\n\nB body without newline\n", profile.Revision)
 	if string(renderedClaude.Content) != wantClaude {
 		t.Errorf("rendered claude-code:\n%q\nwant:\n%q", renderedClaude.Content, wantClaude)
 	}
@@ -1321,7 +1756,7 @@ func TestRenderInstructions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(empty.Content) != "<!-- Managed by quiver (profile: empty, revision 1). Edit in the console or with `quiver instructions edit`. -->\n" {
+	if string(empty.Content) != "<!-- Managed by quiver (profile: empty, revision 1). Edit it in the Quiver console. -->\n" {
 		t.Errorf("empty render = %q", empty.Content)
 	}
 	// Editing a fragment changes the rendered content's hash.

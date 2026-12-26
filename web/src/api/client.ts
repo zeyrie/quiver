@@ -3,7 +3,13 @@ import createClient from 'openapi-fetch'
 import type { paths } from './schema'
 
 // Every request goes through this client. Its types come from api/openapi.yaml (`task gen`).
-export const api = createClient<paths>({ baseUrl: '/api/v1', credentials: 'same-origin' })
+// `fetch` is looked up late so tests can stub globalThis.fetch after this module loads; `baseUrl` is absolute
+// because Node's Request rejects relative URLs (in the browser it is the same origin as a relative one).
+export const api = createClient<paths>({
+  baseUrl: new URL('/api/v1', globalThis.location?.origin ?? 'http://localhost').href,
+  credentials: 'same-origin',
+  fetch: (input: Request) => globalThis.fetch(input),
+})
 
 /** An error answer of the API (RFC 9457 problem+json). */
 export class ApiError extends Error {

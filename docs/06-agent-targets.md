@@ -102,7 +102,7 @@ Quiver renders, for each target, the profile's fragments selected for that targe
 behind a generated header:
 
 ```markdown
-<!-- Managed by quiver (profile: personal, revision 42). Edit in the console or with `quiver instructions edit`. -->
+<!-- Managed by quiver (profile: personal, revision 42). Edit it in the Quiver console. -->
 ```
 
 The header is one line. When fragments exist, a blank line follows, then each fragment's body in position

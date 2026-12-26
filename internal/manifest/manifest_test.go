@@ -78,6 +78,14 @@ func catalog() manifest.Catalog {
 				Current:  1,
 				Versions: map[int]manifest.FragmentVersion{1: {Version: 1, BodySHA256: bodyHash('4')}},
 			},
+			id(14): {
+				Slug:     "old-rules",
+				Title:    "Old rules",
+				Position: 1,
+				Current:  1,
+				Archived: true,
+				Versions: map[int]manifest.FragmentVersion{1: {Version: 1, BodySHA256: bodyHash('5')}},
+			},
 		},
 	}
 }
@@ -415,6 +423,25 @@ func TestResolveInstructions(t *testing.T) {
 	}
 	if len(m.Instructions) != 1 {
 		t.Errorf("only targets of the profile appear: %v", m.Instructions)
+	}
+
+	// Archived fragments are skipped.
+	archived := manifest.Profile{
+		Slug:    "p",
+		Targets: []string{"opencode", "codex"},
+		Items: []manifest.Item{
+			{Kind: manifest.KindInstructionFragment, RefID: id(14), Mode: manifest.ModeInclude},
+			{Kind: manifest.KindInstructionFragment, RefID: id(11), Mode: manifest.ModeInclude},
+		},
+	}
+	m, err = manifest.Resolve(archived, catalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"opencode", "codex"} {
+		if got := m.Instructions[target]; len(got) != 1 || got[0] != bodyHash('2') {
+			t.Errorf("instructions[%s] with an archived fragment = %v, want [%s]", target, got, bodyHash('2'))
+		}
 	}
 
 	// Unknown fragment.

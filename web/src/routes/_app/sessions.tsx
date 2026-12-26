@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 
 import { revokeSession, type SessionInfo, sessionsQuery } from '@/api/auth'
+import { PageHeader } from '@/components/page'
 import { ErrorMessage, SecondaryButton } from '@/components/ui'
 
 export const Route = createFileRoute('/_app/sessions')({
@@ -24,13 +25,11 @@ function Sessions() {
     },
   })
   return (
-    <main className="mx-auto max-w-2xl p-8">
-      <Link to="/" className="text-sm underline">
-        ← Back
-      </Link>
-      <h1 className="mt-4 text-2xl font-semibold tracking-tight">Your sessions</h1>
-      <p className="mt-1 text-sm text-neutral-500">Browsers where you are signed in. Revoke any you don’t recognise.</p>
-      <ErrorMessage error={sessions.error ?? revoke.error} />
+    <div className="mx-auto max-w-4xl p-6 md:p-8">
+      <PageHeader title="Your sessions" description="Browsers where you are signed in. Revoke any you don’t recognise." />
+      <div className="mt-4">
+        <ErrorMessage error={sessions.error ?? revoke.error} />
+      </div>
       <ul className="mt-6 divide-y divide-neutral-200 rounded-xl border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
         {sessions.data?.sessions.map((s) => (
           <li key={s.id} className="flex items-center justify-between gap-4 p-4 text-sm">
@@ -50,6 +49,6 @@ function Sessions() {
           </li>
         ))}
       </ul>
-    </main>
+    </div>
   )
 }

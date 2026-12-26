@@ -151,6 +151,11 @@ type Options struct {
 	Logger    *slog.Logger
 	// Argon2 sets the cost of recovery code hashes. The zero value uses DefaultArgon2; tests make it cheap.
 	Argon2 Argon2Params
+	// NewAccount, when set, runs inside the transaction that creates a user (CreateOwner, CreateMember), after
+	// the user, their key and the user.created event exist; an error rolls the user back. The server passes
+	// library.Service.CreateAccountProfile, so every new account starts with its own profile. Optional: without
+	// it a user is created with no profiles.
+	NewAccount func(ctx context.Context, tx store.Tx, userID uuid.UUID) error
 }
 
 // Service is console sign-in. It is safe for concurrent use.

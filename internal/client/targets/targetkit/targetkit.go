@@ -14,6 +14,7 @@ import (
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/paths"
+	libmanifest "github.com/zeyrie/quiver/internal/manifest"
 )
 
 // Paths of the agent tools, resolved from the user's home directory and XDG config base directory.
@@ -210,9 +211,11 @@ func SkillItems(links []SkillLink) []apply.Item {
 
 // --- instructions ------------------------------------------------------------------------------------------
 
-// InstructionHeader is the generated header line of every rendered instruction document (docs/06).
+// InstructionHeader is the generated header line of every rendered instruction document (docs/06). The server
+// renders the same line (libmanifest.InstructionHeader), and this wrapper keeps the client tests and the importer
+// reading it from one place.
 func InstructionHeader(profile string, revision int64) string {
-	return fmt.Sprintf("<!-- Managed by quiver (profile: %s, revision %d). Edit in the console or with `quiver instructions edit`. -->", profile, revision)
+	return libmanifest.InstructionHeader(profile, revision)
 }
 
 // RenderInstructions renders a target's instruction document from the manifest, byte-for-byte as the server

@@ -295,6 +295,39 @@ func TestImportTokenOperationTable(t *testing.T) {
 	}
 }
 
+// The instruction fragment additions: an import token and a machine token get 403 on all three (the allow-list),
+// and none of them is in ImportTokenOperations.
+func TestInstructionArchiveAccess(t *testing.T) {
+	for _, id := range []string{"archive-instruction", "unarchive-instruction", "list-instruction-versions"} {
+		if ImportTokenOperations[id] {
+			t.Errorf("%s is in the import allow-list", id)
+		}
+	}
+	if ImportTokenOperations["unarchive-skill"] {
+		t.Error("unarchive-skill is in the import allow-list")
+	}
+	e := machineAPI(t, roomyMachineLimits)
+	b, secret := e.signedIn("ann", "ann@example.com", true)
+	e.profile(b, "personal")
+	mt := e.enrolled(b, "personal")
+	_, tok := e.grantToken(b, secret, mt.Token, "imported")
+	expect[struct{}](t, b.do("POST", "/instructions", body(map[string]any{"slug": "rules", "title": "Rules", "body": "Be kind."})), 201)
+
+	// The import token and the machine token get 403 from the guard on all three.
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/instructions/rules/versions"},
+		{"DELETE", "/instructions/rules"},
+		{"POST", "/instructions/rules/unarchive"},
+	} {
+		expectProblem(t, e.cli(c.method, c.path, "", tok), 403, "forbidden")
+		expectProblem(t, e.cli(c.method, c.path, "", mt.Token), 403, "forbidden")
+	}
+	// Unarchiving a skill is not in the allow-list either.
+	for _, bearer := range []string{tok, mt.Token} {
+		expectProblem(t, e.cli("POST", "/skills/demo/unarchive", "", bearer), 403, "forbidden")
+	}
+}
+
 // S7: every console call that takes a grant's user code (find, approve, deny) counts against the claim limits,
 // per user and per network.
 func TestGrantCodesAreRateLimited(t *testing.T) {

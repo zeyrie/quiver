@@ -11,6 +11,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"uuid"
@@ -36,7 +37,7 @@ type uploadBody interface {
 }
 
 // unmarshalMultipart decodes a multipart/form-data skill upload (a tar.gz in the "file" field, optional
-// "message", "slug" and "created_from" text fields) into the operation's body. Huma calls it because
+// "message", "slug", "created_from" and "base_version" text fields) into the operation's body. Huma calls it because
 // multipart/form-data is registered as a format; that keeps one operation for JSON and multipart. Huma's
 // MaxBodyBytes has already bounded data.
 func unmarshalMultipart(data []byte, v any) error {
@@ -77,7 +78,7 @@ func unmarshalMultipart(data []byte, v any) error {
 			continue
 		}
 		switch name {
-		case "message", "slug", "created_from":
+		case "message", "slug", "created_from", "base_version":
 			b, err := io.ReadAll(io.LimitReader(part, maxFormFieldBytes+1))
 			_ = part.Close()
 			if err != nil {
@@ -256,7 +257,7 @@ func (h apiHandlers) registerSkills(api huma.API) {
 		Middlewares:      huma.Middlewares{h.uploads.middleware},
 		Errors:           uploadErrors,
 	}), h.createSkill)
-	documentSkillUpload(api, "/skills", http.MethodPost, true)
+	documentSkillUpload(api, "/skills", http.MethodPost, true, false)
 
 	huma.Register(api, libraryOp(huma.Operation{
 		OperationID: "get-skill",
@@ -282,6 +283,15 @@ func (h apiHandlers) registerSkills(api huma.API) {
 		Tags:        []string{"Library"},
 	}), h.archiveSkill)
 	huma.Register(api, libraryOp(huma.Operation{
+		OperationID: "unarchive-skill",
+		Method:      http.MethodPost,
+		Path:        "/skills/{slug}/unarchive",
+		Summary:     "Restore an archived skill",
+		Description: "Clears archived_at: the skill comes back into manifests and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op.",
+		Tags:        []string{"Library"},
+		Errors:      []int{http.StatusUnauthorized, http.StatusNotFound},
+	}), h.unarchiveSkill)
+	huma.Register(api, libraryOp(huma.Operation{
 		OperationID: "list-skill-versions",
 		Method:      http.MethodGet,
 		Path:        "/skills/{slug}/versions",
@@ -294,7 +304,7 @@ func (h apiHandlers) registerSkills(api huma.API) {
 		Method:           http.MethodPost,
 		Path:             "/skills/{slug}/versions",
 		Summary:          "Push a new skill version",
-		Description:      "Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field \"file\", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision.",
+		Description:      "Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field \"file\", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision. base_version, when given and positive, must be the current version, otherwise the answer is 409 stale_version.",
 		Tags:             []string{"Library"},
 		DefaultStatus:    http.StatusCreated,
 		MaxBodyBytes:     maxSkillBodyBytes,
@@ -302,7 +312,7 @@ func (h apiHandlers) registerSkills(api huma.API) {
 		Middlewares:      huma.Middlewares{h.uploads.middleware},
 		Errors:           uploadErrors,
 	}), h.addSkillVersion)
-	documentSkillUpload(api, "/skills/{slug}/versions", http.MethodPost, false)
+	documentSkillUpload(api, "/skills/{slug}/versions", http.MethodPost, false, true)
 
 	huma.Register(api, libraryOp(huma.Operation{
 		OperationID:   "restore-skill-version",
@@ -323,8 +333,8 @@ var uploadErrors = []int{
 }
 
 // documentSkillUpload adds the multipart/form-data alternative to a create-skill or push-version operation in
-// the OpenAPI document.
-func documentSkillUpload(api huma.API, path, method string, withSlug bool) {
+// the OpenAPI document. withSlug is for create-skill, withBaseVersion for push-version.
+func documentSkillUpload(api huma.API, path, method string, withSlug, withBaseVersion bool) {
 	item := api.OpenAPI().Paths[path]
 	if item == nil {
 		return
@@ -344,10 +354,15 @@ func documentSkillUpload(api huma.API, path, method string, withSlug bool) {
 	if withSlug {
 		props["slug"] = &huma.Schema{Type: "string", Description: "Skill ID"}
 	}
+	if withBaseVersion {
+		props["base_version"] = &huma.Schema{Type: "integer", Minimum: ptrFloat(0), Description: "If set, must be the current version or the answer is 409 stale_version"}
+	}
 	op.RequestBody.Content["multipart/form-data"] = &huma.MediaType{
 		Schema: &huma.Schema{Type: "object", Properties: props, Required: requiredProps(withSlug)},
 	}
 }
+
+func ptrFloat(f float64) *float64 { return &f }
 
 func requiredProps(withSlug bool) []string {
 	if withSlug {
@@ -512,6 +527,26 @@ func (h apiHandlers) archiveSkill(ctx context.Context, in *skillSlugInput) (*arc
 	return out, nil
 }
 
+type unarchiveSkillOutput struct {
+	Body struct {
+		Skill skillResponse `json:"skill"`
+	}
+}
+
+func (h apiHandlers) unarchiveSkill(ctx context.Context, in *skillSlugInput) (*unarchiveSkillOutput, error) {
+	a, err := requireActor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	skill, err := h.svc.UnarchiveSkill(ctx, a, in.Slug)
+	if err != nil {
+		return nil, h.fail(ctx, err)
+	}
+	out := &unarchiveSkillOutput{}
+	out.Body.Skill = skillToResponse(skill)
+	return out, nil
+}
+
 type listSkillVersionsOutput struct {
 	Body struct {
 		Versions []skillVersionResponse `json:"versions"`
@@ -540,6 +575,7 @@ type addSkillVersionBody struct {
 	Files       []skillFileInput `json:"files,omitempty" doc:"Skill files; give files or tar_gz_base64, not both"`
 	TarGzBase64 string           `json:"tar_gz_base64,omitempty" doc:"A tar.gz archive of the skill, base64-encoded"`
 	CreatedFrom string           `json:"created_from,omitempty" doc:"console, cli-push, import or source-sync; default console (cli-push for multipart)"`
+	BaseVersion int              `json:"base_version,omitempty" minimum:"0" doc:"If set, must be the current version or the answer is 409 stale_version"`
 
 	tarGz []byte // set by a multipart upload
 }
@@ -549,6 +585,13 @@ func (b *addSkillVersionBody) setUpload(fields map[string]string, tarGz []byte) 
 		return errors.New(`unexpected form field "slug"; the skill is in the path`)
 	}
 	b.Message, b.CreatedFrom, b.tarGz = fields["message"], fields["created_from"], tarGz
+	if raw, ok := fields["base_version"]; ok && raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return errors.New("base_version must be a whole number, 0 or more")
+		}
+		b.BaseVersion = n
+	}
 	return nil
 }
 
@@ -579,6 +622,7 @@ func (h apiHandlers) addSkillVersion(ctx context.Context, in *addSkillVersionInp
 		Files:       files,
 		TarGz:       tarGz,
 		CreatedFrom: in.Body.CreatedFrom,
+		BaseVersion: in.Body.BaseVersion,
 	})
 	if err != nil {
 		return nil, h.fail(ctx, err)

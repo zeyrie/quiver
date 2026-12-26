@@ -129,7 +129,7 @@ func loadCatalogQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID) (manife
 		cat.Skills[v.SkillID] = skill
 	}
 
-	fragRows, err := q.ListInstructions(ctx, ownerID)
+	fragRows, err := q.ListInstructions(ctx, db.ListInstructionsParams{OwnerID: ownerID, IncludeArchived: true})
 	if err != nil {
 		return manifest.Catalog{}, apperr.Internal(err)
 	}
@@ -140,6 +140,7 @@ func loadCatalogQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID) (manife
 			Position: int(row.Position),
 			Targets:  row.Targets,
 			Current:  currentVersion(row.CurrentVersion),
+			Archived: row.ArchivedAt != nil,
 			Versions: map[int]manifest.FragmentVersion{},
 		}
 	}
@@ -208,9 +209,8 @@ func (s *Service) RenderInstructions(ctx context.Context, a actor.Actor, profile
 			bodies = append(bodies, blob.Data)
 		}
 		var buf bytes.Buffer
-		_, _ = fmt.Fprintf(&buf,
-			"<!-- Managed by quiver (profile: %s, revision %d). Edit in the console or with `quiver instructions edit`. -->\n",
-			m.Profile, m.Revision)
+		buf.WriteString(manifest.InstructionHeader(m.Profile, m.Revision))
+		buf.WriteByte('\n')
 		if len(bodies) > 0 {
 			buf.WriteByte('\n')
 			for i, body := range bodies {

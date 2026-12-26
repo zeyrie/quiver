@@ -14,6 +14,7 @@ import (
 	"github.com/zeyrie/quiver/internal/auth"
 	"github.com/zeyrie/quiver/internal/authkeys"
 	"github.com/zeyrie/quiver/internal/config"
+	"github.com/zeyrie/quiver/internal/domain/library"
 	"github.com/zeyrie/quiver/internal/domain/machines"
 	"github.com/zeyrie/quiver/internal/events"
 	"github.com/zeyrie/quiver/internal/keyring"
@@ -66,9 +67,12 @@ func NewAuth(ctx context.Context, cfg *config.Config, logger *slog.Logger, st *s
 	if err := keys.Check(ctx, st.Q); err != nil {
 		return nil, err
 	}
+	recorder := events.NewRecorder(c)
+	lib := library.New(st, recorder, ids.V7{}, c)
 	return auth.New(auth.Options{
-		Store: st, Clock: c, IDs: ids.V7{}, Random: rand.Reader, Events: events.NewRecorder(c),
+		Store: st, Clock: c, IDs: ids.V7{}, Random: rand.Reader, Events: recorder,
 		Keys: keys, PublicURL: cfg.PublicURL, Mailer: mailer, Logger: logger,
+		NewAccount: lib.CreateAccountProfile,
 	})
 }
 

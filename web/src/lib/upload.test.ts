@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest'
+
+import { filesFromFolder, slugFromName } from './upload'
+
+function fakeFile(path: string, content: string): File {
+  const file = new File([content], path.split('/').pop() ?? path, { type: 'text/plain' })
+  Object.defineProperty(file, 'webkitRelativePath', { value: path })
+  return file
+}
+
+describe('filesFromFolder', () => {
+  it('strips the chosen folder name from webkitRelativePath and reports the folder name', async () => {
+    const { folderName, files } = await filesFromFolder([
+      fakeFile('my-skill/SKILL.md', 'skill'),
+      fakeFile('my-skill/scripts/run.sh', 'run'),
+    ])
+    expect(folderName).toBe('my-skill')
+    expect(files.map((f) => f.path)).toEqual(['SKILL.md', 'scripts/run.sh'])
+    expect(files.every((f) => f.include)).toBe(true)
+    expect(new TextDecoder().decode(files[0].bytes)).toBe('skill')
+  })
+
+  it('refuses a folder over the server limits before reading any file', async () => {
+    // Fake Files with just a name and a size whose arrayBuffer throws if it is ever called.
+    const unreadable = (path: string, size: number): File => {
+      const file = new File([], path.split('/').pop() ?? path)
+      Object.defineProperty(file, 'size', { value: size })
+      Object.defineProperty(file, 'webkitRelativePath', { value: path })
+      file.arrayBuffer = () => {
+        throw new Error('a file was read')
+      }
+      return file
+    }
+    const tooMany = Array.from({ length: 1001 }, (_, i) => unreadable(`s/f${i}.txt`, 1))
+    await expect(filesFromFolder(tooMany)).rejects.toThrow('More than 1000 files.')
+    await expect(filesFromFolder([unreadable('s/SKILL.md', 5 * 1024 * 1024 + 1)])).rejects.toThrow('A file is over 5 MB: SKILL.md.')
+    // 11 files of 5 MB each: 55 MB in total, every file under 5 MB.
+    const eleven = Array.from({ length: 11 }, (_, i) => unreadable(`s/f${i}.bin`, 5 * 1024 * 1024))
+    await expect(filesFromFolder(eleven)).rejects.toThrow('The skill is over 50 MB.')
+    // Exactly at the limits is accepted (10 files of 5 MB = 50 MB), and then the files are read.
+    const atLimit = Array.from({ length: 10 }, (_, i) => unreadable(`s/f${i}.bin`, 5 * 1024 * 1024))
+    await expect(filesFromFolder(atLimit)).rejects.toThrow('a file was read')
+  })
+
+  it('ignored files (.DS_Store, __MACOSX/) do not count toward the count, per-file or total limits', async () => {
+    // A File whose size is faked (the bytes stay empty, so reading it is cheap).
+    const sized = (path: string, size: number): File => {
+      const file = fakeFile(path, '')
+      Object.defineProperty(file, 'size', { value: size })
+      return file
+    }
+    // 1001 files, 2 of them ignored: 999 included, so within the 1000-file limit.
+    const many = Array.from({ length: 999 }, (_, i) => fakeFile(`s/f${i}.txt`, 'x'))
+    many.push(sized('s/.DS_Store', 1), sized('s/__MACOSX/._f0.txt', 1))
+    const { files } = await filesFromFolder(many)
+    expect(files).toHaveLength(1001)
+    expect(files.filter((f) => f.include)).toHaveLength(999)
+
+    // An oversized ignored file is fine.
+    const { files: withOversizedIgnored } = await filesFromFolder([
+      fakeFile('s/SKILL.md', 'skill'),
+      sized('s/.DS_Store', 5 * 1024 * 1024 + 1),
+      sized('s/__MACOSX/._SKILL.md', 5 * 1024 * 1024 + 1),
+    ])
+    expect(withOversizedIgnored.filter((f) => f.include)).toHaveLength(1)
+
+    // Ignored files don't count toward the 50 MB total either: 10 x 5 MB included (exactly 50 MB) plus a 5 MB
+    // ignored file would be 55 MB if it counted.
+    const atLimit = Array.from({ length: 10 }, (_, i) => sized(`s/f${i}.bin`, 5 * 1024 * 1024))
+    atLimit.push(sized('s/.DS_Store', 5 * 1024 * 1024))
+    const { files: atLimitFiles } = await filesFromFolder(atLimit)
+    expect(atLimitFiles.filter((f) => f.include)).toHaveLength(10)
+  })
+
+  it('leaves .DS_Store and __MACOSX/ unchecked instead of dropping them', async () => {
+    const { files } = await filesFromFolder([
+      fakeFile('my-skill/SKILL.md', 'skill'),
+      fakeFile('my-skill/.DS_Store', 'junk'),
+      fakeFile('my-skill/__MACOSX/._SKILL.md', 'junk'),
+      fakeFile('my-skill/sub/.DS_Store', 'junk'),
+    ])
+    const included = Object.fromEntries(files.map((f) => [f.path, f.include]))
+    expect(included).toEqual({
+      '.DS_Store': false,
+      'SKILL.md': true,
+      '__MACOSX/._SKILL.md': false,
+      'sub/.DS_Store': false,
+    })
+  })
+})
+
+describe('slugFromName', () => {
+  it('strips .tar.gz and .tgz and makes a slug', () => {
+    expect(slugFromName('My Skill.tar.gz')).toBe('my-skill')
+    expect(slugFromName('My_Skill.tgz')).toBe('my-skill')
+    expect(slugFromName('PDF helper')).toBe('pdf-helper')
+    expect(slugFromName('--Weird--Name--')).toBe('weird-name')
+    expect(slugFromName('a'.repeat(80)).length).toBe(64)
+  })
+})

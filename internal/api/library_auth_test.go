@@ -158,6 +158,9 @@ var libraryWrites = []struct{ method, path, ct string }{
 	{"PUT", "/profiles/p/items", "application/json"},
 	{"PATCH", "/instructions/rules", "application/json"},
 	{"DELETE", "/skills/demo", ""},
+	{"POST", "/skills/demo/unarchive", "application/json"},
+	{"DELETE", "/instructions/rules", ""},
+	{"POST", "/instructions/rules/unarchive", "application/json"},
 }
 
 // Without a session, or with one that hasn't finished TOTP, library requests are refused by the guard before
@@ -311,6 +314,9 @@ func TestLibraryActorKinds(t *testing.T) {
 	expectProblem(t, do("machine", "PUT", "/blobs/"+h.String(), data, "application/octet-stream"), 403, "forbidden")
 	expectProblem(t, do("machine", "POST", "/profiles", jsonBody(map[string]any{"slug": "m", "name": "m"}), "application/json"), 403, "forbidden")
 	expectProblem(t, do("machine", "GET", "/blobs/"+h.String(), nil, ""), 401, "machine_revoked")
+	if rec := do("user", "POST", "/instructions", jsonBody(map[string]any{"slug": "rules", "title": "Rules", "body": "Be kind."}), "application/json"); rec.Code != 201 {
+		t.Fatalf("create fragment = %d %s", rec.Code, rec.Body)
+	}
 	// Tokens: scopes decide.
 	expectProblem(t, do("token", "GET", "/skills", nil, ""), 403, "forbidden")
 	expectProblem(t, do("token", "GET", "/blobs/"+h.String(), nil, ""), 403, "forbidden")
@@ -320,6 +326,32 @@ func TestLibraryActorKinds(t *testing.T) {
 	expectProblem(t, push("reader"), 403, "forbidden")
 	if rec := push("writer"); rec.Code != 201 {
 		t.Errorf("writer push = %d %s", rec.Code, rec.Body)
+	}
+	// A library:read token may list skills and their versions, but archiving and unarchiving need a writer.
+	if rec := do("reader", "GET", "/skills/demo/versions", nil, ""); rec.Code != 200 {
+		t.Errorf("reader list skill versions = %d %s", rec.Code, rec.Body)
+	}
+	expectProblem(t, do("reader", "DELETE", "/skills/demo", nil, ""), 403, "forbidden")
+	expectProblem(t, do("reader", "POST", "/skills/demo/unarchive", nil, ""), 403, "forbidden")
+	if rec := do("writer", "DELETE", "/skills/demo", nil, ""); rec.Code != 200 {
+		t.Errorf("writer archive = %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("writer", "POST", "/skills/demo/unarchive", nil, ""); rec.Code != 200 {
+		t.Errorf("writer unarchive = %d %s", rec.Code, rec.Body)
+	}
+	expectProblem(t, do("machine", "POST", "/skills/demo/unarchive", nil, ""), 403, "forbidden")
+	expectProblem(t, do("token", "POST", "/skills/demo/unarchive", nil, ""), 403, "forbidden")
+	// A library:read token may list fragment versions, but archiving and unarchiving need a writer.
+	if rec := do("reader", "GET", "/instructions/rules/versions", nil, ""); rec.Code != 200 {
+		t.Errorf("reader list versions = %d %s", rec.Code, rec.Body)
+	}
+	expectProblem(t, do("reader", "DELETE", "/instructions/rules", nil, ""), 403, "forbidden")
+	expectProblem(t, do("reader", "POST", "/instructions/rules/unarchive", nil, ""), 403, "forbidden")
+	if rec := do("writer", "DELETE", "/instructions/rules", nil, ""); rec.Code != 200 {
+		t.Errorf("writer archive = %d %s", rec.Code, rec.Body)
+	}
+	if rec := do("writer", "POST", "/instructions/rules/unarchive", nil, ""); rec.Code != 200 {
+		t.Errorf("writer unarchive = %d %s", rec.Code, rec.Body)
 	}
 	// Nobody: the handlers' own backstop, should the guard ever let one through.
 	expectProblem(t, do("", "GET", "/skills", nil, ""), 401, auth.CodeSignInRequired)

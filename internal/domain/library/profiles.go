@@ -174,6 +174,39 @@ func noSuchParent(slug string) error {
 	return apperr.NotFound(fmt.Sprintf("no such parent profile %q", slug))
 }
 
+// Values for the account's own profile, created with the account (docs/04-api.md#profiles).
+const (
+	MainProfileSlug = "main"
+	MainProfileName = "Main"
+)
+
+// CreateAccountProfile creates the empty profile every new account starts with: slug "main", name "Main", all
+// four targets and revision 1. It runs inside the account-creation transaction (auth.Options.NewAccount), so an
+// error rolls the user back with it. The event's actor is the system: no user existed a moment before.
+func (s *Service) CreateAccountProfile(ctx context.Context, tx store.Tx, ownerID uuid.UUID) error {
+	q := tx.Queries()
+	id := s.ids.New()
+	if _, err := q.CreateProfile(ctx, db.CreateProfileParams{
+		ID:       id,
+		OwnerID:  ownerID,
+		Slug:     MainProfileSlug,
+		Name:     MainProfileName,
+		Targets:  append([]string{}, manifest.AllTargets...),
+		Revision: 1,
+		Now:      s.clock.Now(),
+	}); err != nil {
+		return apperr.Internal(fmt.Errorf("library: create account profile: %w", err))
+	}
+	return s.emit(ctx, tx, actor.Actor{Kind: actor.System, OwnerID: ownerID}, EventProfileCreated, "profile", id, map[string]any{
+		"slug":     MainProfileSlug,
+		"name":     MainProfileName,
+		"parent":   "",
+		"targets":  manifest.AllTargets,
+		"revision": 1,
+		"reason":   "account_created",
+	})
+}
+
 // UpdateProfile changes a profile's name, targets or parent. Any change bumps the revision. Changing the parent
 // locks the profile and the new parent in ID order and checks the one-level rule after locking: the new parent
 // has no parent, and the profile has no children.
@@ -443,6 +476,21 @@ func (s *Service) ReplaceProfileItems(ctx context.Context, a actor.Actor, slug s
 			// The grant names an existing profile: other machines may be on it.
 			return ProfileItems{}, apperr.Forbidden("", fmt.Sprintf("an import token may only fill a profile that an import from this machine created; %q wasn't", slug))
 		}
+		// The includes the profile already has: keeping an archived skill or fragment that is already included is
+		// allowed, only a new archived include is refused. This read is safe before the profile lock: references
+		// are locked FOR SHARE (in checkItemRef) before profiles (the lock order), and any concurrent change to the
+		// profile's items bumps its revision, which the base_revision check under the lock turns into 409
+		// stale_revision.
+		currentItems, err := q.ListProfileItems(ctx, db.ListProfileItemsParams{OwnerID: a.OwnerID, ProfileID: current.ID})
+		if err != nil {
+			return ProfileItems{}, apperr.Internal(err)
+		}
+		existingIncludes := make(map[string]struct{}, len(currentItems))
+		for _, it := range currentItems {
+			if it.Mode == manifest.ModeInclude {
+				existingIncludes[it.Kind+":"+it.RefID.String()] = struct{}{}
+			}
+		}
 		refs := make([]ItemInput, 0, len(items))
 		refs = append(refs, items...)
 		sort.Slice(refs, func(i, j int) bool {
@@ -452,7 +500,7 @@ func (s *Service) ReplaceProfileItems(ctx context.Context, a actor.Actor, slug s
 			return uuidLess(refs[i].RefID, refs[j].RefID)
 		})
 		for _, it := range refs {
-			if err := checkItemRef(ctx, q, a.OwnerID, it); err != nil {
+			if err := checkItemRef(ctx, q, a.OwnerID, it, existingIncludes); err != nil {
 				return ProfileItems{}, err
 			}
 		}
@@ -562,8 +610,11 @@ func validateProfileItem(it ItemInput) error {
 // checkItemRef verifies that an item's ref exists for the owner (and a pin points at an existing version). It
 // reads the skill or fragment FOR SHARE, so a concurrent new version or archive waits for this transaction and
 // then sees the new item when it bumps revisions. A ref that doesn't exist and one that belongs to another user
-// give the same error.
-func checkItemRef(ctx context.Context, q *db.Queries, ownerID uuid.UUID, it ItemInput) error {
+// give the same error. Including an archived ref is refused unless existingIncludes (the profile's current
+// includes, keyed kind:id) already includes it: an item that is already there stays saveable after its skill or
+// fragment is archived.
+func checkItemRef(ctx context.Context, q *db.Queries, ownerID uuid.UUID, it ItemInput, existingIncludes map[string]struct{}) error {
+	_, alreadyIncluded := existingIncludes[it.Kind+":"+it.RefID.String()]
 	switch it.Kind {
 	case manifest.KindSkill:
 		skill, err := q.ShareSkillByID(ctx, db.ShareSkillByIDParams{OwnerID: ownerID, ID: it.RefID})
@@ -573,7 +624,7 @@ func checkItemRef(ctx context.Context, q *db.Queries, ownerID uuid.UUID, it Item
 			}
 			return apperr.Internal(err)
 		}
-		if it.Mode == manifest.ModeInclude && skill.ArchivedAt != nil {
+		if it.Mode == manifest.ModeInclude && skill.ArchivedAt != nil && !alreadyIncluded {
 			return apperr.Invalid("items", fmt.Sprintf("skill %q is archived", skill.Slug))
 		}
 		if it.Pin != nil {
@@ -599,6 +650,9 @@ func checkItemRef(ctx context.Context, q *db.Queries, ownerID uuid.UUID, it Item
 				return apperr.Invalid("items", fmt.Sprintf("instruction fragment %s doesn't exist", it.RefID))
 			}
 			return apperr.Internal(err)
+		}
+		if it.Mode == manifest.ModeInclude && frag.ArchivedAt != nil && !alreadyIncluded {
+			return apperr.Invalid("items", fmt.Sprintf("fragment %q is archived", frag.Slug))
 		}
 		if it.Pin != nil {
 			missing := apperr.Invalid("pin", fmt.Sprintf("instruction fragment %q has no version %d", frag.Slug, it.Pin.Version))

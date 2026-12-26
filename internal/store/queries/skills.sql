@@ -66,6 +66,12 @@ SET archived_at = COALESCE(archived_at, @now), updated_at = @now
 WHERE owner_id = @owner_id AND slug = @slug
 RETURNING *;
 
+-- name: UnarchiveSkill :one
+UPDATE skills
+SET archived_at = NULL, updated_at = @now
+WHERE owner_id = @owner_id AND slug = @slug
+RETURNING *;
+
 -- name: GetSkillVersion :one
 SELECT *
 FROM skill_versions

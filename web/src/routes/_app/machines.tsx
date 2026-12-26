@@ -7,11 +7,12 @@ import {
   type MachineInfo,
   machinesQuery,
   moveMachine,
-  profilesQuery,
   renameMachine,
   revokeMachine,
 } from '@/api/machines'
-import { useStepUp } from '@/components/step-up'
+import { profilesQuery } from '@/api/profiles'
+import { PageHeader } from '@/components/page'
+import { isCancelled, useStepUp } from '@/components/step-up'
 import { ErrorMessage, Field, SecondaryButton } from '@/components/ui'
 
 export const Route = createFileRoute('/_app/machines')({
@@ -28,13 +29,11 @@ function Machines() {
   const pending = useQuery(enrollmentsQuery)
   const waiting = pending.data ?? []
   return (
-    <main className="mx-auto max-w-2xl p-8">
-      <Link to="/" className="text-sm underline">
-        ← Back
-      </Link>
-      <h1 className="mt-4 text-2xl font-semibold tracking-tight">Machines</h1>
-      <p className="mt-1 text-sm text-neutral-500">Computers enrolled to sync your profiles.</p>
-      <ErrorMessage error={machines.error} />
+    <div className="mx-auto max-w-4xl p-6 md:p-8">
+      <PageHeader title="Machines" description="Computers enrolled to sync your profiles." />
+      <div className="mt-4">
+        <ErrorMessage error={machines.error} />
+      </div>
 
       {waiting.length > 0 && (
         <section className="mt-6 rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
@@ -67,7 +66,7 @@ function Machines() {
           </li>
         )}
       </ul>
-    </main>
+    </div>
   )
 }
 
@@ -239,7 +238,7 @@ function MachineRow({ machine }: { machine: MachineInfo }) {
 
       {/* Cancelling the step-up dialog isn't an error to show. */}
       <div className="mt-2">
-        <ErrorMessage error={error instanceof Error && error.message === 'Cancelled.' ? null : error} />
+        <ErrorMessage error={isCancelled(error) ? null : error} />
       </div>
       {stepUp.dialog}
     </li>

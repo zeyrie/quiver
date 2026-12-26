@@ -521,7 +521,7 @@ func TestRenderInstructionsHeaderOnly(t *testing.T) {
 	h.Rev()
 	h.Sync()
 	got := h.Read(h.RenderedOpenCode())
-	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->"
+	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit it in the Quiver console. -->"
 	if r := strings.TrimRight(got, "\n"); r != want {
 		t.Fatalf("header-only:\n%q\nwant\n%q", got, want)
 	}
@@ -540,7 +540,7 @@ func TestInstructionsSeparators(t *testing.T) {
 	got := h.Read(h.RenderedOpenCode())
 	// Same rule as the server's RenderInstructions: each body ends with a newline, bodies are separated by
 	// a blank line; a body's own trailing newlines aren't trimmed.
-	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->\n\nFirst.\n\nSecond.\n\n\nThird\n"
+	want := "<!-- Managed by quiver (profile: personal, revision 2). Edit it in the Quiver console. -->\n\nFirst.\n\nSecond.\n\n\nThird\n"
 	if got != want {
 		t.Fatalf("got:\n%q\nwant:\n%q", got, want)
 	}

@@ -158,7 +158,7 @@ naming those profiles: skills can hold scripts, so one approved import must not 
 `PATCH /machines/{id}` to move the machine that asked to that profile, on the same condition. Everything else is
 403 `forbidden`. So it can't rename, retarget, empty or delete any profile, fill a profile it didn't create (even
 one created in the console under the grant's name after the request), change a skill another profile uses, archive
-or restore skills, edit or version existing fragments, or touch another machine. Machines the owner has put on the
+or restore skills, archive or restore fragments, edit or version existing fragments, or touch another machine. Machines the owner has put on the
 import's own profile do get what a re-import from its machine sets there.
 
 ```
@@ -221,6 +221,7 @@ POST   /api/v1/skills                                      → 201
 GET    /api/v1/skills/{slug}
 PATCH  /api/v1/skills/{slug}                               {description}
 DELETE /api/v1/skills/{slug}                               archives
+POST   /api/v1/skills/{slug}/unarchive                     restores
 GET    /api/v1/skills/{slug}/versions                      newest first
 POST   /api/v1/skills/{slug}/versions                      → 201
 POST   /api/v1/skills/{slug}/versions/{v}/restore          {message?} → 201
@@ -237,12 +238,18 @@ POST   /api/v1/skills/{slug}/versions/{v}/restore          {message?} → 201
   which defaults to `cli-push` for multipart and `console` for JSON). `files` is
   `[{path, content_base64, mode?}]` with `mode` `"0644"` or `"0755"` (default `"0644"`). Give either `files`
   or a tar.gz, not both. The answer is `{skill, version, warnings?}`.
-- `POST /skills/{slug}/versions` takes the same content body without `slug` and answers
-  `{version, warnings?}`. `POST .../restore` creates a new version pointing at version `v`'s tree and answers
+- `POST /skills/{slug}/versions` takes the same content body without `slug`, optionally with `base_version`, and
+  answers `{version, warnings?}`. `POST .../restore` creates a new version pointing at version `v`'s tree and answers
   `{version}`.
 - `PATCH /skills/{slug}` takes `{description}` and answers `{skill}`. `DELETE` archives and answers `{skill}`
   with `archived_at` set; archiving twice is a no-op. An archived skill's versions stay readable, but pushing
-  or restoring is 409 `skill_archived`.
+  or restoring is 409 `skill_archived`. `POST .../unarchive` clears `archived_at` and brings the skill back
+  into manifests and the default list, bumping the revision of profiles that include it; unarchiving one that
+  isn't archived is a no-op.
+- `POST /skills/{slug}/versions` is optimistic when `base_version` is sent: it must be the current version,
+  otherwise the answer is **409 problem+json with code `stale_version`**. `base_version` is optional (0 or
+  left out skips the check, which is what the CLI and imports do); the console always sends it. In a
+  multipart upload it is a text field, and anything but a non-negative whole number is 422 `invalid`.
 - `SKILL.md` at the root is required; SKILL.md and all files are stored byte-for-byte. Content is validated:
   **5 MB per file, 50 MB per skill, 1000 files**; relative UTF-8 paths only (no absolute paths, `..`,
   backslashes, control or format characters, links or devices; duplicates, paths equal after Unicode NFC
@@ -284,27 +291,40 @@ GET  /api/v1/blobs/{sha256}                raw bytes, application/octet-stream
 #### Instructions
 
 ```
-GET    /api/v1/instructions                                  → {instructions: [Instruction]}
+GET    /api/v1/instructions?include_archived=false           → {instructions: [Instruction]}
 POST   /api/v1/instructions                                  {slug, title, targets?, position?, body, message?} → 201 {instruction, version}
 GET    /api/v1/instructions/{slug}                           → {instruction, current, body}
 PATCH  /api/v1/instructions/{slug}                           {title?, targets?, position?} → {instruction}
+DELETE /api/v1/instructions/{slug}                           archives → {instruction}
+POST   /api/v1/instructions/{slug}/unarchive                 restores → {instruction}
+GET    /api/v1/instructions/{slug}/versions                  newest first → {versions: [InstructionVersion]}
 POST   /api/v1/instructions/{slug}/versions                 {body, message?, base_version} → 201 {version}
 ```
 
-- An `Instruction` is `{id, slug, title, targets, position, current_version, created_at, updated_at}`.
-  `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`, `agents`, in canonical
-  order. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?, created_at}`.
+- An `Instruction` is `{id, slug, title, targets, position, current_version, archived_at?, size, body_sha256,
+  created_at, updated_at}`. `targets` is `null` (all targets) or a subset of `opencode`, `claude-code`, `codex`,
+  `agents`, in canonical order. `size` is the byte length of the current version's body; `body_sha256` is its
+  content hash (`sha256:<hex>`). `archived_at` is present only on archived fragments. An `InstructionVersion` is `{id, version, body_sha256, message, author_id?, created_at}`.
 - `position` is between -1,000,000 and 1,000,000 (otherwise 422).
-- `GET /instructions` is in `position` order, then slug. `GET /instructions/{slug}` includes the current
-  version and its `body`.
+- `GET /instructions` is in `position` order, then slug, with archived fragments left out unless
+  `include_archived=true`. `GET /instructions/{slug}` includes the current version and its `body`.
+- `GET /instructions/{slug}/versions` lists the fragment's versions newest first. Versions of an archived
+  fragment stay readable.
 - `PATCH` changes only the fields sent; send `"targets": []` to apply the fragment to all targets. Changing
   `targets` or `position` bumps the revision of profiles that include it; changing `title` doesn't.
+- `DELETE` archives the fragment: it leaves manifests, rendered instructions and the default list, and
+  profiles that include it get a new revision. Archiving twice is a no-op. `POST .../unarchive` clears
+  `archived_at` and brings the fragment back into manifests, renders and the default list, bumping those
+  revisions again; unarchiving one that isn't archived is a no-op.
+- An archived fragment can't be edited or versioned: `PATCH` and `POST .../versions` answer **409
+  problem+json with code `instruction_archived`**. Including an archived fragment in a profile's items is 422
+  `invalid`; excluding one is allowed.
 - `POST .../versions` is optimistic: `base_version` is required and must be the current version, otherwise the
   answer is **409 problem+json with code `stale_version`**. A new version bumps the revision of profiles that
   include the fragment.
 - `GET /profiles/{slug}/instructions/{target}` previews the rendered file for a target that the profile has in `targets`
   (otherwise 422 `invalid`). Format: the generated header line
-  `<!-- Managed by quiver (profile: <slug>, revision <N>). Edit in the console or with `quiver instructions edit`. -->`
+  `<!-- Managed by quiver (profile: <slug>, revision <N>). Edit it in the Quiver console. -->`
   followed, when there are fragments, by a blank line and the fragments' bodies in position order, each
   ending with a newline and separated by a blank line. `sha256` is the hash (`sha256:<hex>`) of `content`.
 
@@ -324,6 +344,8 @@ GET    /api/v1/profiles/{slug}/instructions/{target}   rendered instructions pre
 
 - A `Profile` is `{id, slug, name, parent, targets, revision, created_at, updated_at}`; `parent` is the parent
   profile's slug or `null`.
+- Every new account starts with an empty profile `main` (name Main, all four targets), created with the account
+  (`profile.created` event with actor `system` and `"reason": "account_created"`).
 - `targets` defaults to the parent's targets for a child, or all four (`opencode`, `claude-code`, `codex`,
   `agents`) for a root profile; an explicit list must be a subset. Inheritance is one level deep: a parent
   can't itself have a parent (422 `invalid`), and a profile with children can't take a parent.

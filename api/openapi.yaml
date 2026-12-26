@@ -29,6 +29,11 @@ components:
     AddSkillVersionBody:
       additionalProperties: false
       properties:
+        base_version:
+          description: If set, must be the current version or the answer is 409 stale_version
+          format: int64
+          minimum: 0
+          type: integer
         created_from:
           description: console, cli-push, import or source-sync; default console (cli-push for multipart)
           type: string
@@ -74,6 +79,14 @@ components:
           type: string
       required:
         - profile
+      type: object
+    ArchiveInstructionOutputBody:
+      additionalProperties: false
+      properties:
+        instruction:
+          $ref: "#/components/schemas/InstructionResponse"
+      required:
+        - instruction
       type: object
     ArchiveSkillOutputBody:
       additionalProperties: false
@@ -626,6 +639,13 @@ components:
     InstructionResponse:
       additionalProperties: false
       properties:
+        archived_at:
+          description: When the fragment was archived
+          format: date-time
+          type: string
+        body_sha256:
+          description: Content hash of the current version's body
+          type: string
         created_at:
           format: date-time
           type: string
@@ -637,6 +657,10 @@ components:
           type: string
         position:
           description: Order within the rendered document
+          format: int64
+          type: integer
+        size:
+          description: Bytes of the current version's body
           format: int64
           type: integer
         slug:
@@ -660,6 +684,8 @@ components:
         - targets
         - position
         - current_version
+        - size
+        - body_sha256
         - created_at
         - updated_at
       type: object
@@ -713,6 +739,18 @@ components:
           type: array
       required:
         - enrollments
+      type: object
+    ListInstructionVersionsOutputBody:
+      additionalProperties: false
+      properties:
+        versions:
+          items:
+            $ref: "#/components/schemas/InstructionVersionResponse"
+          type:
+            - array
+            - "null"
+      required:
+        - versions
       type: object
     ListInstructionsOutputBody:
       additionalProperties: false
@@ -1600,6 +1638,14 @@ components:
           type: string
       required:
         - token
+      type: object
+    UnarchiveSkillOutputBody:
+      additionalProperties: false
+      properties:
+        skill:
+          $ref: "#/components/schemas/SkillResponse"
+      required:
+        - skill
       type: object
     UpdateInstructionInputBody:
       additionalProperties: false
@@ -2544,8 +2590,16 @@ paths:
         - Machine grants
   /instructions:
     get:
-      description: In position order, then slug.
+      description: In position order, then slug. Archived fragments are left out unless include_archived=true.
       operationId: list-instructions
+      parameters:
+        - description: Include archived instruction fragments
+          explode: false
+          in: query
+          name: include_archived
+          schema:
+            description: Include archived instruction fragments
+            type: boolean
       responses:
         "200":
           content:
@@ -2594,6 +2648,54 @@ paths:
       tags:
         - Library
   /instructions/{slug}:
+    delete:
+      description: "Soft-deletes the fragment: it leaves manifests, renders and the default list, but its versions stay readable. Profiles that include it get a new revision. Archiving twice is a no-op."
+      operationId: archive-instruction
+      parameters:
+        - description: Fragment ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Fragment ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveInstructionOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+        - token: []
+      summary: Archive an instruction fragment
+      tags:
+        - Library
     get:
       description: The fragment, its current version and body.
       operationId: get-instruction
@@ -2660,9 +2762,106 @@ paths:
       summary: Change an instruction fragment's title, targets or position
       tags:
         - Library
-  /instructions/{slug}/versions:
+  /instructions/{slug}/unarchive:
     post:
-      description: base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment.
+      description: "Clears archived_at: the fragment comes back into manifests, renders and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op."
+      operationId: unarchive-instruction
+      parameters:
+        - description: Fragment ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Fragment ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveInstructionOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+        - token: []
+      summary: Restore an archived instruction fragment
+      tags:
+        - Library
+  /instructions/{slug}/versions:
+    get:
+      description: Newest first.
+      operationId: list-instruction-versions
+      parameters:
+        - description: Fragment ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Fragment ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListInstructionVersionsOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+        - token: []
+      summary: List an instruction fragment's versions
+      tags:
+        - Library
+    post:
+      description: base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment. An archived fragment answers 409 instruction_archived.
       operationId: create-instruction-version
       parameters:
         - description: Fragment ID
@@ -3728,6 +3927,55 @@ paths:
       summary: Change a skill's listing description
       tags:
         - Library
+  /skills/{slug}/unarchive:
+    post:
+      description: "Clears archived_at: the skill comes back into manifests and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op."
+      operationId: unarchive-skill
+      parameters:
+        - description: Skill ID
+          in: path
+          name: slug
+          required: true
+          schema:
+            description: Skill ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnarchiveSkillOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "404":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Not Found
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+        - token: []
+      summary: Restore an archived skill
+      tags:
+        - Library
   /skills/{slug}/versions:
     get:
       description: Newest first.
@@ -3760,7 +4008,7 @@ paths:
       tags:
         - Library
     post:
-      description: Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision.
+      description: Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision. base_version, when given and positive, must be the current version, otherwise the answer is 409 stale_version.
       operationId: create-skill-version
       parameters:
         - description: Skill ID
@@ -3778,6 +4026,10 @@ paths:
           multipart/form-data:
             schema:
               properties:
+                base_version:
+                  description: If set, must be the current version or the answer is 409 stale_version
+                  minimum: 0
+                  type: integer
                 created_from:
                   description: Defaults to cli-push for multipart uploads
                   type: string

@@ -422,7 +422,7 @@ export interface paths {
         };
         /**
          * List instruction fragments
-         * @description In position order, then slug.
+         * @description In position order, then slug. Archived fragments are left out unless include_archived=true.
          */
         get: operations["list-instructions"];
         put?: never;
@@ -451,7 +451,11 @@ export interface paths {
         get: operations["get-instruction"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Archive an instruction fragment
+         * @description Soft-deletes the fragment: it leaves manifests, renders and the default list, but its versions stay readable. Profiles that include it get a new revision. Archiving twice is a no-op.
+         */
+        delete: operations["archive-instruction"];
         options?: never;
         head?: never;
         /**
@@ -461,7 +465,7 @@ export interface paths {
         patch: operations["update-instruction"];
         trace?: never;
     };
-    "/instructions/{slug}/versions": {
+    "/instructions/{slug}/unarchive": {
         parameters: {
             query?: never;
             header?: never;
@@ -471,8 +475,32 @@ export interface paths {
         get?: never;
         put?: never;
         /**
+         * Restore an archived instruction fragment
+         * @description Clears archived_at: the fragment comes back into manifests, renders and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op.
+         */
+        post: operations["unarchive-instruction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/instructions/{slug}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List an instruction fragment's versions
+         * @description Newest first.
+         */
+        get: operations["list-instruction-versions"];
+        put?: never;
+        /**
          * Add a new instruction version
-         * @description base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment.
+         * @description base_version must be the current version, otherwise the server answers 409 with code stale_version. A new version bumps the revision of profiles that include the fragment. An archived fragment answers 409 instruction_archived.
          */
         post: operations["create-instruction-version"];
         delete?: never;
@@ -895,6 +923,26 @@ export interface paths {
         patch: operations["update-skill"];
         trace?: never;
     };
+    "/skills/{slug}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore an archived skill
+         * @description Clears archived_at: the skill comes back into manifests and the default list. Profiles that include it get a new revision. Unarchiving one that isn't archived is a no-op.
+         */
+        post: operations["unarchive-skill"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skills/{slug}/versions": {
         parameters: {
             query?: never;
@@ -910,7 +958,7 @@ export interface paths {
         put?: never;
         /**
          * Push a new skill version
-         * @description Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision.
+         * @description Adds a version from files (JSON) or a tar.gz archive (multipart/form-data field "file", or tar_gz_base64) and makes it current. Profiles that include the skill get a new revision. base_version, when given and positive, must be the current version, otherwise the answer is 409 stale_version.
          */
         post: operations["create-skill-version"];
         delete?: never;
@@ -958,6 +1006,11 @@ export interface components {
             version: components["schemas"]["InstructionVersionResponse"];
         };
         AddSkillVersionBody: {
+            /**
+             * Format: int64
+             * @description If set, must be the current version or the answer is 409 stale_version
+             */
+            base_version?: number;
             /** @description console, cli-push, import or source-sync; default console (cli-push for multipart) */
             created_from?: string;
             /** @description Skill files; give files or tar_gz_base64, not both */
@@ -977,6 +1030,9 @@ export interface components {
             label?: string;
             /** @description Slug of one of your profiles */
             profile: string;
+        };
+        ArchiveInstructionOutputBody: {
+            instruction: components["schemas"]["InstructionResponse"];
         };
         ArchiveSkillOutputBody: {
             skill: components["schemas"]["SkillResponse"];
@@ -1232,6 +1288,13 @@ export interface components {
             token: string;
         };
         InstructionResponse: {
+            /**
+             * Format: date-time
+             * @description When the fragment was archived
+             */
+            archived_at?: string;
+            /** @description Content hash of the current version's body */
+            body_sha256: string;
             /** Format: date-time */
             created_at: string;
             /** Format: int64 */
@@ -1243,6 +1306,11 @@ export interface components {
              * @description Order within the rendered document
              */
             position: number;
+            /**
+             * Format: int64
+             * @description Bytes of the current version's body
+             */
+            size: number;
             slug: string;
             /** @description Targets this fragment applies to; null means all */
             targets: string[] | null;
@@ -1274,6 +1342,9 @@ export interface components {
         };
         ListEnrollmentsOutputBody: {
             enrollments: components["schemas"]["Enrollment"][];
+        };
+        ListInstructionVersionsOutputBody: {
+            versions: components["schemas"]["InstructionVersionResponse"][] | null;
         };
         ListInstructionsOutputBody: {
             instructions: components["schemas"]["InstructionResponse"][] | null;
@@ -1679,6 +1750,9 @@ export interface components {
         TokenInputBody: {
             /** @description The token from the link (after #token=) */
             token: string;
+        };
+        UnarchiveSkillOutputBody: {
+            skill: components["schemas"]["SkillResponse"];
         };
         UpdateInstructionInputBody: {
             /**
@@ -2771,7 +2845,10 @@ export interface operations {
     };
     "list-instructions": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include archived instruction fragments */
+                include_archived?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2863,6 +2940,65 @@ export interface operations {
             };
         };
     };
+    "archive-instruction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Fragment ID */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveInstructionOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "update-instruction": {
         parameters: {
             query?: never;
@@ -2890,6 +3026,124 @@ export interface operations {
             };
             /** @description Error */
             default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "unarchive-instruction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Fragment ID */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveInstructionOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-instruction-versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Fragment ID */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListInstructionVersionsOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4146,6 +4400,65 @@ export interface operations {
             };
         };
     };
+    "unarchive-skill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Skill ID */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnarchiveSkillOutputBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-skill-versions": {
         parameters: {
             query?: never;
@@ -4192,6 +4505,8 @@ export interface operations {
             content: {
                 "application/json": components["schemas"]["AddSkillVersionBody"];
                 "multipart/form-data": {
+                    /** @description If set, must be the current version or the answer is 409 stale_version */
+                    base_version?: number;
                     /** @description Defaults to cli-push for multipart uploads */
                     created_from?: string;
                     /**

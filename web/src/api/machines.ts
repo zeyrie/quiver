@@ -5,7 +5,6 @@ import type { components } from './schema'
 
 export type Enrollment = components['schemas']['Enrollment']
 export type MachineInfo = components['schemas']['MachineInfo']
-export type Profile = components['schemas']['ProfileResponse']
 
 export const enrollmentsQuery = queryOptions({
   queryKey: ['enrollments'],
@@ -15,11 +14,6 @@ export const enrollmentsQuery = queryOptions({
 export const machinesQuery = queryOptions({
   queryKey: ['machines'],
   queryFn: async () => (await answer(api.GET('/machines'))).machines,
-})
-
-export const profilesQuery = queryOptions({
-  queryKey: ['profiles'],
-  queryFn: async () => (await answer(api.GET('/profiles'))).profiles ?? [],
 })
 
 /** The code as the CLI shows it: uppercase, no spaces or dashes, with one dash after the first 4 of 8 characters. */

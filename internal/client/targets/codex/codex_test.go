@@ -317,7 +317,7 @@ func TestInstructionsKeyPresentEmpty(t *testing.T) {
 	h.M.Instructions = map[string][]string{manifest.TargetCodex: {}}
 	h.Rev()
 	h.Sync()
-	want := "<!-- quiver:begin -->\n<!-- Managed by quiver (profile: personal, revision 2). Edit in the console or with `quiver instructions edit`. -->\n<!-- quiver:end -->\n"
+	want := "<!-- quiver:begin -->\n<!-- Managed by quiver (profile: personal, revision 2). Edit it in the Quiver console. -->\n<!-- quiver:end -->\n"
 	if got := h.Read(".codex/AGENTS.md"); got != want {
 		t.Fatalf("header-only block:\n%q\nwant\n%q", got, want)
 	}

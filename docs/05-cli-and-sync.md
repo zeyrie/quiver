@@ -16,7 +16,7 @@ quiver import [--dry-run] [--profile P] [--prefer D]… [--yes] [--no-sync] [--n
                                                        first run: adopt what's already on this machine (see below)
 
 quiver skill list | show <id> | edit <id> | push <dir> [--message M] | pull <id> <dir>
-quiver instructions edit [<fragment>] | render [--target T]
+quiver instructions edit [<fragment>] | render [--target T]   (planned, not built yet)
 quiver vault init                                      first client: create the vault key, choose a passphrase, print the recovery key
 quiver vault status                                    generation, this machine's fingerprint, whether it holds the key, waiting machines
 quiver vault unlock [--recovery-key]                   get the vault key on this machine with the passphrase (or the recovery key)
@@ -59,7 +59,7 @@ Device flow, modelled on OAuth 2.0 Device Authorization (RFC 8628):
    the code large, with "Only approve if you ran `quiver enroll` yourself just now, and the code matches your
    terminal" (RFC 8628 §5.4). They check the code, the hostname, the platform, the IP and the key fingerprint,
    pick one of their profiles (the CLI's `--profile` is only preselected when it is one of theirs) and a label,
-   and approve or deny. Approval needs a TOTP code (step-up).
+   and approve or deny. A new account starts with one empty profile, `main`. Approval needs a TOTP code (step-up).
 5. The CLI's next poll returns the machine token (`qv_dev_…`), once; the server keeps only its hash. The answer also
    names the account, and the CLI prints "Enrolled into <user>'s account on <server>." (`config.toml` keeps the
    username as `account`, so `quiver status` shows it without asking the server). The token goes into the
@@ -482,7 +482,7 @@ Finding shared fragments compares each file with the ones before it (a longest c
 exactly today's file:
 
 ```
-<!-- Managed by quiver (profile: P, revision N). Edit in the console or with `quiver instructions edit`. -->
+<!-- Managed by quiver (profile: P, revision N). Edit it in the Quiver console. -->
                                                          ← the blank line
 …today's file, byte for byte…
 ```

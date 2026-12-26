@@ -22,6 +22,14 @@ import { Route as AuthSetupRouteImport } from './routes/auth/setup'
 import { Route as AuthSignInRouteImport } from './routes/auth/sign-in'
 import { Route as AuthTotpRouteImport } from './routes/auth/totp'
 import { Route as AuthTotpSetupRouteImport } from './routes/auth/totp-setup'
+import { Route as AppInstructionsIndexRouteImport } from './routes/_app/instructions/index'
+import { Route as AppInstructionsSlugRouteImport } from './routes/_app/instructions/$slug'
+import { Route as AppInstructionsNewRouteImport } from './routes/_app/instructions/new'
+import { Route as AppProfilesIndexRouteImport } from './routes/_app/profiles/index'
+import { Route as AppProfilesSlugRouteImport } from './routes/_app/profiles/$slug'
+import { Route as AppSkillsIndexRouteImport } from './routes/_app/skills/index'
+import { Route as AppSkillsSlugRouteImport } from './routes/_app/skills/$slug'
+import { Route as AppSkillsNewRouteImport } from './routes/_app/skills/new'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -87,6 +95,46 @@ const AuthTotpSetupRoute = AuthTotpSetupRouteImport.update({
   path: '/auth/totp-setup',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AppInstructionsIndexRoute = AppInstructionsIndexRouteImport.update({
+  id: '/instructions/',
+  path: '/instructions/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInstructionsSlugRoute = AppInstructionsSlugRouteImport.update({
+  id: '/instructions/$slug',
+  path: '/instructions/$slug',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppInstructionsNewRoute = AppInstructionsNewRouteImport.update({
+  id: '/instructions/new',
+  path: '/instructions/new',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProfilesIndexRoute = AppProfilesIndexRouteImport.update({
+  id: '/profiles/',
+  path: '/profiles/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProfilesSlugRoute = AppProfilesSlugRouteImport.update({
+  id: '/profiles/$slug',
+  path: '/profiles/$slug',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSkillsIndexRoute = AppSkillsIndexRouteImport.update({
+  id: '/skills/',
+  path: '/skills/',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSkillsSlugRoute = AppSkillsSlugRouteImport.update({
+  id: '/skills/$slug',
+  path: '/skills/$slug',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSkillsNewRoute = AppSkillsNewRouteImport.update({
+  id: '/skills/new',
+  path: '/skills/new',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
@@ -101,6 +149,14 @@ export interface FileRoutesByFullPath {
   '/auth/sign-in': typeof AuthSignInRoute
   '/auth/totp': typeof AuthTotpRoute
   '/auth/totp-setup': typeof AuthTotpSetupRoute
+  '/instructions/$slug': typeof AppInstructionsSlugRoute
+  '/instructions/new': typeof AppInstructionsNewRoute
+  '/profiles/$slug': typeof AppProfilesSlugRoute
+  '/skills/$slug': typeof AppSkillsSlugRoute
+  '/skills/new': typeof AppSkillsNewRoute
+  '/instructions/': typeof AppInstructionsIndexRoute
+  '/profiles/': typeof AppProfilesIndexRoute
+  '/skills/': typeof AppSkillsIndexRoute
 }
 export interface FileRoutesByTo {
   '/machines': typeof AppMachinesRoute
@@ -115,6 +171,14 @@ export interface FileRoutesByTo {
   '/auth/totp': typeof AuthTotpRoute
   '/auth/totp-setup': typeof AuthTotpSetupRoute
   '/': typeof AppIndexRoute
+  '/instructions/$slug': typeof AppInstructionsSlugRoute
+  '/instructions/new': typeof AppInstructionsNewRoute
+  '/profiles/$slug': typeof AppProfilesSlugRoute
+  '/skills/$slug': typeof AppSkillsSlugRoute
+  '/skills/new': typeof AppSkillsNewRoute
+  '/instructions': typeof AppInstructionsIndexRoute
+  '/profiles': typeof AppProfilesIndexRoute
+  '/skills': typeof AppSkillsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -131,6 +195,14 @@ export interface FileRoutesById {
   '/auth/totp': typeof AuthTotpRoute
   '/auth/totp-setup': typeof AuthTotpSetupRoute
   '/_app/': typeof AppIndexRoute
+  '/_app/instructions/$slug': typeof AppInstructionsSlugRoute
+  '/_app/instructions/new': typeof AppInstructionsNewRoute
+  '/_app/profiles/$slug': typeof AppProfilesSlugRoute
+  '/_app/skills/$slug': typeof AppSkillsSlugRoute
+  '/_app/skills/new': typeof AppSkillsNewRoute
+  '/_app/instructions/': typeof AppInstructionsIndexRoute
+  '/_app/profiles/': typeof AppProfilesIndexRoute
+  '/_app/skills/': typeof AppSkillsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -147,6 +219,14 @@ export interface FileRouteTypes {
     | '/auth/sign-in'
     | '/auth/totp'
     | '/auth/totp-setup'
+    | '/instructions/$slug'
+    | '/instructions/new'
+    | '/profiles/$slug'
+    | '/skills/$slug'
+    | '/skills/new'
+    | '/instructions/'
+    | '/profiles/'
+    | '/skills/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/machines'
@@ -161,6 +241,14 @@ export interface FileRouteTypes {
     | '/auth/totp'
     | '/auth/totp-setup'
     | '/'
+    | '/instructions/$slug'
+    | '/instructions/new'
+    | '/profiles/$slug'
+    | '/skills/$slug'
+    | '/skills/new'
+    | '/instructions'
+    | '/profiles'
+    | '/skills'
   id:
     | '__root__'
     | '/_app'
@@ -176,6 +264,14 @@ export interface FileRouteTypes {
     | '/auth/totp'
     | '/auth/totp-setup'
     | '/_app/'
+    | '/_app/instructions/$slug'
+    | '/_app/instructions/new'
+    | '/_app/profiles/$slug'
+    | '/_app/skills/$slug'
+    | '/_app/skills/new'
+    | '/_app/instructions/'
+    | '/_app/profiles/'
+    | '/_app/skills/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -284,6 +380,62 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthTotpSetupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_app/instructions/': {
+      id: '/_app/instructions/'
+      path: '/instructions'
+      fullPath: '/instructions/'
+      preLoaderRoute: typeof AppInstructionsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/instructions/$slug': {
+      id: '/_app/instructions/$slug'
+      path: '/instructions/$slug'
+      fullPath: '/instructions/$slug'
+      preLoaderRoute: typeof AppInstructionsSlugRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/instructions/new': {
+      id: '/_app/instructions/new'
+      path: '/instructions/new'
+      fullPath: '/instructions/new'
+      preLoaderRoute: typeof AppInstructionsNewRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/profiles/': {
+      id: '/_app/profiles/'
+      path: '/profiles'
+      fullPath: '/profiles/'
+      preLoaderRoute: typeof AppProfilesIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/profiles/$slug': {
+      id: '/_app/profiles/$slug'
+      path: '/profiles/$slug'
+      fullPath: '/profiles/$slug'
+      preLoaderRoute: typeof AppProfilesSlugRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/skills/': {
+      id: '/_app/skills/'
+      path: '/skills'
+      fullPath: '/skills/'
+      preLoaderRoute: typeof AppSkillsIndexRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/skills/$slug': {
+      id: '/_app/skills/$slug'
+      path: '/skills/$slug'
+      fullPath: '/skills/$slug'
+      preLoaderRoute: typeof AppSkillsSlugRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/skills/new': {
+      id: '/_app/skills/new'
+      path: '/skills/new'
+      fullPath: '/skills/new'
+      preLoaderRoute: typeof AppSkillsNewRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
@@ -291,12 +443,28 @@ interface AppRouteChildren {
   AppMachinesRoute: typeof AppMachinesRoute
   AppSessionsRoute: typeof AppSessionsRoute
   AppIndexRoute: typeof AppIndexRoute
+  AppInstructionsSlugRoute: typeof AppInstructionsSlugRoute
+  AppInstructionsNewRoute: typeof AppInstructionsNewRoute
+  AppProfilesSlugRoute: typeof AppProfilesSlugRoute
+  AppSkillsSlugRoute: typeof AppSkillsSlugRoute
+  AppSkillsNewRoute: typeof AppSkillsNewRoute
+  AppInstructionsIndexRoute: typeof AppInstructionsIndexRoute
+  AppProfilesIndexRoute: typeof AppProfilesIndexRoute
+  AppSkillsIndexRoute: typeof AppSkillsIndexRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppMachinesRoute: AppMachinesRoute,
   AppSessionsRoute: AppSessionsRoute,
   AppIndexRoute: AppIndexRoute,
+  AppInstructionsSlugRoute: AppInstructionsSlugRoute,
+  AppInstructionsNewRoute: AppInstructionsNewRoute,
+  AppProfilesSlugRoute: AppProfilesSlugRoute,
+  AppSkillsSlugRoute: AppSkillsSlugRoute,
+  AppSkillsNewRoute: AppSkillsNewRoute,
+  AppInstructionsIndexRoute: AppInstructionsIndexRoute,
+  AppProfilesIndexRoute: AppProfilesIndexRoute,
+  AppSkillsIndexRoute: AppSkillsIndexRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
