@@ -60,6 +60,11 @@ func TestSetReplacesStaleOwnedEntries(t *testing.T) {
 			want: `{"instructions": ["/new/rendered/opencode.md", "~/mine.md"]}` + "\n",
 		},
 		{
+			name: "a repeated wanted entry goes (found by FuzzStale)",
+			doc:  `{"instructions": ["/new/rendered/opencode.md", "~/mine.md", "/new/rendered/opencode.md", "/old/rendered/opencode.md"]}` + "\n",
+			want: `{"instructions": ["/new/rendered/opencode.md", "~/mine.md"]}` + "\n",
+		},
+		{
 			name: "nothing stale: unchanged",
 			doc:  `{"instructions": ["~/mine.md", "/new/rendered/opencode.md"]}` + "\n",
 			want: `{"instructions": ["~/mine.md", "/new/rendered/opencode.md"]}` + "\n",

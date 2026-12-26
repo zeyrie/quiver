@@ -1023,7 +1023,7 @@ func indentUnit(doc []byte) []byte {
 }
 
 // replaceStale handles quiver's entries (e.Owned) in the array at arrV that aren't in want, such as the entry for
-// a rendered file that moved (QVR-32): each takes, in order, the place of an entry of want the array lacks, keeping
+// a rendered file that moved (QVR-32), and repeats of a wanted one: each takes, in order, the place of an entry of want the array lacks, keeping
 // its position, comments and layout; the ones left over are removed. It reports whether it changed the tree.
 func (e Editor) replaceStale(arrV *hujson.Value, want *hujson.Array) bool {
 	arr := arrV.Value.(*hujson.Array)
@@ -1045,14 +1045,22 @@ func (e Editor) replaceStale(arrV *hujson.Value, want *hujson.Array) bool {
 		}
 		wanted[string(c)] = true
 	}
+	// Stale: quiver's entries that aren't wanted, and repeats of a wanted one (Get would never match otherwise).
 	var stale []int
+	kept := map[string]bool{}
 	for i, el := range arr.Elements {
 		if !e.owned(el) {
 			continue
 		}
-		if c, err := canonicalAST(el); err == nil && !wanted[string(c)] {
-			stale = append(stale, i)
+		c, err := canonicalAST(el)
+		if err != nil {
+			continue
 		}
+		if !wanted[string(c)] || kept[string(c)] {
+			stale = append(stale, i)
+			continue
+		}
+		kept[string(c)] = true
 	}
 	if len(stale) == 0 {
 		return false
