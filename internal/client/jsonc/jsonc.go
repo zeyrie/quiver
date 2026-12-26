@@ -611,7 +611,7 @@ func removeAt(cv *hujson.Value, i int) {
 //
 // A kept line comment is always followed by a line break.
 func joinAround(lead, tail, next hujson.Extra, last bool) hujson.Extra {
-	tc := bytes.TrimSpace(tail)
+	tc := trimJSONSpace(tail)
 	nl := bytes.LastIndexByte(lead, '\n')
 	var indent []byte
 	if nl >= 0 && isIndent(lead[nl+1:]) {
@@ -622,7 +622,7 @@ func joinAround(lead, tail, next hujson.Extra, last bool) hujson.Extra {
 			if bytes.HasSuffix(line, []byte("\r")) {
 				cr = []byte("\r")
 			}
-			kept := joinComments(tc, bytes.TrimSpace(line), lineBreak(next, lead)+string(indent))
+			kept := joinComments(tc, trimJSONSpace(line), lineBreak(next, lead)+string(indent))
 			if len(kept) == 0 {
 				return concat(lead[:nl+1], next[j+1:])
 			}
@@ -654,6 +654,10 @@ func joinAround(lead, tail, next hujson.Extra, last bool) hujson.Extra {
 	}
 	return concat(head, next)
 }
+
+// trimJSONSpace trims JSON's whitespace (space, tab, CR, LF) from both ends, and nothing else: a form feed at
+// the end of a line comment is part of the comment.
+func trimJSONSpace(x []byte) []byte { return bytes.Trim(x, " \t\r\n") }
 
 // joinComments joins two runs of comments (either may be empty) with a space, or with brk after a line comment.
 func joinComments(a, b []byte, brk string) []byte {
