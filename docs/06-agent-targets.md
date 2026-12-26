@@ -128,7 +128,9 @@ is the header line alone.
   rendered path moves (`QUIVER_HOME` or `XDG_DATA_HOME` changed, the state staying or moving along), the
   recorded entry is stale: `diff` and `doctor` show it as an update, sync replaces it **in place** (its
   position and comment stay) and records the new one, and unenroll removes it. The old rendered file, recorded
-  in `state.json` as this target's `rendered/opencode.md`, is removed from its old directory too. State
+  in `state.json` as this target's `<dir>/rendered/opencode.md`, is removed too (backed up first, like any
+  removal): that exact file becomes writable for the target, never the rest of its directory, and not when the
+  directory is reached through a symlink (the removal is then an error and the file stays). State
   written before entries were recorded knows only the current path: an entry that moved before the upgrade is
   left in the config. The config file edited is `opencode.jsonc` when it exists,
   otherwise `opencode.json` (created with the one key if neither exists); when both exist the `.jsonc` one is

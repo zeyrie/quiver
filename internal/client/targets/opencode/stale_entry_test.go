@@ -138,9 +138,14 @@ func TestStaleEntryReplacedAfterDataDirChanges(t *testing.T) {
 		t.Fatalf("old rendered file: %+v", r)
 	}
 
-	h.Sync()
+	oldContent := h.SB.ReadFile(t, oldRendered)
+	res := h.Sync()
 	if got := h.SB.ReadFile(t, cfg); got != want {
 		t.Fatalf("config after the move:\n%s\nwant:\n%s", got, want)
+	}
+	// Removed like any file quiver wrote: backed up first.
+	if res.BackupDir == "" || h.SB.ReadFile(t, filepath.Join(res.BackupDir, "root"+oldRendered)) != oldContent {
+		t.Fatalf("old rendered file not backed up in %q", res.BackupDir)
 	}
 	for _, s := range lookAlikes(h) {
 		if !strings.Contains(want, s) {
@@ -295,5 +300,79 @@ func TestUnenrollRemovesRecordedStaleEntry(t *testing.T) {
 	}
 	if n := len(h.State().Items); n != 0 {
 		t.Fatalf("state.json still records %d items", n)
+	}
+}
+
+// addRecordedFile records target writing a file at path (as a stale or tampered state.json could), and writes it.
+func addRecordedFile(t *testing.T, h *targettest.Harness, path, content string) {
+	t.Helper()
+	h.SB.WriteFile(t, path, content)
+	st := h.State()
+	st.Items = append(st.Items, apply.StateItem{Target: opencode.Name, Kind: apply.KindFile, Path: path, Hash: "sha256:00", Mode: 0o644})
+	if err := st.Save(h.SB.Paths.StateFile(), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only the exact old rendered file becomes writable, never the rest of its directory or a file merely named
+// opencode.md: other files recorded there are left alone (planned as errors, not removed).
+func TestStaleRootIsOnlyTheRenderedFile(t *testing.T) {
+	h := setupSynced(t, clienttest.LayoutXDG)
+	oldRendered := renderedFile(h)
+	other := filepath.Join(filepath.Dir(oldRendered), "other.txt")
+	notRendered := filepath.Join(h.SB.Root, "victim", "opencode.md")
+	addRecordedFile(t, h, other, "someone else's\n")
+	addRecordedFile(t, h, notRendered, "someone else's\n")
+	relocate(t, h, map[string]string{paths.EnvDataHome: filepath.Join(h.SB.Root, "xdg", "data2")})
+
+	p := h.Plan()
+	for _, path := range []string{other, notRendered} {
+		c := targettest.Find(p, path, "")
+		if c == nil || c.Action != apply.ActionError || !strings.Contains(c.Err.Error(), "is outside the paths this target may write") {
+			t.Fatalf("%s: %+v", path, c)
+		}
+	}
+	if c := targettest.Find(p, oldRendered, ""); c == nil || c.Action != apply.ActionRemove {
+		t.Fatalf("old rendered file: %+v", c)
+	}
+	h.Apply(p, apply.Options{})
+	for _, path := range []string{other, notRendered} {
+		if got := h.SB.ReadFile(t, path); got != "someone else's\n" {
+			t.Fatalf("%s changed: %q", path, got)
+		}
+	}
+	if _, err := os.Stat(oldRendered); !os.IsNotExist(err) {
+		t.Fatalf("old rendered file left: %v", err)
+	}
+}
+
+// An old rendered directory reached through a symlink isn't a root: the file behind it is left alone.
+func TestStaleRenderedFileBehindSymlinkLeftAlone(t *testing.T) {
+	h := setupSynced(t, clienttest.LayoutXDG)
+	oldRendered := renderedFile(h)
+	oldDir := filepath.Dir(oldRendered)
+	elsewhere := filepath.Join(h.SB.Root, "elsewhere", "rendered")
+	if err := os.MkdirAll(filepath.Dir(elsewhere), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(oldDir, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, oldDir); err != nil {
+		t.Fatal(err)
+	}
+	relocate(t, h, map[string]string{paths.EnvDataHome: filepath.Join(h.SB.Root, "xdg", "data2")})
+
+	p := h.Plan()
+	if c := targettest.Find(p, oldRendered, ""); c == nil || c.Action != apply.ActionError {
+		t.Fatalf("old rendered file behind a symlink: %+v", c)
+	}
+	h.Apply(p, apply.Options{})
+	if !strings.Contains(h.SB.ReadFile(t, filepath.Join(elsewhere, "opencode.md")), "Be kind.") {
+		t.Fatal("the file behind the symlink was touched")
+	}
+	// The config entry is still replaced.
+	if got := h.SB.ReadFile(t, openCodeConfig(h)); strings.Contains(got, oldRendered) || !strings.Contains(got, renderedFile(h)) {
+		t.Fatalf("config:\n%s", got)
 	}
 }

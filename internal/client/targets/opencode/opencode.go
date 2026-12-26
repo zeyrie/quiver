@@ -45,17 +45,28 @@ func New() Target { return Target{} }
 func (Target) Name() string { return Name }
 
 // Roots implements apply.Target: OpenCode's config directory and quiver's rendered-instructions directory. A
-// rendered file from before QUIVER_HOME or XDG_DATA_HOME changed is in a directory of its own: when state.json
-// records this target writing a file there with the rendered file's name (rendered/opencode.md), that directory
-// is a root too, so the next sync removes the old file (QVR-32) instead of failing on it every time.
+// rendered file from before QUIVER_HOME or XDG_DATA_HOME changed is elsewhere: when state.json records this target
+// writing a file with exactly the rendered file's shape (<dir>/rendered/opencode.md), that one file is a root too
+// (never its directory, so nothing else there can be touched), and the next sync removes it (QVR-32) instead of
+// failing on it every time. A directory reached through a symlink is skipped.
 func (Target) Roots(env apply.Env) []string {
 	roots := []string{targetkit.ForEnv(env).OpenCodeConfigDir(), targetkit.RenderedDir(env)}
 	for _, f := range env.RecordedFiles(Name) {
-		if isRenderedFile(f) && filepath.Dir(f) != targetkit.RenderedDir(env) {
-			roots = append(roots, filepath.Dir(f))
+		if isRenderedFile(f) && filepath.Dir(f) != targetkit.RenderedDir(env) && realDir(filepath.Dir(f)) {
+			roots = append(roots, f)
 		}
 	}
 	return roots
+}
+
+// realDir reports whether dir is reached without symlinks (or is gone: then the file in it is gone too, and its
+// record is only forgotten).
+func realDir(dir string) bool {
+	r, err := filepath.EvalSymlinks(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	return err == nil && r == dir
 }
 
 // isRenderedFile reports whether v is a clean absolute path shaped like the rendered file: <dir>/rendered/opencode.md.
