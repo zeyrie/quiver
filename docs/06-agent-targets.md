@@ -130,7 +130,9 @@ is the header line alone.
   position and comment stay) and records the new one, and unenroll removes it. The old rendered file, recorded
   in `state.json` as this target's `<dir>/rendered/opencode.md`, is removed too (backed up first, like any
   removal): that exact file becomes writable for the target, never the rest of its directory, and not when the
-  directory is reached through a symlink (the removal is then an error and the file stays). State
+  `rendered` directory itself is a symlink (the removal is then an error and the file stays; symlinked
+  directories above it, such as `/var` on macOS or a linked `~/.local/share`, are fine). A symlink where the
+  file was is let go of, never deleted. State
   written before entries were recorded knows only the current path: an entry that moved before the upgrade is
   left in the config. The config file edited is `opencode.jsonc` when it exists,
   otherwise `opencode.json` (created with the one key if neither exists); when both exist the `.jsonc` one is

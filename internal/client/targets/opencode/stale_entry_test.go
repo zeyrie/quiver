@@ -346,7 +346,7 @@ func TestStaleRootIsOnlyTheRenderedFile(t *testing.T) {
 	}
 }
 
-// An old rendered directory reached through a symlink isn't a root: the file behind it is left alone.
+// An old rendered directory that is itself a symlink isn't a root: the file behind it is left alone.
 func TestStaleRenderedFileBehindSymlinkLeftAlone(t *testing.T) {
 	h := setupSynced(t, clienttest.LayoutXDG)
 	oldRendered := renderedFile(h)
@@ -374,5 +374,63 @@ func TestStaleRenderedFileBehindSymlinkLeftAlone(t *testing.T) {
 	// The config entry is still replaced.
 	if got := h.SB.ReadFile(t, openCodeConfig(h)); strings.Contains(got, oldRendered) || !strings.Contains(got, renderedFile(h)) {
 		t.Fatalf("config:\n%s", got)
+	}
+}
+
+// A symlink above the old rendered directory (macOS's /var → /private/var, a linked ~/.local/share) is trusted like
+// quiver's other roots: the old file is removed, backed up, on the first sync.
+func TestStaleRenderedFileUnderSymlinkedAncestorRemoved(t *testing.T) {
+	h := setupSynced(t, clienttest.LayoutXDG)
+	oldRendered := renderedFile(h)
+	oldContent := h.SB.ReadFile(t, oldRendered)
+	dataDir := h.SB.Env[paths.EnvDataHome]
+	realData := filepath.Join(h.SB.Root, "real-data")
+	if err := os.Rename(dataDir, realData); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realData, dataDir); err != nil {
+		t.Fatal(err)
+	}
+	relocate(t, h, map[string]string{paths.EnvDataHome: filepath.Join(h.SB.Root, "xdg", "data2")})
+
+	res := h.Sync() // fails the test on any item error
+	if _, err := os.Lstat(filepath.Join(realData, "quiver", "rendered", "opencode.md")); !os.IsNotExist(err) {
+		t.Fatalf("old rendered file left behind the symlinked data dir: %v", err)
+	}
+	if res.BackupDir == "" || h.SB.ReadFile(t, filepath.Join(res.BackupDir, "root"+oldRendered)) != oldContent {
+		t.Fatalf("old rendered file not backed up in %q", res.BackupDir)
+	}
+	if got := h.SB.ReadFile(t, openCodeConfig(h)); strings.Contains(got, oldRendered) || !strings.Contains(got, renderedFile(h)) {
+		t.Fatalf("config:\n%s", got)
+	}
+	if p := h.Plan(); p.Pending() {
+		t.Fatalf("plan not clean: %v", targettest.Actions(p))
+	}
+}
+
+// A symlink where the old rendered file was is let go of, never deleted (nor what it points to).
+func TestStaleRenderedSymlinkForgotten(t *testing.T) {
+	h := setupSynced(t, clienttest.LayoutXDG)
+	oldRendered := renderedFile(h)
+	target := filepath.Join(h.SB.Root, "someone-elses.md")
+	h.SB.WriteFile(t, target, "theirs\n")
+	if err := os.Remove(oldRendered); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, oldRendered); err != nil {
+		t.Fatal(err)
+	}
+	relocate(t, h, map[string]string{paths.EnvDataHome: filepath.Join(h.SB.Root, "xdg", "data2")})
+
+	p := h.Plan()
+	if c := targettest.Find(p, oldRendered, ""); c == nil || c.Action != apply.ActionForget {
+		t.Fatalf("symlink at the old rendered path: %+v", c)
+	}
+	h.Apply(p, apply.Options{})
+	if l, err := os.Readlink(oldRendered); err != nil || l != target {
+		t.Fatalf("symlink touched: %q %v", l, err)
+	}
+	if got := h.SB.ReadFile(t, target); got != "theirs\n" {
+		t.Fatalf("link target changed: %q", got)
 	}
 }

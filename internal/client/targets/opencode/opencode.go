@@ -48,7 +48,7 @@ func (Target) Name() string { return Name }
 // rendered file from before QUIVER_HOME or XDG_DATA_HOME changed is elsewhere: when state.json records this target
 // writing a file with exactly the rendered file's shape (<dir>/rendered/opencode.md), that one file is a root too
 // (never its directory, so nothing else there can be touched), and the next sync removes it (QVR-32) instead of
-// failing on it every time. A directory reached through a symlink is skipped.
+// failing on it every time. It's skipped when the `rendered` directory itself is a symlink.
 func (Target) Roots(env apply.Env) []string {
 	roots := []string{targetkit.ForEnv(env).OpenCodeConfigDir(), targetkit.RenderedDir(env)}
 	for _, f := range env.RecordedFiles(Name) {
@@ -59,14 +59,15 @@ func (Target) Roots(env apply.Env) []string {
 	return roots
 }
 
-// realDir reports whether dir is reached without symlinks (or is gone: then the file in it is gone too, and its
-// record is only forgotten).
+// realDir reports whether dir (the old `rendered` directory) is itself a real directory, or gone: then the file
+// in it is gone too, and its record is only forgotten. A symlink there (or anything else) is skipped. Its
+// ancestors are trusted like those of quiver's other roots (a symlinked /var or ~/.local/share is fine).
 func realDir(dir string) bool {
-	r, err := filepath.EvalSymlinks(dir)
+	fi, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
-	return err == nil && r == dir
+	return err == nil && fi.IsDir()
 }
 
 // isRenderedFile reports whether v is a clean absolute path shaped like the rendered file: <dir>/rendered/opencode.md.
