@@ -398,7 +398,11 @@ func (a *app) statusCmd() *cobra.Command {
 				}
 			}
 			if s.Restorable > 0 {
-				a.say("Originals: %d files and skills quiver import replaced are kept; quiver unenroll can put them back.", s.Restorable)
+				if s.Restorable == 1 {
+					a.say("Originals: 1 file or skill quiver import replaced is kept; quiver unenroll can put it back.")
+				} else {
+					a.say("Originals: %d files and skills quiver import replaced are kept; quiver unenroll can put them back.", s.Restorable)
+				}
 			}
 			a.printLocations(d.Paths)
 			return nil

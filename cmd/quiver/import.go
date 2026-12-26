@@ -459,7 +459,7 @@ func (a *app) printImportPlan(plan *importer.Plan, lib map[string]*importer.Libr
 		}
 	}
 	if len(s.Managed) > 0 {
-		a.say("Already quiver's: %d skill links.", len(s.Managed))
+		a.say("Already quiver's: %s.", plural(len(s.Managed), "skill link"))
 	}
 	if len(s.Ignored) > 0 {
 		a.say("Left out of skills: %s.", strings.Join(s.Ignored, ", "))
@@ -498,7 +498,7 @@ func (a *app) printImportPlan(plan *importer.Plan, lib map[string]*importer.Libr
 	}
 	m := plan.MCP
 	if m.Servers > 0 || len(m.Files) > 0 {
-		a.say("MCP: found %d MCP servers, %d with inline secrets; they'll be imported once the vault exists. Their config stays as it is.", m.Servers, m.WithSecrets)
+		a.say("MCP: found %s, %d with inline secrets; they'll be imported once the vault exists. Their config stays as it is.", plural(m.Servers, "MCP server"), m.WithSecrets)
 		for _, f := range m.Files {
 			if f.Problem != "" {
 				a.say("  %s %s; not counted.", plan.Tilde(f.Path), f.Problem)
