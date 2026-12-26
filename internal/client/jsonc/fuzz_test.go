@@ -301,10 +301,12 @@ func checkDelete(t *testing.T, doc, out []byte, name string, ownedArray bool) {
 		to = obj.Members[m+1].Name.StartOffset
 	}
 	sameAround(t, "Delete", doc, out, from, to)
+	member := [][2]int{{obj.Members[m].Name.StartOffset, obj.Members[m].Value.EndOffset}}
 	if !ownedArray {
 		if count(after, name) != count(root, name)-1 {
 			t.Fatalf("Delete of %q didn't remove one member:\n%q\n→ %q", name, doc, out)
 		}
+		keepsComments(t, doc, out, member)
 		return
 	}
 	arr, ok := obj.Members[m].Value.Value.(*hujson.Array)
@@ -332,8 +334,16 @@ func checkDelete(t *testing.T, doc, out []byte, name string, ownedArray bool) {
 		if len(users) > 0 || !blankExtras {
 			t.Fatalf("Delete removed the whole member though the user had elements or comments in it:\n%q\n→ %q", doc, out)
 		}
+		keepsComments(t, doc, out, member)
 		return
 	}
+	var removed [][2]int
+	for _, el := range arr.Elements {
+		if lit, isLit := el.Value.(hujson.Literal); isLit && lit.Kind() == '"' && lit.String() == ours {
+			removed = append(removed, [2]int{el.StartOffset, el.EndOffset})
+		}
+	}
+	keepsComments(t, doc, out, removed)
 	got := instructionsArray(after)
 	if got == nil || len(got.Elements) != len(users) {
 		t.Fatalf("Delete: the array should hold exactly the user's %d elements:\n%q\n→ %q", len(users), doc, out)
@@ -452,4 +462,68 @@ func assertNoToken(t *testing.T, tok string, err error) {
 			t.Fatalf("an error message quotes the embedded token: %v", err)
 		}
 	}
+}
+
+// keepsComments fails unless every comment in doc outside the removed ranges appears in out, in the same
+// order. Quiver writes no comments, so they're all the user's. A line comment is compared without the spaces,
+// tabs and CR at its end.
+func keepsComments(t *testing.T, doc, out []byte, removed [][2]int) {
+	t.Helper()
+	var want []string
+	for _, c := range commentsIn(doc) {
+		inside := false
+		for _, r := range removed {
+			inside = inside || (c.at >= r[0] && c.at < r[1])
+		}
+		if !inside {
+			want = append(want, c.text)
+		}
+	}
+	got := commentsIn(out)
+	j := 0
+	for _, c := range got {
+		if j < len(want) && c.text == want[j] {
+			j++
+		}
+	}
+	if j < len(want) {
+		t.Fatalf("Delete lost the user's comment %q:\n%q\n→ %q", want[j], doc, out)
+	}
+}
+
+type comment struct {
+	at   int
+	text string
+}
+
+// commentsIn returns the comments of a JSONC document, skipping strings.
+func commentsIn(doc []byte) []comment {
+	var out []comment
+	for i := 0; i < len(doc); i++ {
+		switch {
+		case doc[i] == '"':
+			for i++; i < len(doc) && doc[i] != '"'; i++ {
+				if doc[i] == '\\' {
+					i++
+				}
+			}
+		case bytes.HasPrefix(doc[i:], []byte("//")):
+			end := bytes.IndexByte(doc[i:], '\n')
+			if end < 0 {
+				end = len(doc) - i
+			}
+			out = append(out, comment{i, string(bytes.TrimRight(doc[i:i+end], " \t\r"))})
+			i += end
+		case bytes.HasPrefix(doc[i:], []byte("/*")):
+			end := bytes.Index(doc[i+2:], []byte("*/"))
+			if end < 0 {
+				end = len(doc) - i - 2
+			} else {
+				end += 2
+			}
+			out = append(out, comment{i, string(doc[i : i+2+end])})
+			i += 2 + end - 1
+		}
+	}
+	return out
 }
