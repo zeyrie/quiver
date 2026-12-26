@@ -3,8 +3,9 @@
 // through the public API with a machine grant's short-lived token, and hands the machine over to quiver's managed
 // files.
 //
-// It never reads a secret value: MCP config files are inspected for key names only (mcp.go). Everything it
-// touches on disk is backed up by the apply engine before it is replaced or removed.
+// It never keeps a secret value: the MCP config files' values are looked at in memory only, by the same rule
+// as `quiver doctor`'s secret scan (a SecretRule), and only counts are kept (mcp.go). Everything it touches on
+// disk is backed up by the apply engine before it is replaced or removed.
 package importer
 
 import (

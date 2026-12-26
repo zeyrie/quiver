@@ -498,7 +498,7 @@ func (a *app) printImportPlan(plan *importer.Plan, lib map[string]*importer.Libr
 	}
 	m := plan.MCP
 	if m.Servers > 0 || len(m.Files) > 0 {
-		a.say("MCP: found %d MCP servers, %d with inline secrets; they'll be imported once the vault exists. Their config stays as it is.", m.Servers, m.WithSecrets)
+		a.say("MCP: found %s, %d with plain-text secrets (by quiver doctor's rule); they'll be imported once the vault exists. Their config stays as it is.", plural(m.Servers, "MCP server"), m.WithSecrets)
 		for _, f := range m.Files {
 			if f.Problem != "" {
 				a.say("  %s %s; not counted.", plan.Tilde(f.Path), f.Problem)
@@ -630,13 +630,13 @@ func importJSON(plan *importer.Plan, lib map[string]*importer.LibrarySkill, prof
 	}
 	mcpFiles := []map[string]any{}
 	for _, f := range plan.MCP.Files {
-		mcpFiles = append(mcpFiles, map[string]any{"tool": f.Tool, "path": f.Path, "servers": f.Servers, "with_inline_secrets": f.WithSecrets, "problem": f.Problem})
+		mcpFiles = append(mcpFiles, map[string]any{"tool": f.Tool, "path": f.Path, "servers": f.Servers, "with_plain_text_secrets": f.WithSecrets, "problem": f.Problem})
 	}
 	out := map[string]any{
 		"skills": skills, "external_skills": external, "local_skills": local, "managed_skill_links": len(plan.Skills.Managed),
 		"ignored_files": nonNil(plan.Skills.Ignored),
 		"instructions":  map[string]any{"files": files, "fragments": frags, "notes": nonNil(plan.FragmentNotes)},
-		"mcp":           map[string]any{"servers": plan.MCP.Servers, "with_inline_secrets": plan.MCP.WithSecrets, "files": mcpFiles},
+		"mcp":           map[string]any{"servers": plan.MCP.Servers, "with_plain_text_secrets": plan.MCP.WithSecrets, "files": mcpFiles},
 		"skipped":       skipped, "profile": profile,
 	}
 	if profile != "" && !plan.Empty() {

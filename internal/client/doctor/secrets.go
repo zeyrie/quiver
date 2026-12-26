@@ -149,6 +149,16 @@ func ScanSecrets(files []ConfigFile) ([]SecretFinding, []ConfigProblem) {
 	return found, problems
 }
 
+// HasPlainTextSecret reports whether v, a parsed JSON or TOML value (one MCP server's table, say), holds a
+// value the secrets check would report, by the same rules as ScanSecrets. It keeps nothing: the findings,
+// which never hold values anyway, are dropped. JSON numbers (float64 after encoding/json, json.Number from
+// doctor's decoder) are ignored by walk, so either decoding gives the same answer.
+func HasPlainTextSecret(v any) bool {
+	var out []finding
+	walk(nil, v, &out)
+	return len(out) > 0
+}
+
 // readConfig reads one config file, at most 16 MiB, through fsx.ReadRegular (a FIFO or device where a config
 // file should be is refused without reading). present is false for a missing file; problem is a fixed
 // ConfigProblem message when it can't be scanned. The data is returned only for scanning and isn't kept.

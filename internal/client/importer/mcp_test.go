@@ -55,14 +55,63 @@ func writeMCPConfigs(t *testing.T, sb *clienttest.Sandbox, p targetkit.Paths) (o
 	return openCode, claude, codex
 }
 
+// recordingRule is a SecretRule stub for importer's tests (package importer can't import doctor, which imports
+// importer): it records every server object it gets and says true when the object, JSON-marshalled, contains
+// one of the fake secrets. It proves ScanMCP passes each server exactly once and counts what the rule says.
+type recordingRule struct {
+	secrets []string
+	got     []string // one JSON form of each server object, in call order
+}
+
+func (r *recordingRule) rule(server any) bool {
+	b, _ := json.Marshal(server)
+	r.got = append(r.got, string(b))
+	for _, s := range r.secrets {
+		if strings.Contains(string(b), s) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestMCPCounts: ScanMCP hands every server (V1 mcp.<name>, V2 mcp.servers.<name>, mcpServers,
+// [mcp_servers.<name>]) to the rule exactly once, counts the servers whose rule answer is true, and with a nil
+// rule counts servers only.
 func TestMCPCounts(t *testing.T) {
 	sb := clienttest.New(t)
 	p := targetkit.For(sb.Paths)
 	openCode, claude, codex := writeMCPConfigs(t, sb, p)
 
-	count := ScanMCP(p)
+	rule := &recordingRule{secrets: []string{fakeSecret, fakeToken}}
+	count := ScanMCP(p, rule.rule)
 	if count.Servers != 8 || count.WithSecrets != 5 {
 		t.Errorf("totals = %d servers, %d with secrets; want 8, 5", count.Servers, count.WithSecrets)
+	}
+	if len(rule.got) != 8 {
+		t.Fatalf("the rule got %d server objects, want 8 (one per server, passed exactly once): %v", len(rule.got), rule.got)
+	}
+	seen := map[string]bool{}
+	for _, s := range rule.got {
+		if seen[s] {
+			t.Errorf("a server object was passed twice: %s", s)
+		}
+		seen[s] = true
+	}
+	wantTrue := 0
+	for _, s := range rule.got {
+		for _, secret := range rule.secrets {
+			if strings.Contains(s, secret) {
+				wantTrue++
+				break
+			}
+		}
+	}
+	if wantTrue != count.WithSecrets {
+		t.Errorf("WithSecrets = %d, want %d (the rule's true answers)", count.WithSecrets, wantTrue)
+	}
+	// A nil rule counts servers only: no WithSecrets, no calls.
+	if only := ScanMCP(p, nil); only.Servers != 8 || only.WithSecrets != 0 {
+		t.Errorf("ScanMCP(p, nil) = %d servers, %d with secrets; want 8, 0", only.Servers, only.WithSecrets)
 	}
 	if len(count.Files) != 3 {
 		t.Fatalf("files = %+v, want 3", count.Files)
@@ -104,7 +153,8 @@ func TestMCPNoSecretValuesKept(t *testing.T) {
 	p := targetkit.For(sb.Paths)
 	writeMCPConfigs(t, sb, p)
 
-	count := ScanMCP(p)
+	rule := &recordingRule{secrets: []string{fakeSecret, fakeToken}}
+	count := ScanMCP(p, rule.rule)
 	// Guard the test itself: the fixture must actually contain the fake secrets.
 	if count.WithSecrets == 0 {
 		t.Fatal("fixture counted no servers with secrets; test would prove nothing")
@@ -132,7 +182,11 @@ func TestMCPBadFiles(t *testing.T) {
 	openCode := filepath.Join(p.OpenCodeConfigDir(), "opencode.json")
 	sb.WriteFile(t, openCode, "{nope")
 
-	count := ScanMCP(p)
+	rule := &recordingRule{secrets: []string{fakeSecret, fakeToken}}
+	count := ScanMCP(p, rule.rule)
+	if len(rule.got) != 0 {
+		t.Errorf("a broken file passed %d server objects to the rule, want 0: %v", len(rule.got), rule.got)
+	}
 	if len(count.Files) != 1 {
 		t.Fatalf("files = %+v, want only the bad opencode.json (missing ~/.claude.json and config.toml are skipped)", count.Files)
 	}

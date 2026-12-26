@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"math/big"
 	"strings"
+	"testing"
 )
 
 // randText returns n random base62 characters, for tests' generated fake secrets. From 12 characters it's neutral
@@ -77,4 +78,35 @@ func randHex(n int) string {
 		b.WriteByte(alphabet[v.Int64()])
 	}
 	return b.String()
+}
+
+// TestHasPlainTextSecret: HasPlainTextSecret, the rule `quiver import` counts MCP servers with, applies the
+// same value rules as ScanSecrets to one parsed server table: a value that holds a plain-text secret counts;
+// references (${VAR}, {env:VAR}), placeholders and empty values never count, whatever the key is called.
+func TestHasPlainTextSecret(t *testing.T) {
+	fake := "sk-" + randText(40)
+	bearer := "Bearer " + randText(32)
+	arg := "a" + randText(31)
+	hi := randText(32)
+	cases := []struct {
+		name string
+		v    any
+		want bool
+	}{
+		{"env with a fake api key", map[string]any{"env": map[string]any{"NOTES_TOKEN": fake}}, true},
+		{"headers with a bearer token", map[string]any{"headers": map[string]any{"Authorization": bearer}}, true},
+		{"args with a --token value", map[string]any{"args": []any{"--token", arg}}, true},
+		{"env reference is not a secret", map[string]any{"env": map[string]any{"API_KEY": "${API_KEY}"}}, false},
+		{"{env:VAR} reference is not a secret", map[string]any{"env": map[string]any{"API_KEY": "{env:API_KEY}"}}, false},
+		{"empty value is not a secret", map[string]any{"api_key": ""}, false},
+		{"placeholder is not a secret", map[string]any{"api_key": "your-key-here"}, false},
+		{"non-empty env of references only", map[string]any{"env": map[string]any{"TOKEN": "${TOKEN}", "KEY": "$KEY", "PASS": "{file:secret}"}}, false},
+		{"nested TOML-shaped table", map[string]any{"env": map[string]any{"KEY": hi}}, true},
+		{"nil", nil, false},
+	}
+	for _, tc := range cases {
+		if got := HasPlainTextSecret(tc.v); got != tc.want {
+			t.Errorf("%s: HasPlainTextSecret = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

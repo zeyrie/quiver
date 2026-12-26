@@ -12,15 +12,17 @@ import (
 	"github.com/zeyrie/quiver/internal/client/api"
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/config"
+	"github.com/zeyrie/quiver/internal/client/doctor"
 	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/importer"
 	"github.com/zeyrie/quiver/internal/client/manifest"
 	"github.com/zeyrie/quiver/internal/client/targets/targetkit"
 )
 
-// ImportPlan scans this machine for `quiver import`. It needs no enrollment and contacts no server.
+// ImportPlan scans this machine for `quiver import`. It needs no enrollment and contacts no server. MCP
+// servers are checked with doctor's secret rule, the same value rule `quiver doctor` uses.
 func (d *Deps) ImportPlan() (*importer.Plan, error) {
-	return importer.NewPlan(targetkit.For(d.Paths), d.Paths)
+	return importer.NewPlan(targetkit.For(d.Paths), d.Paths, doctor.HasPlainTextSecret)
 }
 
 // Journal reads import.json from the state directory, for this enrollment (server, account, machine). One

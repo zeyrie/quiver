@@ -186,7 +186,7 @@ func takeoverPlan(t *testing.T) (sb *clienttest.Sandbox, p *Plan, paths map[stri
 	sb.WriteFile(t, filepath.Join(tk.ClaudeDir(), "CLAUDE.md"), "# A\n\nx\n\n# B\n\ny\n")
 	sb.WriteFile(t, tk.CodexAgentsMD(), "# C\n\nz\n")
 
-	p, err := NewPlan(tk, sb.Paths)
+	p, err := NewPlan(tk, sb.Paths, nil)
 	if err != nil {
 		t.Fatalf("NewPlan: %v", err)
 	}
