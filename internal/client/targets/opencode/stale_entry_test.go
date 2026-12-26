@@ -49,7 +49,9 @@ func relocate(t *testing.T, h *targettest.Harness, vars map[string]string) {
 	h.E.Clock = clk
 }
 
-func renderedFile(h *targettest.Harness) string { return filepath.Join(h.SB.Paths.Rendered(), "opencode.md") }
+func renderedFile(h *targettest.Harness) string {
+	return filepath.Join(h.SB.Paths.Rendered(), "opencode.md")
+}
 
 func openCodeConfig(h *targettest.Harness) string {
 	return filepath.Join(targetkit.For(h.SB.Paths).OpenCodeConfigDir(), "opencode.json")
