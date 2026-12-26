@@ -400,6 +400,13 @@ func TestUnenroll(t *testing.T) {
 	if c.srv.SelfRevokes() != 0 {
 		t.Fatalf("--dry-run revoked the machine on the server (%d calls)", c.srv.SelfRevokes())
 	}
+	// --dry-run changes nothing: state.json, sync.lock, config.toml and quiver's directories are still there.
+	for _, kept := range []string{c.sb.Paths.StateFile(), c.sb.Paths.Lock(), c.sb.Paths.ConfigFile(), c.sb.Paths.ConfigDir,
+		c.sb.Paths.Skills(), c.sb.Paths.Rendered(), c.sb.Paths.Work(), c.sb.Paths.Secrets()} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("--dry-run removed %s: %v", kept, err)
+		}
+	}
 	out = c.mustRun("unenroll", "--yes")
 	if !strings.Contains(out, "This machine is no longer enrolled, and the server revoked its token.") {
 		t.Fatalf("unenroll output: %s", out)
@@ -419,6 +426,24 @@ func TestUnenroll(t *testing.T) {
 	if got := c.sb.ReadFile(t, c.home(".fake/AGENTS.md")); got != "# mine\n" {
 		t.Fatalf("the user's file wasn't restored around the block: %q", got)
 	}
+	// Tidy after unenroll: the empty directories quiver made are gone (config, skills, rendered, secrets, work),
+	// and so are the empty state.json and sync.lock. The backups directory holds the unenroll's backups, so the
+	// state directory stays; the cache holds the downloaded blobs, so it stays too.
+	for _, gone := range []string{c.sb.Paths.ConfigDir, c.sb.Paths.Skills(), c.sb.Paths.Rendered(), c.sb.Paths.Work(), c.sb.Paths.Secrets(),
+		c.sb.Paths.StateFile(), c.sb.Paths.Lock()} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s left after unenroll", gone)
+		}
+	}
+	if entries, err := os.ReadDir(c.sb.Paths.Backups()); err != nil || len(entries) == 0 {
+		t.Errorf("backups after unenroll = %v, %v; want the unenroll's backups kept", entries, err)
+	}
+	if entries, err := os.ReadDir(c.sb.Paths.BlobStore()); err != nil || len(entries) == 0 {
+		t.Errorf("blob cache after unenroll = %v, %v; want the cached blobs kept", entries, err)
+	}
+	if _, err := os.Stat(c.sb.Paths.StateDir); err != nil {
+		t.Errorf("state directory removed, but backups are in it: %v", err)
+	}
 	if accts, _ := c.kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain items left: %v", accts)
 	}
@@ -437,6 +462,13 @@ func TestUnenroll(t *testing.T) {
 	}
 	if accts, _ := c2.kc.List(); len(accts) != 0 {
 		t.Fatalf("keychain items left: %v", accts)
+	}
+	// With --keep-files the state lists items, so it stays (tidy leaves it). The empty config directory goes.
+	if st, err := apply.LoadState(c2.sb.Paths.StateFile()); err != nil || len(st.Items) == 0 {
+		t.Errorf("state.json after --keep-files = %+v, %v; want it kept with its items", st, err)
+	}
+	if _, err := os.Lstat(c2.sb.Paths.ConfigDir); !os.IsNotExist(err) {
+		t.Errorf("the empty config directory stayed after --keep-files")
 	}
 }
 

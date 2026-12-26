@@ -487,6 +487,12 @@ func (a *app) unenrollCmd() *cobra.Command {
 					return fmt.Errorf("unenrolled, but putting the originals back failed: %w", err)
 				}
 			}
+			// At the very end, still under the lock: after RestoreOriginals, which needs state.json and
+			// originals. A tidy error is a warning; it doesn't change the exit code.
+			tidied, tidyErr := d.TidyAfterUnenroll()
+			if tidyErr != nil {
+				a.warn("Couldn't remove some of quiver's empty directories: %v", tidyErr)
+			}
 			left := 0
 			for _, r := range restored {
 				if !r.Done {
@@ -506,6 +512,7 @@ func (a *app) unenrollCmd() *cobra.Command {
 					rs = append(rs, map[string]any{"path": r.Path, "restored": r.Done, "already": r.Already, "reason": r.Reason})
 				}
 				out["restored"] = rs
+				out["tidied"] = nonNil(tidied)
 				a.printJSON(out)
 			} else {
 				for _, r := range restored {
