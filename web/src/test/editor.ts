@@ -56,3 +56,29 @@ export function pasteInto(view: EditorView, text: string, at = view.state.select
   // The cursor ends after the pasted text, as after a real paste.
   view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: 'input.paste' })
 }
+
+/**
+ * Drops text into a view through CodeMirror's own `drop` handler: a `drop` event is dispatched on the content
+ * element with a DataTransfer stand-in (jsdom has no DragEvent or DataTransfer), so the view's dropText runs the
+ * state's `clipboardInputFilter` and dispatches the insert as `input.drop`, exactly as for a browser drop. jsdom
+ * has no layout, so the drop position (CodeMirror reads it with posAtCoords from the event's coordinates) is given
+ * here, and dropText's view.focus() is skipped (in a shadow root jsdom has no selection API, so CodeMirror falls
+ * back to document.execCommand, which jsdom lacks); focus doesn't change what is inserted. Returns whether
+ * CodeMirror handled the event (it calls preventDefault when it does).
+ */
+export function dropInto(view: EditorView, text: string, at: number): boolean {
+  // Own properties shadow EditorView.prototype's posAtCoords and focus for this one drop.
+  view.posAtCoords = (() => at) as EditorView['posAtCoords']
+  view.focus = () => {}
+  try {
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', {
+      value: { files: [], types: ['text/plain'], getData: (type: string) => (/^text/i.test(type) ? text : '') },
+    })
+    view.contentDOM.dispatchEvent(event)
+    return event.defaultPrevented
+  } finally {
+    Reflect.deleteProperty(view, 'posAtCoords')
+    Reflect.deleteProperty(view, 'focus')
+  }
+}
