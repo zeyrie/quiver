@@ -471,12 +471,7 @@ func (e *Engine) applyInFile(st *State, bs *backupSet, c Change, opts Options) (
 		if err != nil {
 			return c, err
 		}
-		empty := len(bytes.TrimSpace(next)) == 0
-		if ed != nil && !empty && ed.Empty(next) {
-			empty = true
-		}
-		quiverMade := c.Prev != nil && c.Prev.Created
-		removesOwnFile := c.Action == ActionRemove && quiverMade
+		removesOwnFile := c.Action == ActionRemove && c.Prev != nil && c.Prev.Created
 		if ed != nil && len(bytes.TrimSpace(next)) == 0 && len(bytes.TrimSpace(doc)) > 0 && !removesOwnFile {
 			// An editor must return the format's empty document, never zero bytes, for a file that had
 			// content: zero bytes would break the file for its tool.
@@ -488,7 +483,7 @@ func (e *Engine) applyInFile(st *State, bs *backupSet, c Change, opts Options) (
 			}
 		}
 		parent := filepath.Dir(it.Path)
-		if removesOwnFile && empty {
+		if ownFileGoes(c, ed, next) {
 			// Quiver created this file and nothing else is left in it.
 			return c, e.withWritableDir(parent, func() error { return fsx.Remove(it.Path) })
 		}
@@ -506,6 +501,16 @@ func (e *Engine) applyInFile(st *State, bs *backupSet, c Change, opts Options) (
 			return fsx.WriteFileAtomic(it.Path, next, mode, true)
 		})
 	}
+}
+
+// ownFileGoes reports whether a managed block or config edit removes the file rather than writing next: the
+// change removes quiver's part of a file quiver created, and nothing else is left in it (only whitespace, or
+// the editor's empty document). Apply and Preview both decide by it, so `quiver diff` shows what apply does.
+func ownFileGoes(c Change, ed ConfigEditor, next []byte) bool {
+	if c.Action != ActionRemove || c.Prev == nil || !c.Prev.Created {
+		return false
+	}
+	return len(bytes.TrimSpace(next)) == 0 || (ed != nil && ed.Empty(next))
 }
 
 // mkdirParents creates missing parent directories.

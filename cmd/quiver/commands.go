@@ -283,7 +283,11 @@ func (a *app) diffCmd() *cobra.Command {
 					return err
 				}
 				name := apply.Tilde(a.home(), c.Item.Path)
-				dt := textdiff.Unified("a/"+name, "b/"+name, before, after)
+				to := "b/" + name
+				if after == nil {
+					to = "/dev/null" // the change removes the file (Preview's contract), as in git's diffs
+				}
+				dt := textdiff.Unified("a/"+name, to, before, after)
 				if a.jsonOut {
 					out = append(out, diffJSON{toChangeJSON(c), dt})
 					continue

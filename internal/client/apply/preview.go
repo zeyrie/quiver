@@ -7,7 +7,9 @@ import (
 
 // Preview returns the content before and after a change, for `quiver diff`. Blocks and config edits show the
 // whole file; symlinks and directories are described in one line. Changes that don't write return equal
-// before and after.
+// before and after. after is nil exactly when the change removes the path: a file, symlink or directory
+// quiver removes, or a file quiver created that its block or config edit leaves empty (apply deletes it then,
+// by the same rule, ownFileGoes); a change that leaves an empty file returns an empty, non-nil after.
 func (e *Engine) Preview(c Change) (before, after []byte, err error) {
 	it := c.Item
 	switch it.Kind {
@@ -16,25 +18,32 @@ func (e *Engine) Preview(c Change) (before, after []byte, err error) {
 		if !c.Action.Writes() {
 			return before, before, nil
 		}
+		var ed ConfigEditor
+		if it.Kind == KindConfigEdit {
+			if ed, err = e.editor(it.Editor); err != nil {
+				return nil, nil, err
+			}
+		}
 		switch {
 		case c.Action == ActionRemove && it.Kind == KindManagedBlock:
 			after, err = removeBlock(before, it.Begin, it.End)
 		case c.Action == ActionRemove:
-			ed, eerr := e.editor(it.Editor)
-			if eerr != nil {
-				return nil, nil, eerr
-			}
 			after, err = ed.Delete(before, it.KeyPath)
 		case it.Kind == KindManagedBlock:
 			after, err = SetBlock(before, it.Begin, it.End, it.Content)
 		default:
-			ed, eerr := e.editor(it.Editor)
-			if eerr != nil {
-				return nil, nil, eerr
-			}
 			after, err = ed.Set(before, it.KeyPath, it.Value)
 		}
-		return before, after, err
+		if err != nil {
+			return nil, nil, err
+		}
+		if ownFileGoes(c, ed, after) {
+			return before, nil, nil
+		}
+		if after == nil {
+			after = []byte{}
+		}
+		return before, after, nil
 	}
 
 	before = describeDisk(it.Path)
