@@ -7,15 +7,20 @@ import (
 	"testing"
 
 	"github.com/tailscale/hujson"
+
+	"github.com/zeyrie/quiver/internal/client/jsonc"
 )
 
 // FuzzEdit checks the editor's two promises on any parseable document: the result of Set or Delete of
 // quiver's instructions entry (or of Delete of any top-level member) still parses, and the members it didn't
 // edit are byte-for-byte what they were, in the same order, with the text before the top-level object. And,
-// stricter (checkSet, checkDelete): Set only inserts (the old text, whitespace aside, appears in order), keeps
-// the text after the object and, in an existing array, everything outside it and every element; Delete changes
-// nothing before the previous member's value end or after the next member's name start, and keeps the user's
-// elements in the edited array.
+// stricter (checkSet, checkDelete): Set keeps the text after the object and only inserts, except that in an
+// existing array quiver's elements may be replaced or removed (nothing outside the array changes, the user's
+// elements stay byte for byte and in order, every comment stays); Delete changes nothing before the previous
+// member's value end or after the next member's name start, keeps the user's elements in the edited array, and
+// keeps every comment outside what it removed.
+//
+// The editor (fuzzOwned) takes every /q/ path as quiver's, so stale entries (QVR-32) are exercised too.
 //
 // op picks the edit: 0 Set instructions[], 1 Delete instructions[] (owned), 2 Set then Delete, 3 Delete the
 // top-level member at index idx.
@@ -42,6 +47,9 @@ func FuzzEdit(f *testing.F) {
 		"{\r\n  \"a\": 1 // c\r\n}\r\n",
 		// QVR-34: inline trailing commas, and a user's comment on quiver's line.
 		`{"a": 1,}`,
+		// QVR-32 with QVR-34: stale entries of quiver's (any /q/ path) are replaced in place or removed by Set.
+		"{\n  \"instructions\": [\n    \"/q/old.md\", // was quiver's\n    \"u\",\n    \"/q/older.md\" /* c */,\n  ]\n}\n",
+		`{"instructions": ["/q/opencode.md", "/q/old.md" /* c */, "u", "/q/opencode.md"]}`,
 		`{"instructions": ["u", /* c */]}`,
 		"{\n  \"x\": 1, // keep\n  \"instructions\": [\"/q/opencode.md\"] // why\n}\n",
 		"{\r\n  \"instructions\": [\r\n    \"/q/opencode.md\", /* c */\r\n    \"u\"\r\n  ]\r\n}\r\n",
@@ -60,13 +68,13 @@ func FuzzEdit(f *testing.F) {
 		// A token that breaks parsing (unquoted, or followed by a stray character): the parse error that
 		// every operation returns must not quote it either.
 		for _, broken := range embedBrokenToken(doc) {
-			if _, err := owned.Set(broken.doc, "instructions[]", value); err != nil {
+			if _, err := fuzzOwned.Set(broken.doc, "instructions[]", value); err != nil {
 				assertNoToken(t, broken.tok, err)
 			}
-			if _, err := owned.Delete(broken.doc, "instructions[]"); err != nil {
+			if _, err := fuzzOwned.Delete(broken.doc, "instructions[]"); err != nil {
 				assertNoToken(t, broken.tok, err)
 			}
-			if _, _, err := owned.Get(broken.doc, "instructions[]"); err != nil {
+			if _, _, err := fuzzOwned.Get(broken.doc, "instructions[]"); err != nil {
 				assertNoToken(t, broken.tok, err)
 			}
 		}
@@ -89,17 +97,17 @@ func FuzzEdit(f *testing.F) {
 		var out, mid []byte
 		switch op % 4 {
 		case 0:
-			out, err = owned.Set(doc, "instructions[]", value)
+			out, err = fuzzOwned.Set(doc, "instructions[]", value)
 		case 1:
-			out, err = owned.Delete(doc, "instructions[]")
+			out, err = fuzzOwned.Delete(doc, "instructions[]")
 		case 2:
-			if out, err = owned.Set(doc, "instructions[]", value); err == nil {
-				if _, ok, gerr := owned.Get(out, "instructions[]"); gerr != nil || !ok {
+			if out, err = fuzzOwned.Set(doc, "instructions[]", value); err == nil {
+				if _, ok, gerr := fuzzOwned.Get(out, "instructions[]"); gerr != nil || !ok {
 					assertNoToken(t, tok, gerr)
 					t.Fatalf("Get after Set: %v %v\n%q", ok, gerr, out)
 				}
 				mid = out
-				out, err = owned.Delete(out, "instructions[]")
+				out, err = fuzzOwned.Delete(out, "instructions[]")
 			}
 		case 3:
 			obj, ok := root.Value.(*hujson.Object)
@@ -111,7 +119,7 @@ func FuzzEdit(f *testing.F) {
 			if edited == "" || strings.ContainsAny(edited, ".#") || strings.HasSuffix(edited, "[]") {
 				return // not expressible as a one-segment key path
 			}
-			out, err = owned.Delete(doc, edited)
+			out, err = fuzzOwned.Delete(doc, edited)
 		}
 		if err != nil {
 			assertNoToken(t, tok, err)
@@ -136,7 +144,7 @@ func FuzzEdit(f *testing.F) {
 		nIn, nOut := count(root, edited), count(after, edited)
 		if (op%4 == 1 || op%4 == 2) && nIn <= 1 {
 			// (With duplicate keys, an earlier member of the same name can become the last one.)
-			if _, ok, _ := owned.Get(out, "instructions[]"); ok {
+			if _, ok, _ := fuzzOwned.Get(out, "instructions[]"); ok {
 				t.Fatalf("quiver's entry still there after Delete:\n%q\n→ %q", doc, out)
 			}
 		}
@@ -236,16 +244,25 @@ func sameAround(t *testing.T, what string, doc, out []byte, from, to int) {
 	}
 }
 
-// checkSet: Set of instructions[] only inserts bytes (the old text, whitespace aside, appears in order), keeps
-// the text after the object, and, when the array was there, changes nothing outside it and keeps every
-// element in it byte for byte, first and in order.
+// fuzzOwned is FuzzEdit's editor: every /q/ path is quiver's, so entries other than ours are stale ones
+// (QVR-32) that Set replaces in place or removes.
+var fuzzOwned = jsonc.Editor{Owned: func(v string) bool { return strings.HasPrefix(v, "/q/") }}
+
+// isOurs reports whether an array element is quiver's for fuzzOwned.
+func isOurs(el hujson.Value) bool {
+	lit, ok := el.Value.(hujson.Literal)
+	return ok && lit.Kind() == '"' && strings.HasPrefix(lit.String(), "/q/")
+}
+
+// checkSet: Set of instructions[] keeps the text after the object. When there's no array yet it only inserts
+// (the old text, whitespace aside, appears in order). When there is one it changes nothing outside the array;
+// the elements Owned rejects stay byte for byte and in order; quiver's may be replaced or removed, and
+// afterwards ours is there exactly once; and inside the array it only inserts once quiver's elements and the
+// commas are taken out (so every comment stays).
 func checkSet(t *testing.T, doc, out []byte) {
 	t.Helper()
 	if len(bytes.TrimSpace(doc)) == 0 {
 		return
-	}
-	if !subsequence(withoutSpace(doc), withoutSpace(out)) {
-		t.Fatalf("Set did more than insert:\n%q\n→ %q", doc, out)
 	}
 	root, after := parsed(t, doc), parsed(t, out)
 	if !bytes.Equal(root.AfterExtra, after.AfterExtra) {
@@ -253,25 +270,111 @@ func checkSet(t *testing.T, doc, out []byte) {
 	}
 	obj := root.Value.(*hujson.Object)
 	i := lastMember(obj, "instructions")
-	if i < 0 {
-		return
+	var arrV hujson.Value
+	var arr *hujson.Array
+	if i >= 0 {
+		arrV = obj.Members[i].Value
+		arr, _ = arrV.Value.(*hujson.Array)
 	}
-	arrV := obj.Members[i].Value
-	arr, ok := arrV.Value.(*hujson.Array)
-	if !ok {
+	if arr == nil {
+		if !subsequence(withoutSpace(doc), withoutSpace(out)) {
+			t.Fatalf("Set did more than insert:\n%q\n→ %q", doc, out)
+		}
 		return
 	}
 	sameAround(t, "Set", doc, out, arrV.StartOffset, arrV.EndOffset)
 	got := instructionsArray(after)
-	if got == nil || len(got.Elements) < len(arr.Elements) {
-		t.Fatalf("Set lost elements of the array:\n%q\n→ %q", doc, out)
+	if got == nil {
+		t.Fatalf("Set lost the array:\n%q\n→ %q", doc, out)
 	}
-	for k, el := range arr.Elements {
-		g := got.Elements[k]
-		if !bytes.Equal(doc[el.StartOffset:el.EndOffset], out[g.StartOffset:g.EndOffset]) {
-			t.Fatalf("Set changed element %d of the array:\n%q\n→ %q", k, doc, out)
+	var users, gotUsers []string
+	var removed [][2]int
+	for _, el := range arr.Elements {
+		if isOurs(el) {
+			removed = append(removed, [2]int{el.StartOffset, el.EndOffset})
+		} else {
+			users = append(users, string(doc[el.StartOffset:el.EndOffset]))
 		}
 	}
+	nOurs := 0
+	for _, el := range got.Elements {
+		switch {
+		case !isOurs(el):
+			gotUsers = append(gotUsers, string(out[el.StartOffset:el.EndOffset]))
+		case el.Value.(hujson.Literal).String() == ours:
+			nOurs++
+		default:
+			t.Fatalf("Set left a stale entry of quiver's:\n%q\n→ %q", doc, out)
+		}
+	}
+	if nOurs != 1 {
+		t.Fatalf("Set left ours %d times:\n%q\n→ %q", nOurs, doc, out)
+	}
+	if strings.Join(users, "\x00") != strings.Join(gotUsers, "\x00") {
+		t.Fatalf("Set changed the user's elements: %q → %q\n%q\n→ %q", users, gotUsers, doc, out)
+	}
+	outArr := after.Value.(*hujson.Object).Members[lastMember(after.Value.(*hujson.Object), "instructions")].Value
+	before := skeleton(doc, arrV.StartOffset, arrV.EndOffset, removed)
+	if !subsequence(before, skeleton(out, outArr.StartOffset, outArr.EndOffset, nil)) {
+		t.Fatalf("Set did more than insert in the array, quiver's elements aside:\n%q\n→ %q", doc, out)
+	}
+}
+
+// skeleton returns doc[from:to] without the removed ranges, whitespace and comma tokens (strings and comments
+// are kept whole, commas in them too).
+func skeleton(doc []byte, from, to int, removed [][2]int) []byte {
+	var out []byte
+	for i := from; i < to; i++ {
+		skip := false
+		for _, r := range removed {
+			if i >= r[0] && i < r[1] {
+				i, skip = r[1]-1, true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		switch c := doc[i]; {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',':
+		case c == '"' || bytes.HasPrefix(doc[i:], []byte("//")) || bytes.HasPrefix(doc[i:], []byte("/*")):
+			end := tokenEnd(doc, i)
+			tok := doc[i:end]
+			if bytes.HasPrefix(tok, []byte("//")) {
+				tok = bytes.TrimRight(tok, " \t\r") // a kept line comment loses its trailing spaces
+			}
+			out = append(out, tok...)
+			i = end - 1
+		default:
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// tokenEnd returns the offset just past the string or comment starting at doc[i].
+func tokenEnd(doc []byte, i int) int {
+	switch {
+	case doc[i] == '"':
+		for j := i + 1; j < len(doc); j++ {
+			if doc[j] == '\\' {
+				j++
+				continue
+			}
+			if doc[j] == '"' {
+				return j + 1
+			}
+		}
+	case bytes.HasPrefix(doc[i:], []byte("//")):
+		if j := bytes.IndexByte(doc[i:], '\n'); j >= 0 {
+			return i + j
+		}
+	default:
+		if j := bytes.Index(doc[i+2:], []byte("*/")); j >= 0 {
+			return i + 2 + j + 2
+		}
+	}
+	return len(doc)
 }
 
 // checkDelete: Delete of the last member called name (with ownedArray, of quiver's entries in the
@@ -319,7 +422,7 @@ func checkDelete(t *testing.T, doc, out []byte, name string, ownedArray bool) {
 	var users []string
 	blankExtras := len(bytes.TrimSpace(arr.AfterExtra)) == 0
 	for _, el := range arr.Elements {
-		if lit, isLit := el.Value.(hujson.Literal); !isLit || lit.Kind() != '"' || lit.String() != ours {
+		if !isOurs(el) {
 			users = append(users, string(doc[el.StartOffset:el.EndOffset]))
 		}
 		blankExtras = blankExtras && len(bytes.TrimSpace(el.BeforeExtra)) == 0 && len(bytes.TrimSpace(el.AfterExtra)) == 0
@@ -339,7 +442,7 @@ func checkDelete(t *testing.T, doc, out []byte, name string, ownedArray bool) {
 	}
 	var removed [][2]int
 	for _, el := range arr.Elements {
-		if lit, isLit := el.Value.(hujson.Literal); isLit && lit.Kind() == '"' && lit.String() == ours {
+		if isOurs(el) {
 			removed = append(removed, [2]int{el.StartOffset, el.EndOffset})
 		}
 	}
