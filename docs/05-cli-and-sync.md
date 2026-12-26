@@ -11,7 +11,9 @@ quiver sync [--dry-run] [--target T] [--yes] [--adopt] fetch the manifest and ap
 quiver status                                          server, account, profile, revision, last sync, pending changes
 quiver doctor [--json] [--fix] [--no-report]           check the machine and report (see below); exit code 0 = clean
                                                        (warnings allowed), 1 = problems found, 2 = couldn't check
-quiver diff                                            what sync would change, as a unified diff
+quiver diff                                            what sync would change, as a unified diff (a file sync
+                                                       creates shows as --- /dev/null, one it removes as
+                                                       +++ /dev/null)
 quiver import [--dry-run] [--profile P] [--prefer D]… [--yes] [--no-sync] [--no-browser]
                                                        first run: adopt what's already on this machine (see below)
 

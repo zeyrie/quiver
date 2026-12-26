@@ -86,3 +86,47 @@ func TestPreviewOfRemovingOneOfTwoKeys(t *testing.T) {
 	}
 	t.Fatal("no remove change planned")
 }
+
+// Preview's nil means "no such path": a new empty file has a nil before and an empty, non-nil after (so
+// `quiver diff` doesn't show it as removed); a new config file has a nil before; an existing empty file has
+// an empty, non-nil before (QVR-34).
+func TestPreviewNilMeansNoPath(t *testing.T) {
+	h := newHarness(t)
+	emptyFile, newConfig, emptyConfig := h.p("empty.txt"), h.p("new.json"), h.p("empty.json")
+	h.sb.WriteFile(t, emptyConfig, "")
+	tgt := newRootedTarget("goodfake", applytest.JSONEditor{}, func(apply.Env) []apply.Item {
+		return []apply.Item{
+			apply.File(emptyFile, nil, 0o644),
+			apply.ConfigKey(newConfig, "json", "a", []byte(`"v"`)),
+			apply.ConfigKey(emptyConfig, "json", "a", []byte(`"v"`)),
+		}
+	})
+	p := h.planWith(tgt)
+	seen := 0
+	for _, c := range p.Changes {
+		before, after, err := h.e.Preview(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch c.Item.Path {
+		case emptyFile:
+			if before != nil || after == nil || len(after) != 0 {
+				t.Errorf("new empty file: before %q (nil %v), after %q (nil %v)", before, before == nil, after, after == nil)
+			}
+		case newConfig:
+			if before != nil || after == nil {
+				t.Errorf("new config file: before %q (nil %v), after nil %v", before, before == nil, after == nil)
+			}
+		case emptyConfig:
+			if before == nil || len(before) != 0 || after == nil {
+				t.Errorf("existing empty config file: before %q (nil %v), after nil %v", before, before == nil, after == nil)
+			}
+		default:
+			continue
+		}
+		seen++
+	}
+	if seen != 3 {
+		t.Fatalf("saw %d of the 3 changes", seen)
+	}
+}

@@ -10,11 +10,17 @@ import (
 // before and after. after is nil exactly when the change removes the path: a file, symlink or directory
 // quiver removes, or a file quiver created that its block or config edit leaves empty (apply deletes it then,
 // by the same rule, ownFileGoes); a change that leaves an empty file returns an empty, non-nil after.
+// Likewise before is nil exactly when the path doesn't exist yet (the change creates it).
 func (e *Engine) Preview(c Change) (before, after []byte, err error) {
 	it := c.Item
 	switch it.Kind {
 	case KindManagedBlock, KindConfigEdit:
 		before = c.obs.doc
+		if !c.obs.fileExists {
+			before = nil
+		} else if before == nil {
+			before = []byte{}
+		}
 		if !c.Action.Writes() {
 			return before, before, nil
 		}
@@ -57,6 +63,9 @@ func (e *Engine) Preview(c Change) (before, after []byte, err error) {
 		if after, err = e.content(it); err != nil {
 			return nil, nil, err
 		}
+		if after == nil {
+			after = []byte{} // an empty file is written, not removed
+		}
 	case it.Kind == KindSymlink:
 		after = []byte("symlink → " + it.LinkTarget + "\n")
 	default:
@@ -80,6 +89,9 @@ func describeDisk(path string) []byte {
 		b, err := os.ReadFile(path) // #nosec G304 -- a path the target owns
 		if err != nil {
 			return []byte(fmt.Sprintf("(unreadable: %v)\n", err))
+		}
+		if b == nil {
+			b = []byte{} // an empty file exists: before is nil only for a missing path
 		}
 		return b
 	}
