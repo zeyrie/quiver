@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { filesFromFolder, slugFromName } from './upload'
+import { filesFromFolder, includedFiles, slugFromName } from './upload'
 
 function fakeFile(path: string, content: string): File {
   const file = new File([content], path.split('/').pop() ?? path, { type: 'text/plain' })
@@ -17,7 +17,8 @@ describe('filesFromFolder', () => {
     expect(folderName).toBe('my-skill')
     expect(files.map((f) => f.path)).toEqual(['SKILL.md', 'scripts/run.sh'])
     expect(files.every((f) => f.include)).toBe(true)
-    expect(new TextDecoder().decode(files[0].bytes)).toBe('skill')
+    expect(files[0].size).toBe(5)
+    expect(new TextDecoder().decode(files[0].bytes ?? undefined)).toBe('skill')
   })
 
   it('refuses a folder over the server limits before reading any file', async () => {
@@ -86,6 +87,54 @@ describe('filesFromFolder', () => {
       '__MACOSX/._SKILL.md': false,
       'sub/.DS_Store': false,
     })
+  })
+})
+
+describe('ignored files are not read', () => {
+  // A File that counts its reads.
+  const counted = (path: string, content: string, reads: Record<string, number>): File => {
+    const file = fakeFile(path, content)
+    const read = file.arrayBuffer.bind(file)
+    file.arrayBuffer = () => {
+      reads[path] = (reads[path] ?? 0) + 1
+      return read()
+    }
+    return file
+  }
+
+  it('lists ignored files with their size and null bytes, reading only the included ones', async () => {
+    const reads: Record<string, number> = {}
+    const { files } = await filesFromFolder([
+      counted('s/SKILL.md', 'skill', reads),
+      counted('s/.DS_Store', 'junk!', reads),
+      counted('s/__MACOSX/._SKILL.md', 'mac', reads),
+    ])
+    expect(reads).toEqual({ 's/SKILL.md': 1 })
+    expect(files.map((f) => [f.path, f.include, f.size, f.bytes === null])).toEqual([
+      ['.DS_Store', false, 5, true],
+      ['SKILL.md', true, 5, false],
+      ['__MACOSX/._SKILL.md', false, 3, true],
+    ])
+  })
+
+  it('includedFiles: reuses bytes already read, reads an ignored file only once it is included, skips unchecked', async () => {
+    const reads: Record<string, number> = {}
+    const { files } = await filesFromFolder([
+      counted('s/SKILL.md', 'skill', reads),
+      counted('s/notes.md', 'notes', reads),
+      counted('s/.DS_Store', 'junk', reads),
+      counted('s/__MACOSX/._SKILL.md', 'mac', reads),
+    ])
+    // The user includes .DS_Store and unchecks notes.md.
+    const chosen = files.map((f) =>
+      f.path === '.DS_Store' ? { ...f, include: true } : f.path === 'notes.md' ? { ...f, include: false } : f,
+    )
+    const out = await includedFiles(chosen)
+    expect(out.map((f) => [f.path, new TextDecoder().decode(f.bytes)])).toEqual([
+      ['.DS_Store', 'junk'],
+      ['SKILL.md', 'skill'],
+    ])
+    expect(reads).toEqual({ 's/SKILL.md': 1, 's/notes.md': 1, 's/.DS_Store': 1 })
   })
 })
 

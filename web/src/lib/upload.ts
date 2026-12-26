@@ -4,7 +4,15 @@
 export interface UploadFile {
   /** Path inside the skill: the first path component (the chosen folder's name) is stripped. */
   path: string
-  bytes: Uint8Array
+  /** The file's size in bytes, known without reading it. */
+  size: number
+  /**
+   * The file's bytes: read when the folder is chosen for files included by default, and null for ignored ones
+   * (`.DS_Store`, `__MACOSX/`), which aren't read unless the user includes them; `includedFiles` reads them then.
+   */
+  bytes: Uint8Array | null
+  /** The chosen file, kept so an ignored file can be read if the user includes it. */
+  file: File
   /** Included in the push unless unchecked. `.DS_Store` and `__MACOSX/` are left unchecked, never silently dropped. */
   include: boolean
 }
@@ -29,8 +37,8 @@ export const MAX_FILES = 1000
 
 /**
  * Reads a chosen folder: `webkitRelativePath` is `my-skill/SKILL.md`; the first component is the folder's name
- * and is stripped. Every file is listed; ignored ones start unchecked. Browsers can't read the executable bit,
- * so every file starts 0644. Throws with a readable message, before reading any file, when the folder breaks the
+ * and is stripped. Every file is listed; ignored ones start unchecked and aren't read (their bytes are null).
+ * Browsers can't read the executable bit, so every file starts 0644. Throws with a readable message, before reading any file, when the folder breaks the
  * server's limits.
  */
 export async function filesFromFolder(fileList: FileList | File[]): Promise<FolderUpload> {
@@ -61,11 +69,24 @@ export async function filesFromFolder(fileList: FileList | File[]): Promise<Fold
   if (total > MAX_SKILL_BYTES) throw new Error('The skill is over 50 MB.')
   const out: UploadFile[] = []
   for (const p of planned) {
-    const bytes = new Uint8Array(await p.file.arrayBuffer())
-    out.push({ path: p.path, bytes, include: p.include })
+    const bytes = p.include ? new Uint8Array(await p.file.arrayBuffer()) : null
+    out.push({ path: p.path, size: p.file.size, bytes, file: p.file, include: p.include })
   }
   out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   return { folderName, files: out }
+}
+
+/**
+ * The paths and bytes of the files to push: the included ones, in list order. An ignored file the user included is
+ * read here, the first time its bytes are needed.
+ */
+export async function includedFiles(files: UploadFile[]): Promise<{ path: string; bytes: Uint8Array }[]> {
+  const out: { path: string; bytes: Uint8Array }[] = []
+  for (const f of files) {
+    if (!f.include) continue
+    out.push({ path: f.path, bytes: f.bytes ?? new Uint8Array(await f.file.arrayBuffer()) })
+  }
+  return out
 }
 
 /** A slug from a folder or file name: lower-case, other characters → '-', collapsed and trimmed, ≤ 64. */
