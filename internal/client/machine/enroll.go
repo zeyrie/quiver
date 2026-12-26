@@ -153,11 +153,16 @@ func (d *Deps) Enroll(ctx context.Context, o EnrollOptions) (config.Config, erro
 // UnenrollResult says what unenroll did.
 type UnenrollResult struct {
 	Removed *apply.Result // files quiver wrote that were removed (nil with keep-files)
+	// Revoked: the server revoked this machine's token now, or had revoked it already (AlreadyRevoked).
+	Revoked, AlreadyRevoked bool
+	// RevokeErr says why the server couldn't be told (offline, an error, no usable enrollment); nil when Revoked.
+	RevokeErr error
 }
 
 // Unenroll removes the machine's credentials (keychain items, secret files, config.toml, the cached
-// manifest) and, unless keepFiles, everything quiver wrote (backed up like any removal). The server isn't
-// told; revoke the machine in the console as well.
+// manifest) and, unless keepFiles, everything quiver wrote (backed up like any removal). The server is told
+// first, so the token stops working; offline, the console has to revoke it. The files are removed first: a
+// removal error leaves the credentials and the server state as they were, so a retry works.
 func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, error) {
 	out := &UnenrollResult{}
 	if !keepFiles {
@@ -176,6 +181,7 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 			return out, fmt.Errorf("%d items couldn't be removed; credentials were left in place so you can retry: %w", len(errs), errs[0].Err)
 		}
 	}
+	d.revokeOnServer(ctx, out)
 	var errs []error
 	if err := keychain.Wipe(d.Keychain); err != nil {
 		errs = append(errs, err)
@@ -193,6 +199,33 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 		errs = append(errs, err)
 	}
 	return out, errors.Join(errs...)
+}
+
+// revokeOnServer tells the server this machine revoked itself (DELETE /machines/me), before its token is wiped:
+// Revoked when the server revoked it now, AlreadyRevoked when it had revoked it already (both true), else
+// RevokeErr says why not (offline, an error, no usable enrollment). The error never holds the token: api errors
+// don't carry it. An already-revoked answer is not the revoked-machine wipe: the local unenroll goes on.
+func (d *Deps) revokeOnServer(ctx context.Context, out *UnenrollResult) {
+	cfg, tok, err := d.loadEnrollment()
+	if err != nil {
+		out.RevokeErr = err
+		return
+	}
+	c, err := d.client(cfg, tok)
+	if err != nil {
+		out.RevokeErr = err
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	switch err := c.RevokeSelf(ctx); {
+	case err == nil:
+		out.Revoked = true
+	case errors.Is(err, api.ErrMachineRevoked):
+		out.Revoked, out.AlreadyRevoked = true, true
+	default:
+		out.RevokeErr = err
+	}
 }
 
 // Status is what `quiver status` shows.

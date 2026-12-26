@@ -45,6 +45,9 @@ type Server struct {
 	UploadDelay time.Duration
 	// MaxUploads is the server's concurrent upload limit (like QVR-6: 2 per user); 0 = 2.
 	MaxUploads int
+	// FailSelfRevoke answers DELETE /api/v1/machines/me with 500 internal (and doesn't revoke), for the
+	// offline/error fallback of `quiver unenroll`.
+	FailSelfRevoke bool
 
 	inflight    atomic.Int32
 	maxInflight atomic.Int32
@@ -53,6 +56,7 @@ type Server struct {
 	approved    bool
 	polls       int
 	revoked     bool
+	selfRevokes int
 	manifest    manifest.Manifest
 	blobs       map[string][]byte
 	enrollments []api.EnrollRequest
@@ -126,6 +130,9 @@ func (s *Server) Approve() { s.mu.Lock(); s.approved = true; s.mu.Unlock() }
 
 // Revoke makes every machine request fail with 401 machine_revoked.
 func (s *Server) Revoke() { s.mu.Lock(); s.revoked = true; s.mu.Unlock() }
+
+// SelfRevokes counts the successful DELETE /api/v1/machines/me requests (each revoked the machine itself).
+func (s *Server) SelfRevokes() int { s.mu.Lock(); defer s.mu.Unlock(); return s.selfRevokes }
 
 // Enrollments returns the enrollment requests received.
 func (s *Server) Enrollments() []api.EnrollRequest {
@@ -250,6 +257,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.reports = append(s.reports, rep)
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/machines/me":
+		if s.FailSelfRevoke {
+			problem(w, http.StatusInternalServerError, "internal", "internal error")
+			return
+		}
+		s.revoked = true
+		s.selfRevokes++
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		problem(w, http.StatusNotFound, "not_found", "No such endpoint.")

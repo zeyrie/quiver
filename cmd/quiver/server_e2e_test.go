@@ -236,3 +236,79 @@ func TestEnrollAndSyncAgainstRealServer(t *testing.T) {
 	authtest.AssertNoLeak(t, "the CLI output", outputs.String(), string(token))
 	authtest.AssertNoLeak(t, "the server log", rs.f.Logs.String(), string(token))
 }
+
+// TestUnenrollRevokesOnRealServer: quiver unenroll against the real server. The dry run shows the server line
+// and leaves the machine active; unenroll --yes tells the server (the token stops working at once, the console
+// shows it revoked with reason unenrolled, one machine.revoked event with the machine as actor), wipes the
+// keychain, and the token appears in neither the CLI output nor the server log.
+func TestUnenrollRevokesOnRealServer(t *testing.T) {
+	rs := newRealServer(t)
+	rs.profile()
+	var outputs strings.Builder
+	m := rs.machine(t, &outputs)
+	m.sb.WriteFile(t, m.home(".claude/settings.json"), "{}\n") // Claude Code is set up
+	m.enroll("personal")
+
+	// Dry run: the revoke line, and the machine stays active on the server.
+	o := m.mustRun(false, "", "unenroll", "--dry-run")
+	if !strings.Contains(o, "Would revoke this machine's token on the server (or ask you to revoke it in the console when the server can't be reached).") {
+		t.Fatalf("unenroll --dry-run lacks the server line: %s", o)
+	}
+	tok := m.machineToken(t)
+	assertMachine := func(wantStatus string) {
+		t.Helper()
+		var list struct {
+			Machines []struct {
+				Status       string  `json:"status"`
+				RevokeReason *string `json:"revoke_reason"`
+			} `json:"machines"`
+		}
+		if err := json.Unmarshal(rs.console("GET", "/machines", nil), &list); err != nil || len(list.Machines) != 1 {
+			t.Fatalf("machines = %+v, %v", list, err)
+		}
+		mc := list.Machines[0]
+		if mc.Status != wantStatus {
+			t.Fatalf("machine status = %q, want %q", mc.Status, wantStatus)
+		}
+		if wantStatus == "revoked" && (mc.RevokeReason == nil || *mc.RevokeReason != machines.ReasonUnenrolled) {
+			t.Fatalf("revoke_reason = %v, want unenrolled", mc.RevokeReason)
+		}
+	}
+	assertMachine("active")
+	if n := eventsOf(t, rs, machines.EventMachineRevoked); n != 0 {
+		t.Fatalf("%d machine.revoked events after --dry-run, want 0", n)
+	}
+
+	// Unenroll --yes: the server revoked the machine, the keychain is empty.
+	o = m.mustRun(false, "", "unenroll", "--yes")
+	if !strings.Contains(o, "This machine is no longer enrolled, and the server revoked its token.") {
+		t.Fatalf("unenroll output: %s", o)
+	}
+	assertMachine("revoked")
+	if n := eventsOf(t, rs, machines.EventMachineRevoked); n != 1 {
+		t.Errorf("%d machine.revoked events, want 1", n)
+	}
+	var actorType, reason string
+	if err := rs.f.Store.Pool.QueryRow(t.Context(), `SELECT actor_type, data->>'reason' FROM events WHERE kind = $1`, machines.EventMachineRevoked).
+		Scan(&actorType, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if actorType != "machine" || reason != machines.ReasonUnenrolled {
+		t.Errorf("machine.revoked event = actor %q, reason %q; want machine, unenrolled", actorType, reason)
+	}
+	if accts, _ := m.kc.List(); len(accts) != 0 {
+		t.Fatalf("keychain items left: %v", accts)
+	}
+	authtest.AssertNoLeak(t, "the CLI output", outputs.String(), string(tok))
+	authtest.AssertNoLeak(t, "the server log", rs.f.Logs.String(), string(tok))
+}
+
+// machineToken is the machine token currently in m's keychain (a generated fake token from the server).
+func (m *realMachine) machineToken(t *testing.T) []byte {
+	t.Helper()
+	tok, err := m.kc.Get(keychain.AccountMachineToken)
+	if err != nil {
+		t.Fatalf("machine token not in the keychain: %v", err)
+	}
+	return tok
+}

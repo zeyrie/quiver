@@ -432,13 +432,14 @@ func (a *app) unenrollCmd() *cobra.Command {
 					return err
 				}
 				if a.jsonOut {
-					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items)})
+					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items), "revoke_on_server": true})
 					return nil
 				}
 				if !keepFiles {
 					a.say("Would back up and remove the %d items quiver wrote.", len(st.Items))
 				}
 				a.say("Would delete quiver's keychain items, %s, config.toml and the cached manifest.", apply.Tilde(d.Paths.Home, d.Paths.Secrets()))
+				a.say("Would revoke this machine's token on the server (or ask you to revoke it in the console when the server can't be reached).")
 				if n := len(originals.Items); n > 0 && !noRestore {
 					a.say("Would offer to put back %s that quiver import replaced.", plural(n, "original"))
 				}
@@ -493,7 +494,10 @@ func (a *app) unenrollCmd() *cobra.Command {
 				}
 			}
 			if a.jsonOut {
-				out := map[string]any{"unenrolled": true}
+				out := map[string]any{"unenrolled": true, "server_revoked": res.Revoked, "server_already_revoked": res.AlreadyRevoked}
+				if res.RevokeErr != nil {
+					out["server_revoke_error"] = res.RevokeErr.Error()
+				}
 				if res.Removed != nil {
 					out["removed"] = resultJSON(res.Removed)
 				}
@@ -517,7 +521,14 @@ func (a *app) unenrollCmd() *cobra.Command {
 				if left > 0 {
 					a.say("The originals not put back are in %s.", apply.Tilde(d.Paths.Home, filepath.Join(d.Paths.StateDir, importer.OriginalsDir)))
 				}
-				a.say("This machine is no longer enrolled. Revoke it in the console too, so its old token stops working.")
+				switch {
+				case res.RevokeErr != nil:
+					a.say("This machine is no longer enrolled, but the server couldn't be told (%v). Revoke it in the console too, so its old token stops working.", res.RevokeErr)
+				case res.AlreadyRevoked:
+					a.say("This machine is no longer enrolled; the server had already revoked its token.")
+				default:
+					a.say("This machine is no longer enrolled, and the server revoked its token.")
+				}
 			}
 			if left > 0 {
 				return fmt.Errorf("%s couldn't be put back", plural(left, "original"))

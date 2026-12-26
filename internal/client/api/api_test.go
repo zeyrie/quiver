@@ -277,3 +277,60 @@ func TestPollResultFlagsNotFromJSON(t *testing.T) {
 		t.Fatal("Pending/SlowDown decoded from the body")
 	}
 }
+
+// RevokeSelf is DELETE /api/v1/machines/me with the machine bearer: 204 → nil; 401 machine_revoked →
+// ErrMachineRevoked; a closed server → offline; a 500 → an error that doesn't say revoked.
+func TestRevokeSelf(t *testing.T) {
+	ctx := context.Background()
+	var gotMethod, gotPath, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL, fakeToken, srv.Client())
+	if err := c.RevokeSelf(ctx); err != nil {
+		t.Fatalf("RevokeSelf: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/api/v1/machines/me" || gotAuth != "Bearer "+fakeToken {
+		t.Fatalf("request = %s %s (auth %q), want DELETE /api/v1/machines/me with the bearer", gotMethod, gotPath, gotAuth)
+	}
+
+	revoked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusUnauthorized, "machine_revoked", "This machine was revoked.")
+	}))
+	defer revoked.Close()
+	c2, _ := New(revoked.URL, fakeToken, revoked.Client())
+	err := c2.RevokeSelf(ctx)
+	if !errors.Is(err, ErrMachineRevoked) {
+		t.Fatalf("401 machine_revoked → %v, want ErrMachineRevoked", err)
+	}
+	if strings.Contains(err.Error(), fakeToken) {
+		t.Fatal("the error contains the token")
+	}
+
+	// A closed server: offline (not revoked, not a problem).
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closedURL := closed.URL
+	closed.Close()
+	c3, _ := New(closedURL, fakeToken, nil)
+	err = c3.RevokeSelf(ctx)
+	if !IsOffline(err) || errors.Is(err, ErrMachineRevoked) {
+		t.Fatalf("closed server → %v, want offline and not revoked", err)
+	}
+	if strings.Contains(err.Error(), fakeToken) {
+		t.Fatal("the offline error contains the token")
+	}
+
+	// A 500: an error, not revoked.
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusInternalServerError, "internal", "internal error")
+	}))
+	defer broken.Close()
+	c4, _ := New(broken.URL, fakeToken, broken.Client())
+	err = c4.RevokeSelf(ctx)
+	var p *Problem
+	if err == nil || !errors.As(err, &p) || p.Status != http.StatusInternalServerError || errors.Is(err, ErrMachineRevoked) {
+		t.Fatalf("500 → %v, want the problem and not revoked", err)
+	}
+}
