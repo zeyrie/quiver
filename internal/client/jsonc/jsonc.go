@@ -431,10 +431,11 @@ func wrapObject(name string, text []byte) []byte {
 // Delete implements apply.ConfigEditor. Removing the last member leaves an empty object; Empty reports
 // that, so the engine can remove a file quiver created (and keeps "{}" in a file the user created).
 //
-// Removal works on the syntax tree, so the result is valid by construction: the item goes with its comma, the
-// comments between it and its comma, and (when it's alone on its line) its line; a comment after it on that
-// line stays, on a line of its own. Comments on lines of their own stay. When the last item goes the comma before it goes too,
-// unless the file used a trailing comma.
+// Removal works on the syntax tree, so the result is valid by construction: the item goes with its comma and,
+// when it's alone on its line, that line. Quiver writes no comments, so every comment around the item is the
+// user's and stays: comments between the item and its comma and after it on its line stay in order (on a line
+// of their own when the item's line goes), and comments on lines of their own stay. When the last item goes
+// the comma before it goes too, unless the file used a trailing comma.
 func (e Editor) Delete(doc []byte, keyPath string) ([]byte, error) {
 	out, err := e.delete(doc, keyPath)
 	if err != nil {
@@ -541,14 +542,15 @@ func checked(keyPath string, out []byte) ([]byte, error) {
 // the closing bracket). tail is nil for a last item without a trailing comma. The comma, the item and its
 // tail always go; lead and next are joined by joinAround.
 func removeAt(cv *hujson.Value, i int) {
-	var lead hujson.Extra
+	var lead, tail hujson.Extra
 	var hadComma bool
 	var next, after, prevTail *hujson.Extra
 	var n int
 	switch c := cv.Value.(type) {
 	case *hujson.Object:
 		n = len(c.Members)
-		lead, hadComma = c.Members[i].Name.BeforeExtra, c.Members[i].Value.AfterExtra != nil
+		lead, tail = c.Members[i].Name.BeforeExtra, c.Members[i].Value.AfterExtra
+		hadComma = tail != nil
 		after = &c.AfterExtra
 		next = after
 		if i < n-1 {
@@ -560,7 +562,8 @@ func removeAt(cv *hujson.Value, i int) {
 		defer func() { c.Members = append(c.Members[:i:i], c.Members[i+1:]...) }()
 	case *hujson.Array:
 		n = len(c.Elements)
-		lead, hadComma = c.Elements[i].BeforeExtra, c.Elements[i].AfterExtra != nil
+		lead, tail = c.Elements[i].BeforeExtra, c.Elements[i].AfterExtra
+		hadComma = tail != nil
 		after = &c.AfterExtra
 		next = after
 		if i < n-1 {
@@ -574,7 +577,7 @@ func removeAt(cv *hujson.Value, i int) {
 		return
 	}
 	last := i == n-1
-	joined := joinAround(lead, *next, last)
+	joined := joinAround(lead, tail, *next, last)
 	if !last {
 		*next = joined
 		return
@@ -593,29 +596,92 @@ func removeAt(cv *hujson.Value, i int) {
 	*after = joined
 }
 
-// joinAround returns what replaces lead + item + next once the item is gone.
+// joinAround returns what replaces lead + item + tail + comma + next once the item is gone (tail is what was
+// between the item and its comma, nil without a comma). Every comment in lead, tail and next stays: they're the
+// user's.
 //
 //   - The item is alone on its line (lead ends with a line break and indentation, next has a line break): the
-//     item's line goes. A comment that followed the item on that line is the user's (quiver writes none): it
-//     stays, on a line of its own at the item's indentation. A comment alone on its line is valid wherever
-//     whitespace is, so this can't break the file.
-//   - Otherwise, before another item: lead stays, next's leading spaces go (`[1, 2, 3]` → `[1, 3]`).
-//   - Otherwise, the last item: lead's trailing spaces go (`[1, 2]` → `[1]`; `["u" /* c */]` stays as it was).
-func joinAround(lead, next hujson.Extra, last bool) hujson.Extra {
-	if nl := bytes.LastIndexByte(lead, '\n'); nl >= 0 && isIndent(lead[nl+1:]) {
+//     item's line goes. The comments that were on it (in tail, then after the comma) stay, in order, on a line
+//     of their own at the item's indentation, keeping what ended the line (a CR, say). A comment alone on its
+//     line is valid wherever whitespace is, so this can't break the file.
+//   - Otherwise, before another item: lead stays, then tail's comments, and next's leading spaces go
+//     (`[1, 2, 3]` → `[1, 3]`; `[1, 2 /* c */, 3]` → `[1, /* c */ 3]`).
+//   - Otherwise, the last item: lead's trailing spaces go, tail's comments stay (`[1, 2]` → `[1]`;
+//     `["u" /* c */]` stays as it was).
+//
+// A kept line comment is always followed by a line break.
+func joinAround(lead, tail, next hujson.Extra, last bool) hujson.Extra {
+	tc := bytes.TrimSpace(tail)
+	nl := bytes.LastIndexByte(lead, '\n')
+	var indent []byte
+	if nl >= 0 && isIndent(lead[nl+1:]) {
+		indent = lead[nl+1:]
 		if j := firstNewline(next); j >= 0 {
-			comment := bytes.TrimLeft(next[:j], " \t")
-			if blank(comment) {
+			line := bytes.TrimRight(next[:j], " \t")
+			var cr []byte
+			if bytes.HasSuffix(line, []byte("\r")) {
+				cr = []byte("\r")
+			}
+			kept := joinComments(tc, bytes.TrimSpace(line), lineBreak(next, lead)+string(indent))
+			if len(kept) == 0 {
 				return concat(lead[:nl+1], next[j+1:])
 			}
-			// lead[nl+1:] is the item's indentation; the comment keeps what ended its line (a CR, say).
-			return concat(concat(lead, comment), next[j:])
+			return concat(concat(concat(lead, kept), cr), next[j:])
 		}
 	}
+	brk := lineBreak(next, lead) + string(indent)
 	if !last {
-		return concat(lead, bytes.TrimLeft(next, " \t\r\n"))
+		rest := bytes.TrimLeft(next, " \t\r\n")
+		if len(tc) == 0 {
+			return concat(lead, rest)
+		}
+		sep := " "
+		if lineCommentAtEnd(tc) {
+			sep = brk
+		}
+		return concat(concat(lead, tc), concat([]byte(sep), rest))
 	}
-	return concat(trimRightExtra(lead), next)
+	head := trimRightExtra(lead)
+	if len(tc) == 0 {
+		return concat(head, next)
+	}
+	if len(head) == 0 || head[len(head)-1] != '\n' {
+		head = concat(head, []byte(" "))
+	}
+	head = concat(head, tc)
+	if lineCommentAtEnd(tc) && !startsWithBreak(next) {
+		head = concat(head, []byte(brk))
+	}
+	return concat(head, next)
+}
+
+// joinComments joins two runs of comments (either may be empty) with a space, or with brk after a line comment.
+func joinComments(a, b []byte, brk string) []byte {
+	switch {
+	case len(a) == 0:
+		return b
+	case len(b) == 0:
+		return a
+	case lineCommentAtEnd(a):
+		return concat(concat(a, []byte(brk)), b)
+	}
+	return concat(concat(a, []byte(" ")), b)
+}
+
+// lineBreak returns the line ending used in the extras around an item: CRLF when one of them has it.
+func lineBreak(extras ...[]byte) string {
+	for _, x := range extras {
+		if bytes.Contains(x, []byte("\r\n")) {
+			return "\r\n"
+		}
+	}
+	return "\n"
+}
+
+// startsWithBreak reports whether x begins, after spaces and tabs, with a line break.
+func startsWithBreak(x []byte) bool {
+	t := bytes.TrimLeft(x, " \t\r")
+	return len(t) > 0 && t[0] == '\n'
 }
 
 // isIndent reports whether b is only spaces, tabs and carriage returns.

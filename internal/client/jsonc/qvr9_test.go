@@ -28,19 +28,19 @@ func TestDeleteAroundComments(t *testing.T) {
 		ed                   jsonc.Editor
 	}{
 		{
-			"block comment between an owned element and its comma",
+			"block comment between an owned element and its comma: it stays",
 			`{"instructions": ["/q/opencode.md" /* c */, "u"]}`, "instructions[]",
-			`{"instructions": ["u"]}`, owned,
+			`{"instructions": [/* c */ "u"]}`, owned,
 		},
 		{
-			"block comment between a member's value and its comma",
+			"block comment between a member's value and its comma: it stays on a line of its own",
 			"{\n \"a\": 1,\n \"b\": 2 /* c */,\n \"c\": 3\n}\n", "b",
-			"{\n \"a\": 1,\n \"c\": 3\n}\n", jsonc.Editor{},
+			"{\n \"a\": 1,\n /* c */\n \"c\": 3\n}\n", jsonc.Editor{},
 		},
 		{
-			"block comment after the whole instructions member",
+			"block comment after the whole instructions member: it stays",
 			`{"instructions": ["/q/opencode.md"] /* x */, "a": 1}`, "instructions[]",
-			`{"a": 1}`, owned,
+			`{/* x */ "a": 1}`, owned,
 		},
 		{
 			"block comment after a trailing comma, inline",
@@ -86,6 +86,36 @@ func TestDeleteAroundComments(t *testing.T) {
 			"line comment in an inline array",
 			"{\"instructions\": [ // c\n  \"u\", \"/q/opencode.md\"]}", "instructions[]",
 			"{\"instructions\": [ // c\n  \"u\"]}", owned,
+		},
+		{
+			"comments before and after the comma on the removed line both stay, in order",
+			"{\n  \"a\": 1,\n  \"b\": 2 /* pre */, // post\n  \"c\": 3\n}\n", "b",
+			"{\n  \"a\": 1,\n  /* pre */ // post\n  \"c\": 3\n}\n", jsonc.Editor{},
+		},
+		{
+			"a line comment before the comma gets its own line, then the comment after it",
+			"{\n  \"a\": 1,\n  \"b\": 2 // pre\n  , /* post */\n  \"c\": 3\n}\n", "b",
+			"{\n  \"a\": 1,\n  // pre\n  /* post */\n  \"c\": 3\n}\n", jsonc.Editor{},
+		},
+		{
+			"trailing spaces after a kept comment go, the CR stays",
+			"{\r\n  \"a\": 1,\r\n  \"b\": 2, // post   \r\n  \"c\": 3\r\n}\r\n", "b",
+			"{\r\n  \"a\": 1,\r\n  // post\r\n  \"c\": 3\r\n}\r\n", jsonc.Editor{},
+		},
+		{
+			"inline, a line comment before the comma: a line break follows it",
+			"{\"a\": 1, \"b\": 2 // c\n, \"d\": 3}", "b",
+			"{\"a\": 1, // c\n\"d\": 3}", jsonc.Editor{},
+		},
+		{
+			"inline last item with a trailing comma and a comment before it",
+			`{"instructions": ["u", "/q/opencode.md" /* c */,]}`, "instructions[]",
+			`{"instructions": ["u", /* c */]}`, owned,
+		},
+		{
+			"inline last item with a trailing comma and a line comment before it",
+			"{\"a\": 1, \"b\": 2 // c\n,}", "b",
+			"{\"a\": 1, // c\n}", jsonc.Editor{},
 		},
 		{
 			"several owned entries among the user's",
