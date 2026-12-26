@@ -243,12 +243,14 @@ token stops working at once; then deletes the keychain items, `secrets/`, `confi
 then offers to put back the originals `quiver import` replaced (`--restore` / `--no-restore`); and finally
 removes what is left empty in quiver's own directories: only empty directories, and an empty `state.json`,
 `originals.json` with no items and `sync.lock`; never a directory that holds anything (backups, logs, kept
-originals and cached blobs stay when they hold files), never a symlink, and never the XDG base directories
+originals and cached blobs stay when they hold files), never a symlink (a top-level quiver directory that is a
+symlink stays with everything inside it, and so does what it points to), and never the XDG base directories
 (`~/.config`, `~/.local/share`, …); with `QUIVER_HOME`, its directory and `.quiver-home` marker stay. Offline,
 or when the server answers an error, the local unenroll still goes through (exit 0) and the output says to
 revoke the machine in the console too; a machine the server had revoked already says so and exits 0; a machine
 that was never enrolled says there was nothing to revoke on the server. `--dry-run` calls nothing on the server
-and changes nothing. With the machine revoked, an open import grant of it stops working too.
+and changes nothing; on a machine that isn't enrolled it doesn't offer to revoke a token on the server either.
+With the machine revoked, an open import grant of it stops working too (the server ends it with the machine).
 
 **Talking to the server.** The CLI never follows redirects (the request carries the machine token); a 3xx is
 reported as a wrong server URL. `429 too_many_requests` is retried: after `Retry-After` (capped at 30 s) or
@@ -543,7 +545,8 @@ server becomes `local-stdio` or `direct-remote`.
 ### 5. Profile and upload
 
 Import asks for the **name of the new profile** (lowercase letters, digits and single hyphens), suggesting this
-machine's hostname (`Ann's MacBook.local` → `anns-macbook`), or `imported` when the hostname gives nothing usable.
+machine's hostname (`Ann's MacBook.local` → `anns-macbook`), or `imported-` and four random characters
+(`a-z2-7`) when the hostname gives nothing usable (so two such machines don't collide on one name).
 `--profile P` answers it; with `--yes` and no `--profile` the suggestion is used. Every imported skill and
 fragment goes into that profile, and the machine moves to it. It can't be `main` or any other existing profile:
 every account starts with an empty `main` (QVR-12), and a grant only creates a new profile or refills one an

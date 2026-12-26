@@ -501,6 +501,29 @@ func TestUnenrollNotEnrolled(t *testing.T) {
 	}
 }
 
+// TestUnenrollDryRunNotEnrolled: a dry run on a machine that isn't enrolled doesn't offer to revoke a token on
+// the server (there is none): no server line, and revoke_on_server is false.
+func TestUnenrollDryRunNotEnrolled(t *testing.T) {
+	c := newCLI(t)
+	out, _, code := c.run("unenroll", "--dry-run")
+	if code != 0 {
+		t.Fatalf("unenroll --dry-run on a never-enrolled machine: exit %d: %s", code, out)
+	}
+	if strings.Contains(out, "Would revoke this machine's token on the server") {
+		t.Errorf("the dry run offers to revoke a token on the server for a machine that was never enrolled:\n%s", out)
+	}
+	if !strings.Contains(out, "Dry run: nothing was changed.") {
+		t.Errorf("dry run output:\n%s", out)
+	}
+	var dry map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("--json", "unenroll", "--dry-run")), &dry); err != nil {
+		t.Fatalf("unenroll --dry-run --json: %v", err)
+	}
+	if v, ok := dry["revoke_on_server"]; !ok || v != false {
+		t.Errorf("unenroll --dry-run --json on a never-enrolled machine = %v, want revoke_on_server false", dry)
+	}
+}
+
 // TestUnenrollJSON: unenroll --yes --json says the server revoked the token; --dry-run --json says it would.
 func TestUnenrollJSON(t *testing.T) {
 	c := newCLI(t)

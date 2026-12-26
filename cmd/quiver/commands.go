@@ -431,15 +431,19 @@ func (a *app) unenrollCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				// Only an enrolled machine has a token to revoke on the server.
+				enrolled := d.Enrolled()
 				if a.jsonOut {
-					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items), "revoke_on_server": true})
+					a.printJSON(map[string]any{"dry_run": true, "keep_files": keepFiles, "managed_items": len(st.Items), "revoke_on_server": enrolled})
 					return nil
 				}
 				if !keepFiles {
 					a.say("Would back up and remove the %d items quiver wrote.", len(st.Items))
 				}
 				a.say("Would delete quiver's keychain items, %s, config.toml and the cached manifest.", apply.Tilde(d.Paths.Home, d.Paths.Secrets()))
-				a.say("Would revoke this machine's token on the server (or ask you to revoke it in the console when the server can't be reached).")
+				if enrolled {
+					a.say("Would revoke this machine's token on the server (or ask you to revoke it in the console when the server can't be reached).")
+				}
 				if n := len(originals.Items); n > 0 && !noRestore {
 					a.say("Would offer to put back %s that quiver import replaced.", plural(n, "original"))
 				}

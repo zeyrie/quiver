@@ -3,12 +3,14 @@ package machine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/zeyrie/quiver/internal/client/apply"
 	"github.com/zeyrie/quiver/internal/client/clienttest"
 	"github.com/zeyrie/quiver/internal/client/fsx"
 	"github.com/zeyrie/quiver/internal/client/importer"
+	"github.com/zeyrie/quiver/internal/client/paths"
 )
 
 // tidyLayouts are the three places quiver's files can live (paths.Resolve): the XDG defaults under HOME, four
@@ -248,6 +250,153 @@ func TestTidyKeepsFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTidySymlinkedTopDir: a top-level quiver directory that is a symlink (say ~/.local/state/quiver linked into
+// a dotfiles repository) stays with everything under it: nothing inside the directory it points to is touched,
+// while the other real quiver directories are still tidied.
+func TestTidySymlinkedTopDir(t *testing.T) {
+	for _, symlinked := range []string{"state", "data"} {
+		t.Run("symlinked "+symlinked, func(t *testing.T) {
+			sb := clienttest.NewLayout(t, clienttest.LayoutXDG)
+			p := sb.Paths
+			if err := p.Ensure(); err != nil {
+				t.Fatal(err)
+			}
+			emptyState(t, sb)
+			emptyOriginals(t, sb)
+			lockFile(t, sb)
+
+			// Move the directory aside and link it from a dotfiles dir elsewhere in the sandbox.
+			target := filepath.Join(sb.Root, "dotfiles", "quiver-"+symlinked)
+			src := p.StateDir
+			if symlinked == "data" {
+				src = p.DataDir
+			}
+			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(src, target); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, src); err != nil {
+				t.Fatal(err)
+			}
+
+			// Everything that lives in the symlinked directory (the state directory's subdirectories are in the
+			// list whether or not Ensure made them), in the target.
+			var kept []string
+			if symlinked == "state" {
+				kept = []string{target, filepath.Join(target, "state.json"), filepath.Join(target, importer.OriginalsFile), filepath.Join(target, "sync.lock"),
+					filepath.Join(target, "logs"), filepath.Join(target, "keyring"), filepath.Join(target, "backups"), filepath.Join(target, "originals")}
+			} else {
+				kept = []string{target, filepath.Join(target, "skills"), filepath.Join(target, "rendered"), filepath.Join(target, "work"), filepath.Join(target, "secrets")}
+			}
+			before := map[string]bool{}
+			for _, k := range kept {
+				before[k] = exists(k)
+			}
+
+			removed, err := tidyDeps(sb).TidyAfterUnenroll()
+			if err != nil {
+				t.Fatalf("TidyAfterUnenroll: %v", err)
+			}
+			// The link and everything in the target are untouched (the files and directories that were there
+			// stay; none was removed).
+			if fi, err := os.Lstat(src); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("the symlink %s was removed or replaced: %v %v", src, fi, err)
+			}
+			for _, k := range kept {
+				if before[k] && !exists(k) {
+					t.Errorf("%s was removed, but it's in a symlinked top-level directory", k)
+				}
+				if !before[k] && exists(k) {
+					t.Errorf("tidy created %s", k)
+				}
+			}
+			for _, r := range removed {
+				if r == src || r == target || strings.HasPrefix(r, target+string(filepath.Separator)) {
+					t.Errorf("tidy removed %s, inside a symlinked top-level directory", r)
+				}
+			}
+			// The other real top-level directories are still tidied: the empty config dir, the empty siblings of
+			// the symlinked one, the cache when it is a different one.
+			if exists(p.ConfigDir) {
+				t.Errorf("the empty config directory stayed")
+			}
+			if symlinked == "state" {
+				for _, gone := range []string{p.Skills(), p.Rendered(), p.Work(), p.Secrets(), p.BlobStore(), p.CacheDir} {
+					if exists(gone) {
+						t.Errorf("%s (empty, in a real directory) stayed", gone)
+					}
+				}
+			} else {
+				for _, gone := range []string{p.Logs(), p.Keyring(), p.Backups(), p.BlobStore(), p.CacheDir} {
+					if exists(gone) {
+						t.Errorf("%s (empty, in a real directory) stayed", gone)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestTidyNestedLayout: when one quiver directory sits inside another (XDG dirs nested in one tree, say), tidy
+// removes them deepest first and leaves no empty parent behind.
+func TestTidyNestedLayout(t *testing.T) {
+	sb := clienttest.NewLayout(t, clienttest.LayoutXDG)
+	root := filepath.Join(sb.Root, "nested")
+	// State and cache nested inside the data directory (StateDir = <data>/quiver/quiver, CacheDir =
+	// <data>/cache/quiver).
+	env := map[string]string{
+		"XDG_CONFIG_HOME": filepath.Join(root, "config"),
+		"XDG_DATA_HOME":   filepath.Join(root, "data"),
+		"XDG_STATE_HOME":  filepath.Join(root, "data", "quiver"),
+		"XDG_CACHE_HOME":  filepath.Join(root, "data", "cache"),
+	}
+	resolve := func(k string) string {
+		if v, ok := env[k]; ok {
+			return v
+		}
+		return sb.Getenv(k)
+	}
+	p, err := paths.Resolve(resolve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.StateDir != filepath.Join(p.DataDir, "quiver") || !fsx.Within(p.DataDir, p.StateDir) {
+		t.Fatalf("nesting went wrong: data %s, state %s", p.DataDir, p.StateDir)
+	}
+	if err := p.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&apply.State{}).Save(p.StateFile(), true); err != nil {
+		t.Fatal(err)
+	}
+	if o, err := importer.LoadOriginals(p.StateDir); err != nil {
+		t.Fatal(err)
+	} else if err := o.Save(); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := fsx.Lock(p.Lock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+
+	removed, err := (&Deps{Paths: p}).TidyAfterUnenroll()
+	if err != nil {
+		t.Fatalf("TidyAfterUnenroll: %v", err)
+	}
+	for _, d := range []string{p.ConfigDir, p.DataDir, p.StateDir, p.CacheDir} {
+		if exists(d) {
+			t.Errorf("%s still exists after tidy (removed: %v)", d, removed)
+		}
+	}
+	// The data directory's parent (the XDG base) stays.
+	if !exists(filepath.Join(root, "data")) {
+		t.Errorf("the XDG base directory was removed")
 	}
 }
 
