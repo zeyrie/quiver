@@ -164,7 +164,7 @@ describe('edit and save', () => {
     await screen.findByRole('heading', { name: /House rules/ })
     await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
     const view = editorView(container)
-    expect(view.state.doc.toString()).toBe('a\r\nb  \n')
+    expect(view.state.sliceDoc()).toBe('a\r\nb  \n')
     typeInto(view, 'c')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByText('Saved version 3.')).toBeTruthy()
@@ -207,7 +207,7 @@ describe('edit and save', () => {
     expect(alert.textContent).toContain('Someone else saved version 3 of this fragment')
     expect(alert.textContent).toContain('Your text is still here.')
     // My draft is untouched.
-    expect(view.state.doc.toString()).toBe('mine, edited')
+    expect(view.state.sliceDoc()).toBe('mine, edited')
 
     await user.click(screen.getByRole('button', { name: 'Save mine on top' }))
     expect(await screen.findByText('Saved version 4.')).toBeTruthy()
@@ -242,7 +242,7 @@ describe('edit and save', () => {
     await screen.findByRole('button', { name: 'Use their version' })
 
     await user.click(screen.getByRole('button', { name: 'Use their version' }))
-    await waitFor(() => expect(view.state.doc.toString()).toBe('theirs'))
+    await waitFor(() => expect(view.state.sliceDoc()).toBe('theirs'))
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Save mine on top' })).toBeNull()
     // Nothing was saved on top of theirs.
@@ -269,12 +269,12 @@ describe('edit and save', () => {
     const { container, router, user } = renderApp('/instructions/a')
     await screen.findByRole('heading', { name: /Alpha/ })
     await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
-    expect(editorView(container).state.doc.toString()).toBe('alpha body')
+    expect(editorView(container).state.sliceDoc()).toBe('alpha body')
 
     await router.navigate({ to: '/instructions/$slug', params: { slug: 'b' } })
     await screen.findByRole('heading', { name: /Beta/ })
-    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe('beta body'))
-    expect(editorView(container).state.doc.toString()).toBe('beta body')
+    await waitFor(() => expect(editorView(container).state.sliceDoc()).toBe('beta body'))
+    expect(editorView(container).state.sliceDoc()).toBe('beta body')
 
     typeInto(editorView(container), '!')
     await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -308,7 +308,7 @@ describe('edit and save', () => {
       expect(alerts.join('\n')).toContain('the database is unavailable')
     })
     // The draft is unchanged and can still be saved.
-    expect(view.state.doc.toString()).toBe('mine, edited')
+    expect(view.state.sliceDoc()).toBe('mine, edited')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy())
   })
 })
@@ -355,7 +355,7 @@ describe('preview', () => {
     const codexSection = screen.getByRole('heading', { name: /Codex/ }).closest('section')!
     const view = editorView(codexSection)
     const expected = `<!-- quiver:begin -->\n${content}<!-- quiver:end -->\n`
-    expect(view.state.doc.toString()).toBe(expected)
+    expect(view.state.sliceDoc()).toBe(expected)
     expect(codexSection.textContent).toContain(`${expected.length} B`)
   })
 
@@ -454,7 +454,7 @@ describe('history', () => {
       expect(mock.calls.filter((c) => c.path === `/api/v1/blobs/${'a'.repeat(64)}`).length).toBe(1),
     )
     await waitFor(() => expect(router.state.location.search).not.toEqual(expect.objectContaining({ tab: 'history' })))
-    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe(texts.a))
+    await waitFor(() => expect(editorView(container).state.sliceDoc()).toBe(texts.a))
   })
 
   it('shows an error when a version\'s blob is missing', async () => {
@@ -481,7 +481,7 @@ describe('history', () => {
     // It stays on History and the draft was not replaced.
     expect(router.state.location.search).toEqual(expect.objectContaining({ tab: 'history' }))
     await user.click(screen.getByRole('tab', { name: /Edit/ }))
-    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe('three'))
+    await waitFor(() => expect(editorView(container).state.sliceDoc()).toBe('three'))
   })
 
   it('shows an error in the compare view when a compared version is not UTF-8 text', async () => {

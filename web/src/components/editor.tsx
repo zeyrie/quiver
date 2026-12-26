@@ -1,23 +1,30 @@
 import { markdown } from '@codemirror/lang-markdown'
 import { yamlFrontmatter } from '@codemirror/lang-yaml'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { HighlightStyle, indentService, syntaxHighlighting } from '@codemirror/language'
 import { tags as t } from '@lezer/highlight'
-import { ChangeSet, Compartment, EditorState, Prec, type Extension, type Transaction, type TransactionSpec } from '@codemirror/state'
+import { Compartment, EditorState, Prec, Text, type Extension } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { basicSetup } from 'codemirror'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { crlfFixes, lineBreakStyle, type InsertedPart } from '@/lib/line-breaks'
+import { crlfPasted, lineBreakBadge, type LineBreakBadge, type LineSeparator } from '@/lib/line-breaks'
 import { cn } from '@/lib/utils'
 
 export interface EditorExtensionOptions {
   markdown?: boolean
   readOnly?: boolean
   onSave?: () => void
+  /**
+   * CodeMirror's line separator: '\r\n' for a document whose breaks are mostly CRLF (the Editor picks it, and
+   * switches it when an external reset changes the text). The default '\n' is what the read-only DiffView uses,
+   * so there line-ending differences show as special characters.
+   */
+  lineSeparator?: LineSeparator
 }
 
 const themeCompartment = new Compartment()
 const readOnlyCompartment = new Compartment()
+const separatorCompartment = new Compartment()
 
 // Light and dark follow the system through the CSS variables of index.css; the compartment lets the theme swap
 // when prefers-color-scheme changes without rebuilding the doc.
@@ -149,58 +156,45 @@ function readOnlyExtension(readOnly: boolean): Extension {
 }
 
 /**
- * Keeps a CRLF document CRLF on user input: when the document being edited (the transaction's start state) has
- * mostly `\r\n` breaks, a user-input transaction (typing, Enter, paste, drop) that inserts a bare `\n` gets a
- * `\r` before it, in a follow-up transaction. Programmatic changes (an external reset, loading a file, a version
- * restored into the editor) are never rewritten: text arrives byte for byte whatever its line breaks. A document
- * with LF breaks (or ties) stays LF.
+ * Pasted or dropped text into a document whose separator is '\r\n'. CodeMirror splits the inserted string on the
+ * document's line separator only, so a bare '\n' in pasted text would stay inside a line: make every bare '\n'
+ * CRLF here, before that split. A document with '\n' breaks takes pasted text as it is.
  */
-const crlfInputFilter = EditorState.transactionFilter.of((tr: Transaction): Transaction | readonly TransactionSpec[] => {
-  // Only what the user types, presses Enter for, pastes or drops. `isUserEvent` checks the `userEvent` annotation.
-  if (!tr.docChanged || !tr.isUserEvent('input')) return tr
-  // Collect what was inserted first: most keystrokes add no line break, and then the document's line-break style
-  // never has to be read (a scan over the whole text, on files up to 5 MB).
-  const oldDoc = tr.startState.doc
-  const parts: InsertedPart[] = []
-  tr.changes.iterChanges((_fromA, toA, fromB, _toB, inserted) => {
-    const text = inserted.toString()
-    if (text === '') return
-    // Enter at the end of a CRLF line inserts between the \r and the \n (the \r belongs to the line's text, the
-    // \n is the separator), or a change may remove the \r: the old \n then needs a new \r before it.
-    const splitsCRLF =
-      toA > 0 &&
-      oldDoc.sliceString(toA - 1, toA + 1) === '\r\n' &&
-      !text.endsWith('\r') &&
-      tr.newDoc.sliceString(fromB + text.length, fromB + text.length + 1) === '\n'
-    const afterCR = fromB > 0 && tr.newDoc.sliceString(fromB - 1, fromB) === '\r'
-    const hasLF = text.includes('\n')
-    if (!hasLF && !splitsCRLF) return
-    parts.push({ from: fromB, text, afterCR, splitsCRLFAfter: splitsCRLF })
-  })
-  if (parts.length === 0) return tr
-  // Something inserted has a line break (or split a CRLF pair): only now decide whether the document is CRLF.
-  if (lineBreakStyle(tr.startState.doc.toString()) !== 'crlf') return tr
-  const fixes = crlfFixes(parts, 'crlf')
-  if (fixes.length === 0) return tr
-  // A sequential follow-up applies after `tr`, so its positions are those of the document `tr` produced. The
-  // line separator is '\n' (as in the editor): with the default, an inserted '\r' would count as a line break and
-  // come out as '\n'.
-  const changes = ChangeSet.of(
-    fixes.map((f) => ({ from: f.pos, insert: f.insert })),
-    tr.newDoc.length,
-    '\n',
-  )
-  return [tr, { changes, sequential: true }]
+const crlfPasteFilter = EditorView.clipboardInputFilter.of((text, state) =>
+  state.lineBreak === '\r\n' ? crlfPasted(text) : text,
+)
+
+/**
+ * Indentation when pressing Enter on line 1 of a file that starts with a byte order mark. The BOM (U+FEFF) is the
+ * first character of line 1 and JavaScript's `\s` matches it, so insertNewlineAndIndent's fallback (the leading
+ * whitespace of the line, when the language gives no indentation) would count it as one column and indent the new
+ * line by a space. Answer for line 1 of a BOM-prefixed document with the indentation of the text after the BOM;
+ * return undefined everywhere else so the language decides.
+ */
+const bomIndentService = indentService.of((cx, pos) => {
+  // -1: the line as it is before the cursor (insertNewlineAndIndent simulates a line break at pos).
+  const line = cx.lineAt(pos, -1)
+  if (line.from !== 0 || !line.text.startsWith('\ufeff')) return undefined
+  const tabSize = cx.state.tabSize
+  let col = 0
+  for (const ch of line.text.slice(1)) {
+    if (ch === ' ') col++
+    else if (ch === '\t') col += tabSize - (col % tabSize)
+    else break
+  }
+  return col
 })
 
 /**
- * The extensions every editor uses. `lineSeparator` is fixed to '\n' so a '\r' stays in the text: CodeMirror's
- * default joins lines with '\n' and would turn CRLF into LF, and instruction bodies are saved byte for byte.
+ * The extensions every editor uses. The line separator is chosen per document (opts.lineSeparator, default '\n'):
+ * under '\r\n' a line break is one CRLF and a lone '\n' or '\r' stays inside a line, so End, Backspace, Delete
+ * and Enter treat a CRLF as one break and text is saved byte for byte.
  */
 export function editorExtensions(opts: EditorExtensionOptions = {}): Extension[] {
   const extensions: Extension[] = [
-    EditorState.lineSeparator.of('\n'),
-    crlfInputFilter,
+    separatorCompartment.of(EditorState.lineSeparator.of(opts.lineSeparator ?? '\n')),
+    crlfPasteFilter,
+    bomIndentService,
     basicSetup,
     theme,
     themeCompartment.of(themeFor(prefersDark())),
@@ -286,6 +280,8 @@ export function Editor({
 }: EditorProps) {
   const host = useRef<HTMLDivElement | null>(null)
   const view = useRef<EditorView | null>(null)
+  // The line-ending and BOM badges, computed when a text is loaded and on an external reset, not per render.
+  const [badge, setBadge] = useState<LineBreakBadge>(() => lineBreakBadge(value))
   // Keep the latest callbacks and options in refs so the view is built once and never rebuilt by a re-render.
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
@@ -308,10 +304,12 @@ export function Editor({
           markdown: markdownRef.current,
           readOnly: readOnlyRef.current,
           onSave: () => onSaveRef.current?.(),
+          // The separator is decided from the initial text (EditorState.create splits `doc` on it).
+          lineSeparator: lineBreakBadge(value).separator,
         }),
         EditorView.contentAttributes.of({ 'aria-label': label }),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) onChangeRef.current?.(update.state.doc.toString())
+          if (update.docChanged) onChangeRef.current?.(update.state.sliceDoc())
         }),
       ],
     })
@@ -330,13 +328,23 @@ export function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // An external reset (value differs from the doc) replaces the doc without reporting a change upward.
+  // An external reset (value differs from the doc) replaces the doc without reporting a change upward. The
+  // separator is chosen again from the new text and switched in the same transaction.
   useEffect(() => {
     const v = view.current
     if (!v) return
-    const current = v.state.doc.toString()
+    const current = v.state.sliceDoc()
     if (value === current) return
-    v.dispatch({ changes: { from: 0, to: current.length, insert: value } })
+    const next = lineBreakBadge(value)
+    // The replacement text is a Text split on the NEW separator, not a string: CodeMirror splits a
+    // `changes.insert` string with the start state's line separator (resolveTransactionInner reads the facet
+    // from the state being updated), which is still the old one when the separator is reconfigured in the same
+    // transaction. A string would mis-split the reset text (LF -> CRLF text gives "a\r\r\nb").
+    v.dispatch({
+      changes: { from: 0, to: v.state.doc.length, insert: Text.of(value.split(next.separator)) },
+      effects: separatorCompartment.reconfigure(EditorState.lineSeparator.of(next.separator)),
+    })
+    setBadge(next)
   }, [value])
 
   // Read-only follows the fragment's archived state.
@@ -346,10 +354,9 @@ export function Editor({
     v.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyExtension(!!readOnly)) })
   }, [readOnly])
 
-  // Line-break and BOM hints for what the editor holds: a CRLF and/or BOM badge under the editor when the
-  // current text has them, so a save that keeps them is never a surprise.
-  const hasCRLF = value.includes('\r\n')
-  const hasBOM = value.startsWith('\ufeff')
+  // One line-ending badge and/or a BOM badge under the editor, for the text the badge state was computed from:
+  // so a save that keeps these bytes is never a surprise. "Mixed" replaces "CRLF" when both kinds of break occur.
+  const { lineEnding, separator, bom } = badge
   return (
     <div className="min-w-0">
       <div
@@ -361,9 +368,17 @@ export function Editor({
         )}
         style={{ minHeight }}
       />
-      {(hasCRLF || hasBOM) && (
+      {(lineEnding !== null || bom) && (
         <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-          {hasCRLF && (
+          {lineEnding === 'mixed' && (
+            <span
+              className="rounded border px-1 font-mono text-[10px]"
+              title={`This file uses both CRLF and LF line breaks; new lines use ${separator === '\r\n' ? 'CRLF' : 'LF'}.`}
+            >
+              Mixed line endings
+            </span>
+          )}
+          {lineEnding === 'crlf' && (
             <span
               className="rounded border px-1 font-mono text-[10px]"
               title="This text uses Windows line breaks (CRLF). They are saved exactly as they are."
@@ -371,7 +386,7 @@ export function Editor({
               CRLF
             </span>
           )}
-          {hasBOM && (
+          {bom && (
             <span
               className="rounded border px-1 font-mono text-[10px]"
               title="This text starts with a byte order mark (U+FEFF). It is saved exactly as it is."

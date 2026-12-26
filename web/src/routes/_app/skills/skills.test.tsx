@@ -150,7 +150,7 @@ describe('skill detail', () => {
     const { container, user } = renderApp('/skills/example-skill')
     await screen.findByRole('heading', { name: /example-skill/ })
     await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
-    expect(editorView(container).state.doc.toString()).toBe('---\nname: example-skill\n---\n# Example\n')
+    expect(editorView(container).state.sliceDoc()).toBe('---\nname: example-skill\n---\n# Example\n')
 
     await user.click(screen.getByRole('button', { name: /logo\.png/ }))
     expect(await screen.findByText(/Binary file · 12 B · image · not editable here/)).toBeTruthy()
@@ -209,7 +209,7 @@ describe('skill detail', () => {
     await user.click(screen.getByRole('button', { name: /notes\.md/ }))
     await waitFor(() => expect(screen.getByRole('button', { name: /notes\.md/ }).getAttribute('aria-current')).toBe('true'))
     await waitFor(() => expect(queryEditor(container, '.cm-editor')).toBeTruthy())
-    await waitFor(() => expect(editorView(container).state.doc.toString()).toBe('x\r\n'))
+    await waitFor(() => expect(editorView(container).state.sliceDoc()).toBe('x\r\n'))
     typeInto(editorView(container), 'y')
     await user.click(screen.getByRole('button', { name: 'Save new version' }))
     await waitFor(() => expect(sent.length).toBe(1))

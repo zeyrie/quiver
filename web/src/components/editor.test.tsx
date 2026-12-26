@@ -1,4 +1,9 @@
-import { insertNewlineAndIndent } from '@codemirror/commands'
+import {
+  cursorLineEnd,
+  deleteCharBackward,
+  deleteCharForward,
+  insertNewlineAndIndent,
+} from '@codemirror/commands'
 import { highlightingFor, syntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { tags as t } from '@lezer/highlight'
@@ -7,7 +12,7 @@ import { StrictMode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { DiffView } from '@/components/diff-view'
-import { editorShadowRoots, editorView, typeInto } from '@/test/editor'
+import { editorShadowRoots, editorView, pasteInto, typeInto } from '@/test/editor'
 
 import { Editor, darkHighlight, editorExtensions, lightHighlight } from './editor'
 
@@ -15,13 +20,13 @@ describe('editorExtensions', () => {
   it('keeps CRLF, lone CR, trailing spaces, a BOM and blank lines exactly as given', () => {
     const s = '\ufeffa\r\nb  \rc\t\n\n'
     const state = EditorState.create({ doc: s, extensions: editorExtensions({ markdown: true }) })
-    expect(state.doc.toString()).toBe(s)
+    expect(state.sliceDoc()).toBe(s)
   })
 
   it('keeps a missing final newline as is', () => {
     const s = 'no newline at the end'
     const state = EditorState.create({ doc: s, extensions: editorExtensions() })
-    expect(state.doc.toString()).toBe(s)
+    expect(state.sliceDoc()).toBe(s)
   })
 })
 
@@ -175,7 +180,7 @@ describe('Editor', () => {
     const s = '\ufeffa\r\nb  \rc\t\n\n'
     const { container } = render(<Editor label="Body" value={s} onChange={() => {}} markdown />)
     const view = editorView(container)
-    expect(view.state.doc.toString()).toBe(s)
+    expect(view.state.sliceDoc()).toBe(s)
   })
 
   it('reports the changed doc with its exact bytes', () => {
@@ -190,7 +195,7 @@ describe('Editor', () => {
     const onChange = vi.fn()
     const { container, rerender } = render(<Editor label="Body" value="mine" onChange={onChange} />)
     rerender(<Editor label="Body" value="theirs" onChange={onChange} />)
-    expect(editorView(container).state.doc.toString()).toBe('theirs')
+    expect(editorView(container).state.sliceDoc()).toBe('theirs')
   })
 
   it('labels the editable area for assistive technology', () => {
@@ -225,72 +230,22 @@ describe('Editor', () => {
     expect(container.querySelectorAll('[data-editor-host]').length).toBe(2)
   })
 
-  it('on a CRLF document, Enter and typed text insert only CRLF breaks', () => {
-    const { container } = render(<Editor label="Body" value={'one\r\ntwo\r\n'} onChange={() => {}} />)
+  it('replaces the doc on an external reset, switching the line separator with it', () => {
+    const onChange = vi.fn()
+    const { container, rerender } = render(<Editor label="Body" value={'x\r\ny\r\n'} onChange={onChange} />)
     const view = editorView(container)
-    // Put the cursor at the end of line 1 and press Enter.
-    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
-    insertNewlineAndIndent(view)
-    expect(view.state.doc.toString()).toBe('one\r\n\r\ntwo\r\n')
-    // Then type a character where the cursor is (the fresh line).
-    typeInto(view, 'x', view.state.selection.main.head)
-    expect(view.state.doc.toString()).toBe('one\r\nx\r\ntwo\r\n')
-    expect(view.state.doc.toString().replace(/\r\n/g, '')).not.toContain('\n')
-    expect(view.state.doc.toString().replace(/\r\n/g, '')).not.toContain('\r')
-  })
-
-  it('on a CRLF document, Enter with the cursor just before the \\r of a CRLF pair still makes one CRLF break', () => {
-    const { container } = render(<Editor label="Body" value={'one\r\ntwo\r\n'} onChange={() => {}} />)
-    const view = editorView(container)
-    // Position of the \r itself (before the \n separator): Enter there replaces the \r; the pair must stay whole.
-    view.dispatch({ selection: { anchor: 3 } })
-    insertNewlineAndIndent(view)
-    expect(view.state.doc.toString().replace(/\r\n/g, '')).not.toContain('\n')
-    expect(view.state.doc.toString().replace(/\r\n/g, '')).not.toContain('\r')
-    expect(view.state.doc.toString()).toBe('one\r\n\r\ntwo\r\n')
-  })
-
-  it('on a CRLF document, pasting "a\nb" gives "a\r\nb"', () => {
-    const { container } = render(<Editor label="Body" value={'one\r\n'} onChange={() => {}} />)
-    const view = editorView(container)
-    view.dispatch({ selection: { anchor: 0 } })
-    view.dispatch({ changes: { from: 0, insert: 'a\nb' }, userEvent: 'input.paste' })
-    expect(view.state.doc.toString()).toBe('a\r\nbone\r\n')
-  })
-
-  it('an LF document stays LF on Enter', () => {
-    const { container } = render(<Editor label="Body" value={'one\ntwo\n'} onChange={() => {}} />)
-    const view = editorView(container)
-    view.dispatch({ selection: { anchor: 3 } })
-    insertNewlineAndIndent(view)
-    expect(view.state.doc.toString()).toBe('one\n\ntwo\n')
-    expect(view.state.doc.toString()).not.toContain('\r')
-  })
-
-  it('an external reset of a CRLF document to LF text keeps the LF text exactly (programmatic changes are not rewritten)', () => {
-    const lf = 'a\nb\nc\n'
-    const { container, rerender } = render(<Editor label="Body" value={'x\r\ny\r\n'} onChange={() => {}} />)
-    rerender(<Editor label="Body" value={lf} onChange={() => {}} />)
-    const view = editorView(container)
-    expect(view.state.doc.toString()).toBe(lf)
-    // Not even a programmatic dispatch that replaces the whole doc is CRLF-fixed.
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'p\nq\n' } })
-    expect(view.state.doc.toString()).toBe('p\nq\n')
-  })
-
-  it('shows CRLF and BOM badges under the editor according to the text', () => {
-    const { container, rerender } = render(<Editor label="Body" value={'a\nb'} onChange={() => {}} />)
-    expect(container.textContent).not.toContain('CRLF')
-    expect(container.textContent).not.toContain('BOM')
-    rerender(<Editor label="Body" value={'a\r\nb'} onChange={() => {}} />)
-    expect(screen.getByText('CRLF')).toBeTruthy()
-    expect(screen.queryByText('BOM')).toBeNull()
-    rerender(<Editor label="Body" value={'\ufeffa\nb'} onChange={() => {}} />)
-    expect(screen.queryByText('CRLF')).toBeNull()
-    expect(screen.getByText('BOM')).toBeTruthy()
-    rerender(<Editor label="Body" value={'\ufeffa\r\nb'} onChange={() => {}} />)
-    expect(screen.getByText('CRLF')).toBeTruthy()
-    expect(screen.getByText('BOM')).toBeTruthy()
+    expect(view.state.lineBreak).toBe('\r\n')
+    rerender(<Editor label="Body" value={'p\nq\n'} onChange={onChange} />)
+    // CRLF -> LF: the LF text arrives exactly and the separator becomes '\n'.
+    expect(view.state.sliceDoc()).toBe('p\nq\n')
+    expect(view.state.lineBreak).toBe('\n')
+    expect(view.state.doc.lines).toBe(3)
+    // LF -> mixed mostly-CRLF text: the text is split with the NEW separator (a plain insert string would be
+    // split with the old '\n' and give "a\r\r\nb\r\rc...").
+    rerender(<Editor label="Body" value={'a\r\nb\r\nc\nd\r\n'} onChange={onChange} />)
+    expect(view.state.sliceDoc()).toBe('a\r\nb\r\nc\nd\r\n')
+    expect(view.state.lineBreak).toBe('\r\n')
+    expect(view.state.doc.lines).toBe(4)
   })
 
   it('runs onSave on Ctrl+S', () => {
@@ -303,3 +258,218 @@ describe('Editor', () => {
     expect(onSave).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('CRLF documents (lineSeparator "\\r\\n")', () => {
+  const hasLoneCR = (s: string) => s.replace(/\r\n/g, '').includes('\r')
+  const hasLoneLF = (s: string) => s.replace(/\r\n/g, '').includes('\n')
+
+  it('End then typing X at the end of line 1: no lone \\r', () => {
+    const onChange = vi.fn()
+    const { container } = render(<Editor label="Body" value={'Line one\r\ntwo\r\n'} onChange={onChange} />)
+    const view = editorView(container)
+    cursorLineEnd(view)
+    // End is after the text of line 1, before the CRLF (the \r is not a character of the line).
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(1).to)
+    expect(view.state.selection.main.head).toBe(8)
+    typeInto(view, 'X', view.state.selection.main.head)
+    expect(view.state.sliceDoc()).toBe('Line oneX\r\ntwo\r\n')
+    expect(onChange).toHaveBeenLastCalledWith('Line oneX\r\ntwo\r\n')
+    expect(view.state.selection.main.head).toBe(9)
+    expect(view.state.doc.lines).toBe(3) // "Line one X", "two", ""
+    expect(hasLoneCR(view.state.sliceDoc())).toBe(false)
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
+  it('Backspace at the start of line 2 joins the lines and leaves no \\r', () => {
+    const onChange = vi.fn()
+    const { container } = render(<Editor label="Body" value={'aaa\r\nbbb\r\nccc'} onChange={onChange} />)
+    const view = editorView(container)
+    view.dispatch({ selection: { anchor: view.state.doc.line(2).from } })
+    expect(view.state.selection.main.head).toBe(4)
+    deleteCharBackward(view)
+    expect(view.state.sliceDoc()).toBe('aaabbb\r\nccc')
+    expect(onChange).toHaveBeenLastCalledWith('aaabbb\r\nccc')
+    expect(view.state.selection.main.head).toBe(3)
+    expect(view.state.doc.lines).toBe(2)
+    expect(hasLoneCR(view.state.sliceDoc())).toBe(false)
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
+  it('Delete at the end of line 1 joins the lines and leaves no \\r', () => {
+    const { container } = render(<Editor label="Body" value={'aaa\r\nbbb\r\nccc'} onChange={() => {}} />)
+    const view = editorView(container)
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
+    expect(view.state.selection.main.head).toBe(3)
+    deleteCharForward(view)
+    expect(view.state.sliceDoc()).toBe('aaabbb\r\nccc')
+    expect(view.state.selection.main.head).toBe(3)
+    expect(view.state.doc.lines).toBe(2)
+    expect(hasLoneCR(view.state.sliceDoc())).toBe(false)
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
+  it('Enter and typed text insert only CRLF breaks', () => {
+    const { container } = render(<Editor label="Body" value={'one\r\ntwo\r\n'} onChange={() => {}} />)
+    const view = editorView(container)
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
+    insertNewlineAndIndent(view)
+    expect(view.state.sliceDoc()).toBe('one\r\n\r\ntwo\r\n')
+    expect(view.state.selection.main.head).toBe(4) // the start of the new, empty line 2
+    typeInto(view, 'x', view.state.selection.main.head)
+    expect(view.state.sliceDoc()).toBe('one\r\nx\r\ntwo\r\n')
+    expect(view.state.selection.main.head).toBe(5)
+    expect(view.state.doc.lines).toBe(4)
+    expect(hasLoneCR(view.state.sliceDoc())).toBe(false)
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
+  it('pasting "a\\nb" gives "a\\r\\nb" (the clipboard filter converts bare \\n before the split)', () => {
+    const { container } = render(<Editor label="Body" value={'one\r\n'} onChange={() => {}} />)
+    const view = editorView(container)
+    view.dispatch({ selection: { anchor: 0 } })
+    pasteInto(view, 'a\nb')
+    expect(view.state.sliceDoc()).toBe('a\r\nbone\r\n')
+    expect(view.state.selection.main.head).toBe(3) // after "a\r\nb" (a break counts one position)
+    expect(hasLoneCR(view.state.sliceDoc())).toBe(false)
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
+  it('the browser sequence: End+X, Backspace at a line start, Delete at a line end, Enter+Y', () => {
+    const { container } = render(<Editor label="Body" value={'aaa\r\nbbb\r\nccc\r\nddd\r\n'} onChange={() => {}} />)
+    const view = editorView(container)
+    // 1. End on line 1, type X.
+    cursorLineEnd(view)
+    typeInto(view, 'X', view.state.selection.main.head)
+    expect(view.state.sliceDoc()).toBe('aaaX\r\nbbb\r\nccc\r\nddd\r\n')
+    // 2. Backspace at the start of line 2.
+    view.dispatch({ selection: { anchor: view.state.doc.line(2).from } })
+    deleteCharBackward(view)
+    expect(view.state.sliceDoc()).toBe('aaaXbbb\r\nccc\r\nddd\r\n')
+    // 3. Delete at the end of line 1.
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
+    deleteCharForward(view)
+    expect(view.state.sliceDoc()).toBe('aaaXbbbccc\r\nddd\r\n')
+    // 4. Enter at the end of line 1, then Y on the new line.
+    cursorLineEnd(view)
+    insertNewlineAndIndent(view)
+    typeInto(view, 'Y', view.state.selection.main.head)
+    expect(view.state.sliceDoc()).toBe('aaaXbbbccc\r\nY\r\nddd\r\n')
+    expect(view.state.selection.main.head).toBe(12)
+    expect(view.state.doc.lines).toBe(4)
+    expect(hasLoneCR(view.state.sliceDoc())).toBe(false)
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
+  it('round-trips the bytes exactly with no edit and after an unrelated edit elsewhere', () => {
+    const cases: [string, string][] = [
+      // [text, expected lineBreak]
+      ['a\r\nb\r\nc\r\n', '\r\n'],
+      ['a\r\nb\nc\r\nd\r\n', '\r\n'], // mixed, mostly CRLF
+      ['a\nb\r\nc\nd\n', '\n'], // mixed, mostly LF
+      ['a\rb\nc\n', '\n'], // lone \r
+      ['\ufeffa\r\nb\r\n', '\r\n'], // BOM
+      ['\ufeffa\nb\n', '\n'], // BOM, LF
+      ['a\r\nb', '\r\n'], // no final newline
+      ['a\nb', '\n'], // no final newline
+      ['no breaks', '\n'],
+    ]
+    for (const [text, sep] of cases) {
+      const { container, unmount } = render(<Editor label="Body" value={text} onChange={() => {}} />)
+      const view = editorView(container)
+      expect(view.state.lineBreak, JSON.stringify(text)).toBe(sep)
+      expect(view.state.sliceDoc(), JSON.stringify(text)).toBe(text)
+      // An edit with no line break elsewhere in the doc: type Z at the very end.
+      typeInto(view, 'Z')
+      expect(view.state.sliceDoc(), JSON.stringify(text) + ' + Z').toBe(text + 'Z')
+      unmount()
+    }
+  })
+})
+
+describe('LF documents keep LF on the same edits', () => {
+  it('typing, Backspace, Delete, Enter and paste keep only \\n', () => {
+    const { container } = render(<Editor label="Body" value={'aaa\nbbb\nccc\n'} onChange={() => {}} />)
+    const view = editorView(container)
+    expect(view.state.lineBreak).toBe('\n')
+    cursorLineEnd(view)
+    typeInto(view, 'X', view.state.selection.main.head)
+    expect(view.state.sliceDoc()).toBe('aaaX\nbbb\nccc\n')
+    view.dispatch({ selection: { anchor: view.state.doc.line(2).from } })
+    deleteCharBackward(view)
+    expect(view.state.sliceDoc()).toBe('aaaXbbb\nccc\n')
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
+    deleteCharForward(view)
+    expect(view.state.sliceDoc()).toBe('aaaXbbbccc\n')
+    cursorLineEnd(view)
+    insertNewlineAndIndent(view)
+    typeInto(view, 'Y', view.state.selection.main.head)
+    expect(view.state.sliceDoc()).toBe('aaaXbbbccc\nY\n')
+    // Paste on the empty last line (after the trailing break).
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).from } })
+    pasteInto(view, 'a\nb')
+    expect(view.state.sliceDoc()).toBe('aaaXbbbccc\nY\na\nb')
+    expect(view.state.selection.main.head).toBe(view.state.doc.length)
+    expect(view.state.sliceDoc()).not.toContain('\r')
+    expect(view.state.doc.lines).toBe(4)
+  })
+})
+
+describe('BOM', () => {
+  it('Enter at the end of line 1 of a BOM-prefixed file does not indent the new line and keeps the BOM', () => {
+    const { container } = render(<Editor label="Body" value={'\ufeff# Title\nBody\n'} onChange={() => {}} markdown />)
+    const view = editorView(container)
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } })
+    insertNewlineAndIndent(view)
+    expect(view.state.sliceDoc()).toBe('\ufeff# Title\n\nBody\n')
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(2).from)
+    expect(view.state.doc.line(2).text).toBe('')
+    expect(view.state.doc.line(1).text.startsWith('\ufeff')).toBe(true)
+  })
+})
+
+describe('Editor badges', () => {
+  it('shows one line-ending badge (Mixed takes the place of CRLF) and a BOM badge, as they apply', () => {
+    const { container, rerender } = render(<Editor label="Body" value={'a\nb'} onChange={() => {}} />)
+    expect(screen.queryByText('CRLF')).toBeNull()
+    expect(screen.queryByText('Mixed line endings')).toBeNull()
+    expect(screen.queryByText('BOM')).toBeNull()
+
+    // A document that is CRLF throughout.
+    rerender(<Editor label="Body" value={'a\r\nb\r\n'} onChange={() => {}} />)
+    expect(screen.getByText('CRLF')).toBeTruthy()
+    expect(screen.queryByText('Mixed line endings')).toBeNull()
+    expect(screen.queryByText('BOM')).toBeNull()
+
+    // Mixed, mostly CRLF: Mixed instead of CRLF, new lines use CRLF.
+    rerender(<Editor label="Body" value={'a\r\nb\nc\r\n'} onChange={() => {}} />)
+    expect(screen.queryByText('CRLF')).toBeNull()
+    expect(screen.getByText('Mixed line endings').getAttribute('title')).toBe(
+      'This file uses both CRLF and LF line breaks; new lines use CRLF.',
+    )
+
+    // Mixed, mostly LF: Mixed instead of CRLF, new lines use LF.
+    rerender(<Editor label="Body" value={'a\nb\r\nc\n'} onChange={() => {}} />)
+    expect(screen.queryByText('CRLF')).toBeNull()
+    expect(screen.getByText('Mixed line endings').getAttribute('title')).toBe(
+      'This file uses both CRLF and LF line breaks; new lines use LF.',
+    )
+
+    // BOM is independent of the line-ending badge.
+    rerender(<Editor label="Body" value={'\ufeffa\nb'} onChange={() => {}} />)
+    expect(screen.getByText('BOM')).toBeTruthy()
+    expect(screen.queryByText('CRLF')).toBeNull()
+    expect(screen.queryByText('Mixed line endings')).toBeNull()
+
+    rerender(<Editor label="Body" value={'\ufeffa\r\nb'} onChange={() => {}} />)
+    expect(screen.getByText('CRLF')).toBeTruthy()
+    expect(screen.getByText('BOM')).toBeTruthy()
+    expect(screen.queryByText('Mixed line endings')).toBeNull()
+
+    rerender(<Editor label="Body" value={'\ufeffa\r\nb\nc'} onChange={() => {}} />)
+    expect(screen.queryByText('CRLF')).toBeNull()
+    expect(screen.getByText('Mixed line endings')).toBeTruthy()
+    expect(screen.getByText('BOM')).toBeTruthy()
+    void container
+  })
+})
+

@@ -31,8 +31,28 @@ export function editorView(container: ParentNode): EditorView {
 
 /**
  * Types text into a view through a transaction, at the end of the doc unless a position is given. Tagged as user
- * input (`input.type`), so it goes through the same filters a person's typing does (such as CRLF on a CRLF doc).
+ * input (`input.type`), like a person's typing; the text is inserted as given (a lone '\n' in a doc whose line
+ * separator is '\r\n' stays inside the line, as any character the user types would).
  */
 export function typeInto(view: EditorView, text: string, at?: number) {
-  view.dispatch({ changes: { from: at ?? view.state.doc.length, insert: text }, userEvent: 'input.type' })
+  const from = at ?? view.state.doc.length
+  const insert = view.state.toText(text)
+  // The cursor ends after what was typed, as when a person types.
+  view.dispatch({ changes: { from, insert }, selection: { anchor: from + insert.length }, userEvent: 'input.type' })
+}
+
+/**
+ * Pastes text the way the view's clipboard handler does (EditorView's doPaste/dropText): the state's
+ * `clipboardInputFilter` facets transform the text first, then it is inserted as user input (`input.paste`).
+ * Run that filter here so a paste into a '\r\n' document gets the same CRLF conversion the browser path does.
+ */
+export function pasteInto(view: EditorView, text: string, at = view.state.selection.main.head) {
+  let filtered = text
+  for (const filter of view.state.facet(EditorView.clipboardInputFilter)) {
+    filtered = filter(filtered, view.state)
+    if (!filtered) return
+  }
+  const insert = view.state.toText(filtered)
+  // The cursor ends after the pasted text, as after a real paste.
+  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: 'input.paste' })
 }

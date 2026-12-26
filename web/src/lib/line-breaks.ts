@@ -1,9 +1,11 @@
-// Line breaks of text edited in the editor. The editor keeps `lineSeparator: '\n'` (so a '\r' stays in the text
-// and text is saved byte for byte); a file written with CRLF keeps CRLF when the user presses Enter or pastes: a
-// user-input transaction that inserts a bare '\n' into a CRLF document gets '\r' before it. A document that uses
-// LF stays LF, and programmatic changes (loading another version, an external reset) are never rewritten.
+// Line breaks of text in the editor. The editor chooses CodeMirror's line separator per document from
+// lineBreakStyle: '\r\n' for a document whose breaks are mostly CRLF, '\n' otherwise. Under '\r\n' a line break
+// is one CRLF (End, Backspace, Delete and Enter treat it as a single break), and a lone '\n' or '\r' stays inside
+// a line as an ordinary character, so text round-trips byte for byte.
 
 export type LineBreakStyle = 'crlf' | 'lf'
+
+export type LineSeparator = '\r\n' | '\n'
 
 /**
  * The document's line-break style by majority: 'crlf' when it has more `\r\n` breaks than lone `\n` breaks,
@@ -20,40 +22,56 @@ export function lineBreakStyle(text: string): LineBreakStyle {
   return crlf > lf ? 'crlf' : 'lf'
 }
 
-/** One range a transaction inserted: where its text sits in the document after it, and what surrounds it. */
-export interface InsertedPart {
-  /** Position of the inserted text in the document after the transaction. */
-  from: number
-  /** The text inserted (line breaks as '\n'). */
-  text: string
-  /** The character just before `from` (after the transaction) is `\r`, so a leading `\n` already follows `\r`. */
-  afterCR?: boolean
-  /**
-   * The character just after the inserted text (after the transaction) is an existing `\n` whose `\r` the change
-   * removed or came between (Enter at the end of a CRLF line inserts between the `\r` and the `\n`): the inserted
-   * text must end with `\r` so that `\n` still has its `\r`.
-   */
-  splitsCRLFAfter?: boolean
+/** The CodeMirror line separator for a text: '\r\n' when its breaks are mostly CRLF, else '\n'. */
+export function lineSeparatorFor(text: string): LineSeparator {
+  return lineBreakStyle(text) === 'crlf' ? '\r\n' : '\n'
+}
+
+/** Whether the text has both CRLF breaks and bare LF breaks (one scan). */
+export function hasMixedLineEndings(text: string): boolean {
+  let crlf = false
+  let lf = false
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) !== 10) continue
+    if (i > 0 && text.charCodeAt(i - 1) === 13) crlf = true
+    else lf = true
+    if (crlf && lf) return true
+  }
+  return false
 }
 
 /**
- * Where to add `\r` in the document after a user-input transaction so every line break it created is `\r\n`:
- * before each bare `\n` of the inserted text, and before an existing `\n` that an insertion separated from its
- * `\r`. Empty when `style` is 'lf' or nothing needs fixing.
+ * Pasted or dropped text for a document whose separator is '\r\n': CodeMirror splits the inserted string on the
+ * document's line separator only, so a bare '\n' in pasted text would stay inside a line. Turn every `\n` not
+ * already preceded by `\r` into `\r\n`. An LF document takes pasted text as it is.
  */
-export function crlfFixes(parts: readonly InsertedPart[], style: LineBreakStyle): { pos: number; insert: string }[] {
-  if (style !== 'crlf') return []
-  const fixes: { pos: number; insert: string }[] = []
-  for (const part of parts) {
-    if (part.text === '' && !part.splitsCRLFAfter) continue
-    let prevCR = !!part.afterCR
-    let pos = part.from
-    for (const ch of part.text) {
-      if (ch === '\n' && !prevCR) fixes.push({ pos, insert: '\r' })
-      prevCR = ch === '\r'
-      pos++
-    }
-    if (part.splitsCRLFAfter && !prevCR) fixes.push({ pos, insert: '\r' })
+export function crlfPasted(text: string): string {
+  if (!text.includes('\n')) return text
+  let out = ''
+  let prev = ''
+  for (const ch of text) {
+    if (ch === '\n' && prev !== '\r') out += '\r'
+    out += ch
+    prev = ch
   }
-  return fixes
+  return out
+}
+
+export interface LineBreakBadge {
+  /** 'mixed' when the text has both CRLF and LF breaks, 'crlf' when its breaks are all CRLF, null otherwise. */
+  lineEnding: 'mixed' | 'crlf' | null
+  /** The line separator the editor uses for this text ('\r\n' when mostly CRLF). */
+  separator: LineSeparator
+  bom: boolean
+}
+
+/**
+ * What the editor's badge row shows for a text. Computed when the text is loaded or reset (never per render):
+ * the separator and one scan for the line-ending badge, and the BOM from the first character. There is one
+ * line-ending badge, never two: Mixed takes the place of CRLF.
+ */
+export function lineBreakBadge(text: string): LineBreakBadge {
+  const separator = lineSeparatorFor(text)
+  const lineEnding = hasMixedLineEndings(text) ? 'mixed' : separator === '\r\n' ? 'crlf' : null
+  return { lineEnding, separator, bom: text.startsWith('\ufeff') }
 }
