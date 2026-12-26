@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"instructions\":[\n\"/q/opencode.md\"//\f\n]}")
+byte('\x01')
+byte('(')

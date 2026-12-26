@@ -283,7 +283,15 @@ func (a *app) diffCmd() *cobra.Command {
 					return err
 				}
 				name := apply.Tilde(a.home(), c.Item.Path)
-				dt := textdiff.Unified("a/"+name, "b/"+name, before, after)
+				// As in git's diffs: /dev/null for a path the change creates or removes (Preview's contract).
+				from, to := "a/"+name, "b/"+name
+				if before == nil {
+					from = "/dev/null"
+				}
+				if after == nil {
+					to = "/dev/null"
+				}
+				dt := textdiff.Unified(from, to, before, after)
 				if a.jsonOut {
 					out = append(out, diffJSON{toChangeJSON(c), dt})
 					continue
@@ -394,7 +402,11 @@ func (a *app) statusCmd() *cobra.Command {
 				}
 			}
 			if s.Restorable > 0 {
-				a.say("Originals: %d files and skills quiver import replaced are kept; quiver unenroll can put them back.", s.Restorable)
+				if s.Restorable == 1 {
+					a.say("Originals: 1 file or skill quiver import replaced is kept; quiver unenroll can put it back.")
+				} else {
+					a.say("Originals: %d files and skills quiver import replaced are kept; quiver unenroll can put them back.", s.Restorable)
+				}
 			}
 			a.printLocations(d.Paths)
 			return nil
