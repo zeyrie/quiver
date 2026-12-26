@@ -574,6 +574,71 @@ func TestMachineAuthentication(t *testing.T) {
 	}
 }
 
+// A machine revokes itself (DELETE /machines/me, quiver unenroll): 204 and empty body, its token stops working
+// at once (401 machine_revoked everywhere), the console shows it revoked with reason unenrolled, only a
+// machine token may call it, and another machine's token revokes only itself.
+func TestMachineRevokesItself(t *testing.T) {
+	e := machineAPI(t, roomyMachineLimits)
+	b, secret := e.signedIn("ann", "ann@example.com", true)
+	e.profile(b, "personal")
+	tok := e.enrolled(b, "personal")
+	other := e.enrolled(b, "personal")
+
+	// Only a signed-in user's browser session can't use it: a machine endpoint needs a bearer token.
+	expectProblem(t, b.do("DELETE", "/machines/me", ""), 401, "unauthorized")
+	// An import grant's token (qv_pat_) is refused before the handler: machines-vs-tokens are checked by access.
+	_, grantTok := e.grantToken(b, secret, tok.Token, "imported")
+	expectProblem(t, e.cli("DELETE", "/machines/me", "", grantTok), 403, "forbidden")
+	if n := eventCount(t, e.f, machines.EventMachineRevoked); n != 0 {
+		t.Fatalf("%d machine.revoked events after refused self-revokes, want 0", n)
+	}
+
+	// The machine revokes itself: 204 with an empty body.
+	rec := e.cli("DELETE", "/machines/me", "", tok.Token)
+	if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+		t.Fatalf("DELETE /machines/me = %d %q, want 204 with an empty body", rec.Code, rec.Body.String())
+	}
+	// Its token is machine_revoked from now on, on every machine endpoint and on a second DELETE.
+	expectProblem(t, e.cli("GET", "/machines/me", "", tok.Token), 401, machines.CodeMachineRevoked)
+	expectProblem(t, e.cli("DELETE", "/machines/me", "", tok.Token), 401, machines.CodeMachineRevoked)
+	// The console sees it revoked, with reason unenrolled and no note.
+	machinesNow := expect[machinesBody](t, b.do("GET", "/machines", ""), 200).Machines
+	byID := map[uuid.UUID]MachineInfo{}
+	for _, m := range machinesNow {
+		byID[m.ID] = m
+	}
+	revoked := byID[tok.MachineID]
+	if revoked.Status != "revoked" || revoked.RevokeReason == nil || *revoked.RevokeReason != machines.ReasonUnenrolled ||
+		revoked.RevokeNote != "" || revoked.RevokedAt == nil {
+		t.Fatalf("self-revoked machine = %+v, want status revoked, revoke_reason unenrolled, no note, revoked_at set", revoked)
+	}
+	// The event: one machine.revoked, reason unenrolled, with the machine as its actor.
+	if n := eventCount(t, e.f, machines.EventMachineRevoked); n != 1 {
+		t.Errorf("%d machine.revoked events, want 1", n)
+	}
+	var actorType, reason string
+	if err := e.f.Store.Pool.QueryRow(context.Background(),
+		`SELECT actor_type, data->>'reason' FROM events WHERE kind = $1 AND subject_id = $2`, machines.EventMachineRevoked, tok.MachineID).
+		Scan(&actorType, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if actorType != "machine" || reason != machines.ReasonUnenrolled {
+		t.Errorf("machine.revoked event = actor %q, reason %q; want machine, unenrolled", actorType, reason)
+	}
+
+	// The other machine is untouched, and its own self-revoke touches only itself.
+	if m := byID[other.MachineID]; m.Status != "active" {
+		t.Fatalf("the other machine = %+v, want active", m)
+	}
+	if rec := e.cli("DELETE", "/machines/me", "", other.Token); rec.Code != http.StatusNoContent {
+		t.Fatalf("other machine's DELETE /machines/me = %d %s", rec.Code, rec.Body)
+	}
+	expectProblem(t, e.cli("GET", "/machines/me", "", other.Token), 401, machines.CodeMachineRevoked)
+	if n := eventCount(t, e.f, machines.EventMachineRevoked); n != 2 {
+		t.Errorf("%d machine.revoked events after both self-revokes, want 2", n)
+	}
+}
+
 // A machine fetches only blobs its manifest reaches. Anything else, its owner's or another user's, is the same
 // 404, also for conditional requests.
 func TestMachineBlobReachability(t *testing.T) {
@@ -773,7 +838,7 @@ func TestMachineOperationsDeclareAccess(t *testing.T) {
 		"enroll": AccessPublic, "enroll-poll": AccessPublic, "claim-enrollment": AccessUser, "list-enrollments": AccessUser,
 		"get-enrollment": AccessUser, "approve-enrollment": AccessUser, "deny-enrollment": AccessUser, "list-machines": AccessUser,
 		"get-machine": AccessUser, "update-machine": AccessUserOrToken, "revoke-machine": AccessUser, "get-machine-self": AccessMachine,
-		"get-machine-manifest": AccessMachine, "report-machine-sync": AccessMachine, "get-blob": AccessUserOrMachine,
+		"get-machine-manifest": AccessMachine, "report-machine-sync": AccessMachine, "revoke-machine-self": AccessMachine, "get-blob": AccessUserOrMachine,
 	}
 	for _, item := range hapi.OpenAPI().Paths {
 		for _, op := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {

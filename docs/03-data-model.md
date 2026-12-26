@@ -45,7 +45,7 @@ machines (
   vault_generation null,                  -- vault key generation the machine reports holding (QVR-16)
   enrollment_id, enrolled_ip,             -- the request it came from, and where that came from
   approved_at, revoked_at,
-  revoke_reason,                          -- user (in the console) | inactive (unused for 90 days)
+  revoke_reason,                          -- user (in the console) | inactive (unused for 90 days) | unenrolled (the machine revoked itself: quiver unenroll)
   revoke_note,                            -- what the user wrote when revoking
   last_seen_at,                           -- any request with the token; written at most every 5 minutes
   last_report_at, last_applied_revision,  -- reported by the CLI after each sync
@@ -231,7 +231,7 @@ events (id bigserial, owner_id, actor_type, actor_id, kind, subject_type, subjec
 -- kinds: skill.version_created, instruction.reordered, profile.changed, enrollment.requested,
 --        enrollment.claimed, enrollment.approved, enrollment.denied, enrollment.expired, machine.enrolled,
 --        machine.renamed, machine.profile_changed,
---        machine.reported, machine.revoked (data.reason: user | inactive), secret.rotated,
+--        machine.reported, machine.revoked (data.reason: user | inactive | unenrolled), secret.rotated,
 --        secret.delivered, vault.created, vault.sealed, vault.rotated, vault.passphrase_changed,
 --        vault.wrapped_key_fetched, source.updated, …
 ```

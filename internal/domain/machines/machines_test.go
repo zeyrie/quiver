@@ -412,6 +412,141 @@ func TestIsolationBetweenUsers(t *testing.T) {
 	}
 }
 
+// A machine revokes itself (quiver unenroll): its token stops working at once, the reason is unenrolled, the
+// event names the machine as actor, and only a machine actor may do it. Another user's machine can't be
+// touched, and an open import grant of the revoked machine stops working with it.
+func TestRevokeSelf(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	enrolled := e.approveAndPoll(e.enroll(), "personal")
+	mActor, err := e.svc.AuthenticateMachine(ctx, enrolled.Token)
+	if err != nil {
+		t.Fatalf("AuthenticateMachine: %v", err)
+	}
+	// A second machine of the same user, and one of Bob's; an open import grant on the first.
+	other := e.approveAndPoll(e.enroll(), "personal")
+	otherActor, err := e.svc.AuthenticateMachine(ctx, other.Token)
+	if err != nil {
+		t.Fatalf("AuthenticateMachine (other): %v", err)
+	}
+	bob := e.f.CreateAndSetUp("bob", "bob@example.com", false)
+	b := actor.Actor{Kind: actor.User, ID: bob.User.ID, OwnerID: bob.User.ID}
+	if _, err := e.lib.CreateProfile(ctx, b, library.CreateProfileInput{Slug: "personal", Name: "Personal"}); err != nil {
+		t.Fatalf("create Bob's profile: %v", err)
+	}
+	bobStarted, err := e.svc.RequestEnrollment(ctx, machines.EnrollInput{PublicKey: fakePublicKey(t), Platform: "darwin/arm64", Hostname: "bobs-mac"}, machines.Client{})
+	if err != nil {
+		t.Fatalf("Bob's RequestEnrollment: %v", err)
+	}
+	e.secrets = append(e.secrets, bobStarted.DeviceCode, bobStarted.UserCode, strings.ReplaceAll(bobStarted.UserCode, "-", ""))
+	if _, err := e.svc.Claim(ctx, b, bobStarted.UserCode); err != nil {
+		t.Fatalf("Bob's Claim: %v", err)
+	}
+	bobPending, err := e.svc.ListPending(ctx, b)
+	if err != nil || len(bobPending) != 1 {
+		t.Fatalf("Bob's ListPending = %d, %v", len(bobPending), err)
+	}
+	if _, err := e.svc.Approve(ctx, b, bobPending[0].ID, machines.ApproveInput{Profile: "personal"}); err != nil {
+		t.Fatalf("Bob's Approve: %v", err)
+	}
+	e.f.Clock.Advance(6 * time.Second)
+	bobEnrolled, err := e.svc.Poll(ctx, bobStarted.DeviceCode)
+	if err != nil {
+		t.Fatalf("Bob's Poll: %v", err)
+	}
+	bobActor, err := e.svc.AuthenticateMachine(ctx, bobEnrolled.Token)
+	if err != nil {
+		t.Fatalf("AuthenticateMachine (bob): %v", err)
+	}
+	_, grantTok := e.issued(mActor, "imported")
+	// The grant is open and works before the self-revoke.
+	if _, err := e.svc.AuthenticateGrantToken(ctx, grantTok); err != nil {
+		t.Fatalf("AuthenticateGrantToken before RevokeSelf: %v", err)
+	}
+
+	// Only a machine actor may call it: a user, a grant token and the zero actor are refused, nothing revoked.
+	err = e.svc.RevokeSelf(ctx, e.actor)
+	wantKind(t, err, apperr.KindForbidden)
+	grantActor, err := e.svc.AuthenticateGrantToken(ctx, grantTok)
+	if err != nil {
+		t.Fatalf("AuthenticateGrantToken: %v", err)
+	}
+	err = e.svc.RevokeSelf(ctx, grantActor)
+	wantKind(t, err, apperr.KindForbidden)
+	err = e.svc.RevokeSelf(ctx, actor.Actor{})
+	wantKind(t, err, apperr.KindUnauthorized)
+	if m, err := e.svc.Get(ctx, e.actor, enrolled.MachineID); err != nil || m.Status != "active" {
+		t.Fatalf("machine after refused RevokeSelf calls = %+v, %v; want active", m, err)
+	}
+	if n := e.countEvents(ctx, "kind = $1", machines.EventMachineRevoked); n != 0 {
+		t.Fatalf("%d machine.revoked events after refused calls, want 0", n)
+	}
+
+	// The machine revokes itself.
+	if err := e.svc.RevokeSelf(ctx, mActor); err != nil {
+		t.Fatalf("RevokeSelf: %v", err)
+	}
+	m, err := e.svc.Get(ctx, e.actor, enrolled.MachineID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if m.Status != "revoked" || m.RevokeReason != machines.ReasonUnenrolled || m.RevokedAt == nil || m.RevokeNote != "" {
+		t.Errorf("self-revoked machine = %+v, want revoked, reason unenrolled, revoked_at set, no note", m)
+	}
+	// One machine.revoked event, with the machine as its actor and reason unenrolled.
+	if n := e.countEvents(ctx, "kind = $1 AND subject_id = $2", machines.EventMachineRevoked, enrolled.MachineID); n != 1 {
+		t.Errorf("machine.revoked events for the machine = %d, want 1", n)
+	}
+	var actorType, reason string
+	if err := e.f.Store.Pool.QueryRow(ctx, `SELECT actor_type, data->>'reason' FROM events WHERE kind = $1 AND subject_id = $2`,
+		machines.EventMachineRevoked, enrolled.MachineID).Scan(&actorType, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if actorType != "machine" || reason != machines.ReasonUnenrolled {
+		t.Errorf("machine.revoked event = actor %q, reason %q; want machine, unenrolled", actorType, reason)
+	}
+	// Its token is refused at once, its open import grant too.
+	if _, err := e.svc.AuthenticateMachine(ctx, enrolled.Token); !apperr.IsCode(err, machines.CodeMachineRevoked) {
+		t.Errorf("AuthenticateMachine after RevokeSelf = %v, want machine_revoked", err)
+	}
+	if _, err := e.svc.AuthenticateGrantToken(ctx, grantTok); err == nil {
+		t.Errorf("the open import grant still authenticates after the machine revoked itself")
+	}
+	// Calling it again changes nothing: still one event.
+	if err := e.svc.RevokeSelf(ctx, mActor); err != nil {
+		t.Errorf("RevokeSelf again = %v, want nil", err)
+	}
+	if n := e.countEvents(ctx, "kind = $1 AND subject_id = $2", machines.EventMachineRevoked, enrolled.MachineID); n != 1 {
+		t.Errorf("machine.revoked events after a second RevokeSelf = %d, want 1", n)
+	}
+	// Another user's machine can't be touched: Bob's machine revokes only itself, and the user's other machine
+	// stays active until its own self-revoke, which touches neither Bob's nor the first machine.
+	if m, err := e.svc.Get(ctx, e.actor, other.MachineID); err != nil || m.Status != "active" {
+		t.Errorf("the user's other machine = %+v, %v; want active", m, err)
+	}
+	if err := e.svc.RevokeSelf(ctx, bobActor); err != nil {
+		t.Errorf("Bob's machine RevokeSelf = %v", err)
+	}
+	if m, err := e.svc.Get(ctx, b, bobEnrolled.MachineID); err != nil || m.Status != "revoked" || m.RevokeReason != machines.ReasonUnenrolled {
+		t.Errorf("Bob's machine after its own RevokeSelf = %+v, %v; want revoked/unenrolled", m, err)
+	}
+	if m, err := e.svc.Get(ctx, e.actor, other.MachineID); err != nil || m.Status != "active" {
+		t.Errorf("Alice's other machine after Bob's RevokeSelf = %+v, %v; want active", m, err)
+	}
+	if err := e.svc.RevokeSelf(ctx, otherActor); err != nil {
+		t.Errorf("the other machine's RevokeSelf = %v", err)
+	}
+	if m, err := e.svc.Get(ctx, e.actor, other.MachineID); err != nil || m.Status != "revoked" || m.RevokeReason != machines.ReasonUnenrolled {
+		t.Errorf("Alice's other machine after its own RevokeSelf = %+v, %v; want revoked/unenrolled", m, err)
+	}
+	if m, err := e.svc.Get(ctx, e.actor, enrolled.MachineID); err != nil || m.Status != "revoked" || m.RevokeReason != machines.ReasonUnenrolled {
+		t.Errorf("the first machine after the other's RevokeSelf = %+v, %v; want revoked/unenrolled", m, err)
+	}
+	if n := e.countEvents(ctx, "kind = $1", machines.EventMachineRevoked); n != 3 {
+		t.Errorf("machine.revoked events = %d, want 3", n)
+	}
+}
+
 func TestInactivityRevokes(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

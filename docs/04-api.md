@@ -24,7 +24,7 @@ prevent), the answer is **409 `conflict_retry`**: send the request again.
 | Caller | Credential | Scope |
 |---|---|---|
 | Console (browser) | Session cookie `__Host-quiver_session` (`HttpOnly`, `Secure`, `SameSite=Lax`); state-changing requests must be same-origin (`Sec-Fetch-Site` / `Origin`, else `403 cross_origin`) | Everything that user can do |
-| Machine (CLI, background agent) | `Authorization: Bearer qv_dev_…` | Only its own manifest, blobs, the ciphertext of secrets granted to it, its sealed vault key, the passphrase-wrapped vault key, sealing the vault key to another of the user's machines, and reporting its own status |
+| Machine (CLI, background agent) | `Authorization: Bearer qv_dev_…` | Only its own manifest, blobs, the ciphertext of secrets granted to it, its sealed vault key, the passphrase-wrapped vault key, sealing the vault key to another of the user's machines, reporting its own status, and revoking itself |
 | Scripts / agents | `Authorization: Bearer qv_pat_…` with scopes | As scoped (e.g. `library:write` lets an agent push a skill) |
 | Machine grant (`quiver import`) | `Authorization: Bearer qv_pat_…`, one hour, held in the CLI's memory | `library:import`: reading the library, adding to it (new versions only of skills no other profile uses), creating and filling the one profile its grant names, and moving the machine that asked to it ([machine grants](#machine-grants)) |
 
@@ -126,6 +126,8 @@ POST   /api/v1/machines/me/report          machine: {applied_revision, cli_versi
                                            list, body ≤ 512 KiB. `quiver doctor` sends this too: `plain_text_secrets` is
                                            how many plain-text secrets it found in agent config files (a count only, never
                                            locations or values); a sync leaves it out (null)
+DELETE /api/v1/machines/me                 machine: revoke itself (quiver unenroll) → 204; the token stops at once;
+                                           machine.revoked with reason unenrolled
 GET    /api/v1/machines/me/secrets         machine: ciphertext of the secrets granted to it and referenced by its manifest:
                                            [{name, version, ciphertext, wrapped_dek, vault_generation}]. Recorded in secret_deliveries
 POST   /api/v1/machines/me/vault/request   machine: ask for the vault key (shows up in GET /vault/requests)
@@ -137,7 +139,9 @@ that asked for the grant and only to the profile the grant names (anything else 
 
 `DELETE /api/v1/profiles/{slug}` answers 409 `profile_in_use` while active machines are on the profile. Rate limits
 (per network unless noted): enroll 10/hour, poll 120/minute, claim 30 per 15 minutes and 20 per 15 minutes per user.
-Machines unused for 90 days are revoked by a daily job (`machine.revoked` with reason `inactive`).
+Machines unused for 90 days are revoked by a daily job (`machine.revoked` with reason `inactive`). A machine
+revoking itself (`DELETE /api/v1/machines/me`, called by `quiver unenroll`) uses reason `unenrolled`, with the
+machine as the event's actor.
 
 #### Machine grants
 

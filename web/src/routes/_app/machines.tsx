@@ -129,7 +129,7 @@ function MachineRow({ machine }: { machine: MachineInfo }) {
               <span className="ml-2 rounded bg-green-100 px-1.5 py-0.5 text-xs text-green-800">Active</span>
             ) : (
               <span className="ml-2 rounded bg-neutral-200 px-1.5 py-0.5 text-xs text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
-                Revoked{machine.revoke_reason === 'user' ? ' in the console' : machine.revoke_reason === 'inactive' ? ' after 90 days unused' : ''}
+                Revoked{machine.revoke_reason === 'user' ? ' in the console' : machine.revoke_reason === 'inactive' ? ' after 90 days unused' : machine.revoke_reason === 'unenrolled' ? ' by quiver unenroll on the machine' : ''}
               </span>
             )}
           </p>

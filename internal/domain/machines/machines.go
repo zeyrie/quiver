@@ -290,6 +290,28 @@ func (s *Service) Revoke(ctx context.Context, a actor.Actor, id uuid.UUID, note 
 	return s.get(ctx, a.ID, id)
 }
 
+// RevokeSelf revokes the calling machine (quiver unenroll): its token stops working at once, as with Revoke
+// from the console, with reason unenrolled and the machine as the event's actor. A machine already revoked
+// changes nothing (its token can't get here anyway: AuthenticateMachine refuses it).
+func (s *Service) RevokeSelf(ctx context.Context, a actor.Actor) error {
+	if err := requireMachine(a); err != nil {
+		return err
+	}
+	return s.inTx(ctx, func(tx store.Tx) error {
+		m, err := tx.Queries().LockMachine(ctx, db.LockMachineParams{OwnerID: a.OwnerID, ID: a.ID})
+		if noRows(err) {
+			return apperr.NotFound("no such machine")
+		}
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if m.Status != "active" {
+			return nil
+		}
+		return s.revoke(ctx, tx, a, m, ReasonUnenrolled, "")
+	})
+}
+
 // revoke revokes a locked, active machine inside tx and records it.
 func (s *Service) revoke(ctx context.Context, tx store.Tx, a actor.Actor, m db.Machine, reason, note string) error {
 	now := s.now()

@@ -560,7 +560,11 @@ export interface paths {
         get: operations["get-machine-self"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Revoke the calling machine (machine token)
+         * @description `quiver unenroll` calls this before it deletes its credentials. The machine's token stops working at once (later requests answer 401 machine_revoked), as if revoked in the console; the event `machine.revoked` has reason `unenrolled`. No step-up: only the machine's own token can do this, and only to itself.
+         */
+        delete: operations["revoke-machine-self"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1417,7 +1421,7 @@ export interface components {
             profile: string | null;
             revoke_note: string;
             /** @enum {string|null} */
-            revoke_reason: "user" | "inactive" | null;
+            revoke_reason: "user" | "inactive" | "unenrolled" | null;
             /** Format: date-time */
             revoked_at: string | null;
             /** @enum {string} */
@@ -3364,6 +3368,33 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MachineSelfOutputBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "revoke-machine-self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
