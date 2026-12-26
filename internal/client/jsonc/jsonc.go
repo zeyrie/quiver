@@ -861,6 +861,11 @@ func addMember(doc []byte, v *hujson.Value, name string, text []byte) []byte {
 	indent := lineIndent(doc, first)
 	last := obj.Members[len(obj.Members)-1].Value
 	lastComma := findComma(doc, last.EndOffset, closeAt)
+	if !multiline && lastComma >= 0 {
+		// Inline with a trailing comma (`{"a": 1,}`): the new member goes right after that comma and gets one
+		// of its own, so the style stays and Delete gives the user's text back.
+		return splice(doc, lastComma+1, lastComma+1, append(append([]byte{' '}, lead...), ','))
+	}
 	if lastComma < 0 {
 		doc = splice(doc, last.EndOffset, last.EndOffset, []byte(","))
 		closeAt++
@@ -962,11 +967,14 @@ func appendElements(doc []byte, arrV *hujson.Value, raws [][]byte) []byte {
 	}
 	last := arr.Elements[len(arr.Elements)-1]
 	if !l.multiline {
-		// Inline: `[1, 2]` or `[1, 2,]`. A comma on the last element, then the new ones before the bracket.
-		if !l.trailing {
-			doc = splice(doc, last.EndOffset, last.EndOffset, []byte(","))
-			closeAt++
+		// Inline: `[1, 2]` or `[1, 2,]`. With a trailing comma the new elements go right after it and the last
+		// of them gets one; otherwise a comma on the last element, then the new ones before the bracket.
+		if l.trailing {
+			at := findComma(doc, last.EndOffset, closeAt) + 1
+			return splice(doc, at, at, append(append([]byte{' '}, join(raws, ", ")...), ','))
 		}
+		doc = splice(doc, last.EndOffset, last.EndOffset, []byte(","))
+		closeAt++
 		return splice(doc, closeAt, closeAt, append([]byte{' '}, join(raws, ", ")...))
 	}
 	// One element per line. Give the last element a comma if it lacks one. Inserting before the closing

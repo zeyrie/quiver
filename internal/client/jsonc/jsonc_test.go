@@ -73,7 +73,7 @@ func TestSetArrayMemberFormats(t *testing.T) {
 		{
 			"same line trailing comma",
 			"{\n  \"instructions\": [\"a\",]\n}\n",
-			"{\n  \"instructions\": [\"a\", \"b\"]\n}\n",
+			"{\n  \"instructions\": [\"a\", \"b\",]\n}\n",
 		},
 		{
 			"one per line trailing comma with comments",
