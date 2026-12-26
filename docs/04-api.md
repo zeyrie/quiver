@@ -295,6 +295,7 @@ GET    /api/v1/instructions?include_archived=false           → {instructions: 
 POST   /api/v1/instructions                                  {slug, title, targets?, position?, body, message?} → 201 {instruction, version}
 GET    /api/v1/instructions/{slug}                           → {instruction, current, body}
 PATCH  /api/v1/instructions/{slug}                           {title?, targets?, position?} → {instruction}
+PUT    /api/v1/instructions/order                            {slugs: [slug]} → {instructions: [Instruction]}
 DELETE /api/v1/instructions/{slug}                           archives → {instruction}
 POST   /api/v1/instructions/{slug}/unarchive                 restores → {instruction}
 GET    /api/v1/instructions/{slug}/versions                  newest first → {versions: [InstructionVersion]}
@@ -312,6 +313,18 @@ POST   /api/v1/instructions/{slug}/versions                 {body, message?, bas
   fragment stay readable.
 - `PATCH` changes only the fields sent; send `"targets": []` to apply the fragment to all targets. Changing
   `targets` or `position` bumps the revision of profiles that include it; changing `title` doesn't.
+- `PUT /instructions/order` reorders the fragments in one transaction. `slugs` is the new order of **all** the
+  caller's active (non-archived) fragments, each exactly once (at most 10,000). A malformed or repeated slug, or
+  a missing or non-array `slugs`, is 422 `invalid`. A list that isn't exactly the active set (a fragment left
+  out, or an archived, unknown or another user's slug) is **409 problem+json with code `stale_order`**: the
+  fragments changed since the list was read, so read it again. A list already in the current order changes
+  nothing (no event, no revision). Otherwise the fragments take the positions they already have, sorted, in the
+  new order, so only the moved ones change (when two active fragments share a position, all are renumbered 0,
+  1000, 2000, …, or spread over the allowed range if that doesn't fit); one `instruction.reordered` event is
+  written, and every profile whose rendered instructions change (for any of its targets) gets exactly one new
+  revision. Profiles that render the moved fragments in the same relative order keep their revision. The answer
+  is the active fragments in their new order. Clients should reorder with this rather than one `PATCH position`
+  per fragment, which bumps revisions once per fragment; `PATCH position` stays for single changes.
 - `DELETE` archives the fragment: it leaves manifests, rendered instructions and the default list, and
   profiles that include it get a new revision. Archiving twice is a no-op. `POST .../unarchive` clears
   `archived_at` and brings the fragment back into manifests, renders and the default list, bumping those

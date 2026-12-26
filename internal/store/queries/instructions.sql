@@ -94,3 +94,19 @@ FROM instruction_versions iv
 JOIN instruction_fragments f ON f.owner_id = iv.owner_id AND f.id = iv.fragment_id
 WHERE iv.owner_id = @owner_id
 ORDER BY iv.fragment_id, iv.version;
+
+-- name: LockInstructionsForOrder :many
+-- Every fragment of the owner, archived or not, locked in ID order (the order every transaction locks several
+-- fragments in), for PUT /instructions/order.
+SELECT id, slug, position, archived_at
+FROM instruction_fragments
+WHERE owner_id = @owner_id
+ORDER BY id
+FOR UPDATE;
+
+-- name: SetInstructionPositions :exec
+-- Callers lock the rows first with LockInstructionsForOrder.
+UPDATE instruction_fragments f
+SET position = v.position, updated_at = @now
+FROM (SELECT unnest(sqlc.arg(ids)::uuid[]) AS id, unnest(sqlc.arg(positions)::integer[]) AS position) AS v
+WHERE f.owner_id = @owner_id AND f.id = v.id;

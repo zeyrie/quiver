@@ -1290,6 +1290,20 @@ components:
         - content
         - sha256
       type: object
+    ReorderInstructionsInputBody:
+      additionalProperties: false
+      properties:
+        slugs:
+          description: Every active fragment's slug, once each, in the new order
+          items:
+            type: string
+          maxItems: 10000
+          type:
+            - array
+            - "null"
+      required:
+        - slugs
+      type: object
     ReplaceProfileItemsInputBody:
       additionalProperties: false
       properties:
@@ -2645,6 +2659,59 @@ paths:
         - session: []
         - token: []
       summary: Create an instruction fragment
+      tags:
+        - Library
+  /instructions/order:
+    put:
+      description: "slugs is the full new order of the active (non-archived) fragments, each exactly once. Applied in one transaction: one event, and one new revision for each profile whose rendered instructions change. A list already in the current order changes nothing. A list that isn't exactly the active fragments (one missing, or an archived or unknown slug) answers 409 stale_order; a malformed or repeated slug answers 422. Answers the active fragments in their new order."
+      operationId: reorder-instructions
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReorderInstructionsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListInstructionsOutputBody"
+          description: OK
+        "401":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unauthorized
+        "403":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Forbidden
+        "409":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Conflict
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Internal Server Error
+      security:
+        - session: []
+        - token: []
+      summary: Reorder instruction fragments
       tags:
         - Library
   /instructions/{slug}:

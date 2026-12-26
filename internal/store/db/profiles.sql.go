@@ -458,6 +458,39 @@ func (q *Queries) ListProfilesWithFragment(ctx context.Context, arg ListProfiles
 	return items, nil
 }
 
+const listProfilesWithFragments = `-- name: ListProfilesWithFragments :many
+SELECT DISTINCT profile_id
+FROM profile_items
+WHERE owner_id = $1 AND fragment_id = ANY($2::uuid[])
+ORDER BY profile_id
+`
+
+type ListProfilesWithFragmentsParams struct {
+	OwnerID     uuid.UUID   `json:"owner_id"`
+	FragmentIds []uuid.UUID `json:"fragment_ids"`
+}
+
+// The profiles with an item (include or exclude) for any of the fragments.
+func (q *Queries) ListProfilesWithFragments(ctx context.Context, arg ListProfilesWithFragmentsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listProfilesWithFragments, arg.OwnerID, arg.FragmentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var profile_id uuid.UUID
+		if err := rows.Scan(&profile_id); err != nil {
+			return nil, err
+		}
+		items = append(items, profile_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProfilesWithSkill = `-- name: ListProfilesWithSkill :many
 SELECT DISTINCT profile_id
 FROM profile_items

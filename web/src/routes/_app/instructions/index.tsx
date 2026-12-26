@@ -3,7 +3,7 @@ import { createFileRoute, Link } from '@tanstack/react-router'
 import { ArrowDown, ArrowUp, Plus } from 'lucide-react'
 import { useState } from 'react'
 
-import { instructionsQuery, invalidateLibrary, updateInstruction } from '@/api/instructions'
+import { instructionsQuery, invalidateLibrary, reorderInstructions } from '@/api/instructions'
 import { PageHeader } from '@/components/page'
 import { useStatus } from '@/components/status'
 import { TargetBadges } from '@/components/targets'
@@ -20,7 +20,7 @@ import {
 } from '@/components/ui/table'
 import { ErrorMessage } from '@/components/ui'
 import { formatBytes } from '@/lib/bytes'
-import { reorder } from '@/lib/positions'
+import { errorCode } from '@/lib/problems'
 
 interface InstructionsSearch {
   archived?: boolean
@@ -42,32 +42,38 @@ function Instructions() {
   const rows = list.data ?? []
   const [moveError, setMoveError] = useState<unknown>(null)
 
-  // One PATCH per changed position, in sequence, then everything that depends on order is refetched.
+  // One request with the whole new order of the non-archived fragments, then everything that depends on order is
+  // refetched.
   const move = useMutation({
-    mutationFn: async (changes: { slug: string; position: number }[]) => {
-      for (const change of changes) await updateInstruction(change.slug, { position: change.position })
-    },
+    mutationFn: (slugs: string[]) => reorderInstructions(slugs),
     onSuccess: async () => {
       await invalidateLibrary(queryClient)
       status.announce('Order saved')
     },
     onError: (err) => {
-      setMoveError(err)
-      // On an error, show it and refetch so the list matches the server.
-      void list.refetch()
+      // 409 stale_order: a fragment was added, archived or restored since the list loaded. Nothing was saved.
+      setMoveError(
+        errorCode(err) === 'stale_order'
+          ? new Error('The list of fragments changed since it loaded, so the order wasn’t saved. It has been reloaded: check it and move again.')
+          : err,
+      )
+      // On an error, show it and refetch everything that depends on order, so the list matches the server.
+      invalidateLibrary(queryClient)
     },
   })
 
-  // The order that matters is the non-archived rows': archived fragments are in no manifest, can't be updated
-  // (409 instruction_archived) and stay where they are. With "Show archived" on, a move goes one step in the
-  // non-archived list, whatever archived rows sit between them in the table.
+  // The order that matters is the non-archived rows': archived fragments are in no manifest and stay where they
+  // are. With "Show archived" on, a move goes one step in the non-archived list, whatever archived rows sit
+  // between them in the table.
   const activeRows = rows.filter((r) => !r.archived_at)
   const onMove = (slug: string, step: -1 | 1) => {
     const from = activeRows.findIndex((r) => r.slug === slug)
     const to = from + step
     if (from < 0 || to < 0 || to >= activeRows.length) return
+    const slugs = activeRows.map((r) => r.slug)
+    ;[slugs[from], slugs[to]] = [slugs[to], slugs[from]]
     setMoveError(null)
-    move.mutate(reorder(activeRows, from, to))
+    move.mutate(slugs)
   }
 
   return (
@@ -155,7 +161,7 @@ function Instructions() {
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Move ${f.title} up`}
-                        disabled={!movable || activeIndex === 0}
+                        disabled={!movable || move.isPending || activeIndex === 0}
                         onClick={() => onMove(f.slug, -1)}
                       >
                         <ArrowUp className="size-4" aria-hidden="true" />
@@ -164,7 +170,7 @@ function Instructions() {
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Move ${f.title} down`}
-                        disabled={!movable || activeIndex === activeRows.length - 1}
+                        disabled={!movable || move.isPending || activeIndex === activeRows.length - 1}
                         onClick={() => onMove(f.slug, 1)}
                       >
                         <ArrowDown className="size-4" aria-hidden="true" />

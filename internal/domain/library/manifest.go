@@ -40,31 +40,9 @@ func resolveManifestQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID, slu
 
 // resolveProfileQ resolves the manifest of a profile row (only ID, Slug, ParentID, Targets and Revision are read).
 func resolveProfileQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID, row db.Profile) (manifest.Manifest, error) {
-	items, err := manifestItems(ctx, q, ownerID, row.ID)
+	prof, err := profileTreeQ(ctx, q, ownerID, row)
 	if err != nil {
 		return manifest.Manifest{}, err
-	}
-	prof := manifest.Profile{
-		Slug:     row.Slug,
-		Targets:  row.Targets,
-		Revision: row.Revision,
-		Items:    items,
-	}
-	if row.ParentID != nil {
-		parentRow, err := q.GetProfileByID(ctx, db.GetProfileByIDParams{OwnerID: ownerID, ID: *row.ParentID})
-		if err != nil {
-			return manifest.Manifest{}, apperr.Internal(err)
-		}
-		parentItems, err := manifestItems(ctx, q, ownerID, parentRow.ID)
-		if err != nil {
-			return manifest.Manifest{}, err
-		}
-		prof.Parent = &manifest.Profile{
-			Slug:     parentRow.Slug,
-			Targets:  parentRow.Targets,
-			Revision: parentRow.Revision,
-			Items:    parentItems,
-		}
 	}
 	cat, err := loadCatalogQ(ctx, q, ownerID)
 	if err != nil {
@@ -75,6 +53,38 @@ func resolveProfileQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID, row 
 		return manifest.Manifest{}, err
 	}
 	return m, nil
+}
+
+// profileTreeQ reads a profile row's items and its parent's (only ID, Slug, ParentID, Targets and Revision are
+// read) into the tree manifest.Resolve takes.
+func profileTreeQ(ctx context.Context, q *db.Queries, ownerID uuid.UUID, row db.Profile) (manifest.Profile, error) {
+	items, err := manifestItems(ctx, q, ownerID, row.ID)
+	if err != nil {
+		return manifest.Profile{}, err
+	}
+	prof := manifest.Profile{
+		Slug:     row.Slug,
+		Targets:  row.Targets,
+		Revision: row.Revision,
+		Items:    items,
+	}
+	if row.ParentID != nil {
+		parentRow, err := q.GetProfileByID(ctx, db.GetProfileByIDParams{OwnerID: ownerID, ID: *row.ParentID})
+		if err != nil {
+			return manifest.Profile{}, apperr.Internal(err)
+		}
+		parentItems, err := manifestItems(ctx, q, ownerID, parentRow.ID)
+		if err != nil {
+			return manifest.Profile{}, err
+		}
+		prof.Parent = &manifest.Profile{
+			Slug:     parentRow.Slug,
+			Targets:  parentRow.Targets,
+			Revision: parentRow.Revision,
+			Items:    parentItems,
+		}
+	}
+	return prof, nil
 }
 
 func manifestItems(ctx context.Context, q *db.Queries, ownerID uuid.UUID, profileID uuid.UUID) ([]manifest.Item, error) {

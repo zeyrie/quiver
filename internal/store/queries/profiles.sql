@@ -112,3 +112,10 @@ SELECT p.id, p.slug, p.created_by_machine
 FROM profiles p JOIN using_skill u ON p.id = u.id
 WHERE p.owner_id = @owner_id
 ORDER BY p.slug;
+
+-- name: ListProfilesWithFragments :many
+-- The profiles with an item (include or exclude) for any of the fragments.
+SELECT DISTINCT profile_id
+FROM profile_items
+WHERE owner_id = @owner_id AND fragment_id = ANY(sqlc.arg(fragment_ids)::uuid[])
+ORDER BY profile_id;

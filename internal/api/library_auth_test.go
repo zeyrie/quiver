@@ -353,6 +353,14 @@ func TestLibraryActorKinds(t *testing.T) {
 	if rec := do("writer", "POST", "/instructions/rules/unarchive", nil, ""); rec.Code != 200 {
 		t.Errorf("writer unarchive = %d %s", rec.Code, rec.Body)
 	}
+	// Reordering fragments needs a writer too.
+	order := jsonBody(map[string]any{"slugs": []string{"rules"}})
+	expectProblem(t, do("reader", "PUT", "/instructions/order", order, "application/json"), 403, "forbidden")
+	expectProblem(t, do("token", "PUT", "/instructions/order", order, "application/json"), 403, "forbidden")
+	expectProblem(t, do("machine", "PUT", "/instructions/order", order, "application/json"), 403, "forbidden")
+	if rec := do("writer", "PUT", "/instructions/order", order, "application/json"); rec.Code != 200 {
+		t.Errorf("writer reorder = %d %s", rec.Code, rec.Body)
+	}
 	// Nobody: the handlers' own backstop, should the guard ever let one through.
 	expectProblem(t, do("", "GET", "/skills", nil, ""), 401, auth.CodeSignInRequired)
 	expectProblem(t, do("", "PUT", "/blobs/"+h.String(), data, "application/octet-stream"), 401, auth.CodeSignInRequired)

@@ -71,6 +71,13 @@ export const updateInstruction = (slug: string, input: UpdateInstructionInput) =
     }),
   ).then((r) => r.instruction)
 
+/**
+ * Puts the active (non-archived) fragments in this order with one request: `slugs` must name every one of them
+ * exactly once. The server answers 409 stale_order when the list changed since it was read.
+ */
+export const reorderInstructions = (slugs: string[]) =>
+  answer(api.PUT('/instructions/order', { body: { slugs } })).then((r) => r.instructions ?? [])
+
 export interface SaveVersionInput {
   body: string
   message: string

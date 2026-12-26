@@ -228,7 +228,7 @@ Definitions only. The server never connects to these URLs or runs these commands
 
 ```sql
 events (id bigserial, owner_id, actor_type, actor_id, kind, subject_type, subject_id, data jsonb, created_at)
--- kinds: skill.version_created, profile.changed, enrollment.requested, enrollment.claimed, enrollment.approved,
+-- kinds: skill.version_created, instruction.reordered, profile.changed, enrollment.requested, enrollment.claimed, enrollment.approved,
 --        enrollment.denied, enrollment.expired, machine.enrolled, machine.renamed, machine.profile_changed,
 --        machine.reported, machine.revoked (data.reason: user | inactive), secret.rotated,
 --        secret.delivered, vault.created, vault.sealed, vault.rotated, vault.passphrase_changed,
