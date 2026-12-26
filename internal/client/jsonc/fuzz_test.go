@@ -11,7 +11,11 @@ import (
 
 // FuzzEdit checks the editor's two promises on any parseable document: the result of Set or Delete of
 // quiver's instructions entry (or of Delete of any top-level member) still parses, and the members it didn't
-// edit are byte-for-byte what they were, in the same order, with the text before the top-level object.
+// edit are byte-for-byte what they were, in the same order, with the text before the top-level object. And,
+// stricter (checkSet, checkDelete): Set only inserts (the old text, whitespace aside, appears in order), keeps
+// the text after the object and, in an existing array, everything outside it and every element; Delete changes
+// nothing before the previous member's value end or after the next member's name start, and keeps the user's
+// elements in the edited array.
 //
 // op picks the edit: 0 Set instructions[], 1 Delete instructions[] (owned), 2 Set then Delete, 3 Delete the
 // top-level member at index idx.
@@ -36,6 +40,11 @@ func FuzzEdit(f *testing.F) {
 		`{"instructions": "x", "a": [1, {"b": 2}]}`,
 		`{"a": 1, "a": 2, "instructions": [], "instructions": ["/q/opencode.md"]}`,
 		"{\r\n  \"a\": 1 // c\r\n}\r\n",
+		// QVR-34: inline trailing commas, and a user's comment on quiver's line.
+		`{"a": 1,}`,
+		`{"instructions": ["u", /* c */]}`,
+		"{\n  \"x\": 1, // keep\n  \"instructions\": [\"/q/opencode.md\"] // why\n}\n",
+		"{\r\n  \"instructions\": [\r\n    \"/q/opencode.md\", /* c */\r\n    \"u\"\r\n  ]\r\n}\r\n",
 		"{}",
 		"",
 	}
@@ -77,7 +86,7 @@ func FuzzEdit(f *testing.F) {
 			}
 		}
 		edited := "instructions"
-		var out []byte
+		var out, mid []byte
 		switch op % 4 {
 		case 0:
 			out, err = owned.Set(doc, "instructions[]", value)
@@ -89,6 +98,7 @@ func FuzzEdit(f *testing.F) {
 					assertNoToken(t, tok, gerr)
 					t.Fatalf("Get after Set: %v %v\n%q", ok, gerr, out)
 				}
+				mid = out
 				out, err = owned.Delete(out, "instructions[]")
 			}
 		case 3:
@@ -146,7 +156,193 @@ func FuzzEdit(f *testing.F) {
 		if !bytes.Equal(root.BeforeExtra, after.BeforeExtra) {
 			t.Fatalf("text before the object changed: %q → %q", root.BeforeExtra, after.BeforeExtra)
 		}
+		// The stricter properties of each edit: everything the edit didn't need to touch (whitespace and
+		// comments between members, the text after the object, the user's elements) stays.
+		switch op % 4 {
+		case 0:
+			checkSet(t, doc, out)
+		case 1:
+			checkDelete(t, doc, out, "instructions", true)
+		case 2:
+			checkSet(t, doc, mid)
+			checkDelete(t, mid, out, "instructions", true)
+		case 3:
+			checkDelete(t, doc, out, edited, false)
+		}
 	})
+}
+
+// parsed parses a document the editor returned (it must parse: the caller checked).
+func parsed(t *testing.T, doc []byte) hujson.Value {
+	t.Helper()
+	v, err := hujson.Parse(doc)
+	if err != nil {
+		t.Fatalf("doesn't parse (%v): %q", err, doc)
+	}
+	return v
+}
+
+// lastMember returns the index of the last top-level member called name, or -1.
+func lastMember(obj *hujson.Object, name string) int {
+	for i := len(obj.Members) - 1; i >= 0; i-- {
+		if obj.Members[i].Name.Value.(hujson.Literal).String() == name {
+			return i
+		}
+	}
+	return -1
+}
+
+// instructionsArray returns the array of the last top-level instructions member, or nil.
+func instructionsArray(root hujson.Value) *hujson.Array {
+	obj := root.Value.(*hujson.Object)
+	i := lastMember(obj, "instructions")
+	if i < 0 {
+		return nil
+	}
+	arr, _ := obj.Members[i].Value.Value.(*hujson.Array)
+	return arr
+}
+
+// withoutSpace drops spaces, tabs and line breaks.
+func withoutSpace(b []byte) []byte {
+	return bytes.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
+		}
+		return r
+	}, b)
+}
+
+// subsequence reports whether a's bytes appear in b in order.
+func subsequence(a, b []byte) bool {
+	j := 0
+	for i := 0; i < len(b) && j < len(a); i++ {
+		if b[i] == a[j] {
+			j++
+		}
+	}
+	return j == len(a)
+}
+
+// sameAround fails unless out keeps doc[:from] as its prefix and doc[to:] as its suffix.
+func sameAround(t *testing.T, what string, doc, out []byte, from, to int) {
+	t.Helper()
+	tail := len(doc) - to
+	if !bytes.Equal(out[:min(from, len(out))], doc[:from]) {
+		t.Fatalf("%s changed the text before offset %d:\n%q\n→ %q", what, from, doc, out)
+	}
+	if len(out) < tail || !bytes.Equal(out[len(out)-tail:], doc[to:]) {
+		t.Fatalf("%s changed the text from offset %d on:\n%q\n→ %q", what, to, doc, out)
+	}
+}
+
+// checkSet: Set of instructions[] only inserts bytes (the old text, whitespace aside, appears in order), keeps
+// the text after the object, and, when the array was there, changes nothing outside it and keeps every
+// element in it byte for byte, first and in order.
+func checkSet(t *testing.T, doc, out []byte) {
+	t.Helper()
+	if len(bytes.TrimSpace(doc)) == 0 {
+		return
+	}
+	if !subsequence(withoutSpace(doc), withoutSpace(out)) {
+		t.Fatalf("Set did more than insert:\n%q\n→ %q", doc, out)
+	}
+	root, after := parsed(t, doc), parsed(t, out)
+	if !bytes.Equal(root.AfterExtra, after.AfterExtra) {
+		t.Fatalf("Set changed the text after the object: %q → %q", root.AfterExtra, after.AfterExtra)
+	}
+	obj := root.Value.(*hujson.Object)
+	i := lastMember(obj, "instructions")
+	if i < 0 {
+		return
+	}
+	arrV := obj.Members[i].Value
+	arr, ok := arrV.Value.(*hujson.Array)
+	if !ok {
+		return
+	}
+	sameAround(t, "Set", doc, out, arrV.StartOffset, arrV.EndOffset)
+	got := instructionsArray(after)
+	if got == nil || len(got.Elements) < len(arr.Elements) {
+		t.Fatalf("Set lost elements of the array:\n%q\n→ %q", doc, out)
+	}
+	for k, el := range arr.Elements {
+		g := got.Elements[k]
+		if !bytes.Equal(doc[el.StartOffset:el.EndOffset], out[g.StartOffset:g.EndOffset]) {
+			t.Fatalf("Set changed element %d of the array:\n%q\n→ %q", k, doc, out)
+		}
+	}
+}
+
+// checkDelete: Delete of the last member called name (with ownedArray, of quiver's entries in the
+// instructions array) changes nothing before the previous member's value ends or after the next member's name
+// starts (the closing brace, for the last member). With ownedArray, the user's elements stay byte for byte and
+// in order, and the whole member goes only when the array held nothing but quiver's entries and whitespace.
+func checkDelete(t *testing.T, doc, out []byte, name string, ownedArray bool) {
+	t.Helper()
+	if len(bytes.TrimSpace(doc)) == 0 {
+		return
+	}
+	root, after := parsed(t, doc), parsed(t, out)
+	obj := root.Value.(*hujson.Object)
+	m := lastMember(obj, name)
+	if m < 0 {
+		if !bytes.Equal(doc, out) {
+			t.Fatalf("Delete of a missing member changed the file:\n%q\n→ %q", doc, out)
+		}
+		return
+	}
+	from := root.StartOffset + 1
+	if m > 0 {
+		from = obj.Members[m-1].Value.EndOffset
+	}
+	to := root.EndOffset - 1
+	if m < len(obj.Members)-1 {
+		to = obj.Members[m+1].Name.StartOffset
+	}
+	sameAround(t, "Delete", doc, out, from, to)
+	if !ownedArray {
+		if count(after, name) != count(root, name)-1 {
+			t.Fatalf("Delete of %q didn't remove one member:\n%q\n→ %q", name, doc, out)
+		}
+		return
+	}
+	arr, ok := obj.Members[m].Value.Value.(*hujson.Array)
+	if !ok {
+		if !bytes.Equal(doc, out) {
+			t.Fatalf("Delete changed a member that isn't an array:\n%q\n→ %q", doc, out)
+		}
+		return
+	}
+	var users []string
+	blankExtras := len(bytes.TrimSpace(arr.AfterExtra)) == 0
+	for _, el := range arr.Elements {
+		if lit, isLit := el.Value.(hujson.Literal); !isLit || lit.Kind() != '"' || lit.String() != ours {
+			users = append(users, string(doc[el.StartOffset:el.EndOffset]))
+		}
+		blankExtras = blankExtras && len(bytes.TrimSpace(el.BeforeExtra)) == 0 && len(bytes.TrimSpace(el.AfterExtra)) == 0
+	}
+	if len(users) == len(arr.Elements) {
+		if !bytes.Equal(doc, out) {
+			t.Fatalf("Delete changed an array without quiver's entries:\n%q\n→ %q", doc, out)
+		}
+		return
+	}
+	if count(after, name) < count(root, name) {
+		if len(users) > 0 || !blankExtras {
+			t.Fatalf("Delete removed the whole member though the user had elements or comments in it:\n%q\n→ %q", doc, out)
+		}
+		return
+	}
+	got := instructionsArray(after)
+	if got == nil || len(got.Elements) != len(users) {
+		t.Fatalf("Delete: the array should hold exactly the user's %d elements:\n%q\n→ %q", len(users), doc, out)
+	}
+	for k, el := range got.Elements {
+		if string(out[el.StartOffset:el.EndOffset]) != users[k] {
+			t.Fatalf("Delete changed the user's element %d:\n%q\n→ %q", k, doc, out)
+		}
+	}
 }
 
 // count returns how many top-level members are called name.
