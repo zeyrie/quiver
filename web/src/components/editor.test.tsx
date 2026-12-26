@@ -4,7 +4,7 @@ import {
   deleteCharForward,
   insertNewlineAndIndent,
 } from '@codemirror/commands'
-import { highlightingFor, syntaxTree } from '@codemirror/language'
+import { ensureSyntaxTree, highlightingFor } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { tags as t } from '@lezer/highlight'
 import { render, screen } from '@testing-library/react'
@@ -34,7 +34,9 @@ describe('markdown with YAML front matter', () => {
   it('parses a --- block as front matter and the body as markdown (no heading styling on the front matter)', () => {
     const doc = '---\nname: x\ntitle: Not a heading\n---\n\n# Title\n\nBody text\n'
     const state = EditorState.create({ doc, extensions: editorExtensions({ markdown: true }) })
-    const tree = syntaxTree(state)
+    // syntaxTree() returns only what the parser finished within its time budget, which on a busy machine may stop
+    // before the front matter; ensureSyntaxTree parses the whole document first.
+    const tree = ensureSyntaxTree(state, state.doc.length, 10_000)!
     const names: string[] = []
     tree.iterate({ enter: (n) => void names.push(n.name) })
     expect(names).toContain('Frontmatter')
@@ -65,7 +67,7 @@ describe('markdown with YAML front matter', () => {
   it('plain markdown without front matter is unchanged', () => {
     const state = EditorState.create({ doc: '# Title\n\n- item\n', extensions: editorExtensions({ markdown: true }) })
     const names: string[] = []
-    syntaxTree(state).iterate({ enter: (n) => void names.push(n.name) })
+    ensureSyntaxTree(state, state.doc.length, 10_000)!.iterate({ enter: (n) => void names.push(n.name) })
     expect(names).toContain('ATXHeading1')
     expect(names).not.toContain('Frontmatter')
   })

@@ -1,8 +1,14 @@
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import Module from 'node:module'
 import { afterEach, beforeEach, vi } from 'vitest'
 
 import * as styleSingleton from '@/lib/style-singleton'
+
+// The first test in a file loads the page's code (CodeMirror, Radix) before anything renders; with test files
+// running in parallel on a busy machine that took longer than the default 1 s budget of findBy*/waitFor, so the
+// first list test in a file failed at random. A longer budget doesn't slow passing tests: they resolve as soon as
+// the element appears.
+configure({ asyncUtilTimeout: 5000 })
 
 // jsdom stubs that CodeMirror and Radix need. The browser has all of these; tests never lay anything out.
 

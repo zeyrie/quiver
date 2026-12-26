@@ -11,7 +11,9 @@ quiver sync [--dry-run] [--target T] [--yes] [--adopt] fetch the manifest and ap
 quiver status                                          server, account, profile, revision, last sync, pending changes
 quiver doctor [--json] [--fix] [--no-report]           check the machine and report (see below); exit code 0 = clean
                                                        (warnings allowed), 1 = problems found, 2 = couldn't check
-quiver diff                                            what sync would change, as a unified diff
+quiver diff                                            what sync would change, as a unified diff (a file sync
+                                                       creates shows as --- /dev/null, one it removes as
+                                                       +++ /dev/null)
 quiver import [--dry-run] [--profile P] [--prefer D]… [--yes] [--no-sync] [--no-browser]
                                                        first run: adopt what's already on this machine (see below)
 
@@ -142,7 +144,10 @@ above), the adapter produces a list of *desired items*: a file with content, a s
 file, a Keychain item. The engine compares each one with two things:
 
 - `state.json` (in `~/.local/state/quiver`): what quiver wrote last time (path, kind, content hash, config key
-  path).
+  path; for a config array shared with the user, such as OpenCode's `instructions`, the exact entries quiver
+  added, in `entries`). The entries keep quiver's entry recognised after the path it came from moves (a new
+  `QUIVER_HOME` or `XDG_DATA_HOME`), so the next sync replaces it and unenroll removes it. The field is optional
+  (format 1 unchanged): state from a CLI without it still works, and the next sync records the entries.
 - The real disk: what's there now.
 
 | Disk vs last applied | Desired vs last applied | Action |

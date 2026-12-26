@@ -459,7 +459,7 @@ func (a *app) printImportPlan(plan *importer.Plan, lib map[string]*importer.Libr
 		}
 	}
 	if len(s.Managed) > 0 {
-		a.say("Already quiver's: %d skill links.", len(s.Managed))
+		a.say("Already quiver's: %s.", plural(len(s.Managed), "skill link"))
 	}
 	if len(s.Ignored) > 0 {
 		a.say("Left out of skills: %s.", strings.Join(s.Ignored, ", "))

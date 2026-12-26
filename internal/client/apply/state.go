@@ -29,17 +29,20 @@ type State struct {
 
 // StateItem is one thing quiver wrote.
 type StateItem struct {
-	Target   string      `json:"target"`
-	Kind     Kind        `json:"kind"`
-	Path     string      `json:"path"`
-	KeyPath  string      `json:"key_path,omitempty"` // config edits: the key; managed blocks: the begin marker
-	End      string      `json:"end,omitempty"`      // managed blocks: the end marker
-	Editor   string      `json:"editor,omitempty"`   // config edits: the editor name
-	Hash     string      `json:"hash"`               // hash of what quiver wrote (see Engine.desiredHash)
-	Mode     fs.FileMode `json:"mode,omitempty"`
-	Created  bool        `json:"created_file,omitempty"` // blocks and config edits: quiver created the file
-	Revision int64       `json:"revision"`
-	Applied  time.Time   `json:"applied_at"`
+	Target  string      `json:"target"`
+	Kind    Kind        `json:"kind"`
+	Path    string      `json:"path"`
+	KeyPath string      `json:"key_path,omitempty"` // config edits: the key; managed blocks: the begin marker
+	End     string      `json:"end,omitempty"`      // managed blocks: the end marker
+	Editor  string      `json:"editor,omitempty"`   // config edits: the editor name
+	Hash    string      `json:"hash"`               // hash of what quiver wrote (see Engine.desiredHash)
+	Mode    fs.FileMode `json:"mode,omitempty"`
+	Created bool        `json:"created_file,omitempty"` // blocks and config edits: quiver created the file
+	// Entries: config edits of an array shared with the user (Item.Entries): the exact entries quiver added.
+	// State written before QVR-32 lacks it; the target's current entries are still recognised then.
+	Entries  []string  `json:"entries,omitempty"`
+	Revision int64     `json:"revision"`
+	Applied  time.Time `json:"applied_at"`
 }
 
 func (s StateItem) key() string { return itemKey(s.Kind, s.Path, s.KeyPath) }

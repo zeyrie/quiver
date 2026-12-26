@@ -61,6 +61,10 @@ setup). Completing sign-in gives the session a **new token** (the pending one st
   `Sec-Fetch-Site`, or `Origin` against the host and `QUIVER_PUBLIC_URL`, and refuses others with `403 cross_origin`.
   Signing in is checked too, so another site can't sign its visitors in to someone else's account. The console is
   served with a Content-Security-Policy that allows only its own scripts.
+- **Response headers:** every response carries the Content-Security-Policy, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`. Over https outside development it also carries
+  `Strict-Transport-Security: max-age=31536000` (this host only, no preload), sent by the server rather than the
+  proxy ([10](10-self-hosting.md#configuration)).
 - **Rate limits** (in memory, per process): magic-link requests per client network (IPv4 address or IPv6 /64) and
   per email address; confirming links and entering codes per client network. Refusals are `429 rate_limited` with
   `Retry-After`. Trade-off: anyone can use up a victim's per-address quota (5 links an hour), delaying their sign-in
