@@ -472,6 +472,35 @@ func TestUnenroll(t *testing.T) {
 	}
 }
 
+// TestUnenrollNotEnrolled: a machine that was never enrolled: unenroll --yes exits 0, says there was nothing
+// to revoke on the server (no console message), and calls nothing on the server.
+func TestUnenrollNotEnrolled(t *testing.T) {
+	c := newCLI(t)
+	out, _, code := c.run("unenroll", "--yes")
+	if code != 0 {
+		t.Fatalf("unenroll on a machine that was never enrolled: exit %d: %s", code, out)
+	}
+	if !strings.Contains(out, "This machine isn't enrolled; there was nothing to revoke on the server.") {
+		t.Errorf("unenroll output lacks the not-enrolled line:\n%s", out)
+	}
+	if strings.Contains(out, "Revoke it in the console") || strings.Contains(out, "couldn't be told") {
+		t.Errorf("unenroll on a never-enrolled machine asks to revoke it in the console:\n%s", out)
+	}
+	if c.srv.SelfRevokes() != 0 {
+		t.Fatalf("self revokes = %d, want 0 (never enrolled)", c.srv.SelfRevokes())
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(c.mustRun("--json", "unenroll", "--yes")), &res); err != nil {
+		t.Fatalf("unenroll --yes --json: %v", err)
+	}
+	if res["not_enrolled"] != true || res["server_revoked"] != false {
+		t.Errorf("unenroll --json on a never-enrolled machine = %v, want not_enrolled true, server_revoked false", res)
+	}
+	if _, ok := res["server_revoke_error"]; ok {
+		t.Errorf("unenroll --json has server_revoke_error on a never-enrolled machine: %v", res)
+	}
+}
+
 // TestUnenrollJSON: unenroll --yes --json says the server revoked the token; --dry-run --json says it would.
 func TestUnenrollJSON(t *testing.T) {
 	c := newCLI(t)

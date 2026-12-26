@@ -155,7 +155,11 @@ type UnenrollResult struct {
 	Removed *apply.Result // files quiver wrote that were removed (nil with keep-files)
 	// Revoked: the server revoked this machine's token now, or had revoked it already (AlreadyRevoked).
 	Revoked, AlreadyRevoked bool
-	// RevokeErr says why the server couldn't be told (offline, an error, no usable enrollment); nil when Revoked.
+	// NotEnrolled: there was no enrollment on this machine (no config.toml, or one that isn't enrolled), so
+	// there was nothing to revoke on the server. RevokeErr is nil then.
+	NotEnrolled bool
+	// RevokeErr says why the server couldn't be told (offline, an error, a missing token); nil when Revoked or
+	// NotEnrolled.
 	RevokeErr error
 }
 
@@ -202,11 +206,16 @@ func (d *Deps) Unenroll(ctx context.Context, keepFiles bool) (*UnenrollResult, e
 }
 
 // revokeOnServer tells the server this machine revoked itself (DELETE /machines/me), before its token is wiped:
-// Revoked when the server revoked it now, AlreadyRevoked when it had revoked it already (both true), else
-// RevokeErr says why not (offline, an error, no usable enrollment). The error never holds the token: api errors
-// don't carry it. An already-revoked answer is not the revoked-machine wipe: the local unenroll goes on.
+// Revoked when the server revoked it now, AlreadyRevoked when it had revoked it already (both true); NotEnrolled
+// when there was no enrollment to revoke (nothing to tell the server); else RevokeErr says why not (offline, an
+// error, a missing token). The error never holds the token: api errors don't carry it. An already-revoked answer
+// is not the revoked-machine wipe: the local unenroll goes on.
 func (d *Deps) revokeOnServer(ctx context.Context, out *UnenrollResult) {
 	cfg, tok, err := d.loadEnrollment()
+	if errors.Is(err, ErrNotEnrolled) {
+		out.NotEnrolled = true
+		return
+	}
 	if err != nil {
 		out.RevokeErr = err
 		return

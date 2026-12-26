@@ -241,10 +241,14 @@ and tells the user. Files written for agent tools stay; they hold no secrets.
 then tells the server to revoke this machine's token (`DELETE /api/v1/machines/me`, [04](04-api.md)), so the
 token stops working at once; then deletes the keychain items, `secrets/`, `config.toml` and the cached manifest;
 then offers to put back the originals `quiver import` replaced (`--restore` / `--no-restore`); and finally
-removes what is left empty in quiver's own directories. Offline, or when the server answers an error, the local
-unenroll still goes through (exit 0) and the output says to revoke the machine in the console too; a machine the
-server had revoked already says so and exits 0. `--dry-run` calls nothing on the server and changes nothing.
-With the machine revoked, an open import grant of it stops working too.
+removes what is left empty in quiver's own directories: only empty directories, and an empty `state.json`,
+`originals.json` with no items and `sync.lock`; never a directory that holds anything (backups, logs, kept
+originals and cached blobs stay when they hold files), never a symlink, and never the XDG base directories
+(`~/.config`, `~/.local/share`, …); with `QUIVER_HOME`, its directory and `.quiver-home` marker stay. Offline,
+or when the server answers an error, the local unenroll still goes through (exit 0) and the output says to
+revoke the machine in the console too; a machine the server had revoked already says so and exits 0; a machine
+that was never enrolled says there was nothing to revoke on the server. `--dry-run` calls nothing on the server
+and changes nothing. With the machine revoked, an open import grant of it stops working too.
 
 **Talking to the server.** The CLI never follows redirects (the request carries the machine token); a 3xx is
 reported as a wrong server URL. `429 too_many_requests` is retried: after `Retry-After` (capped at 30 s) or
@@ -671,7 +675,7 @@ fragment with its targets, the MCP count and the switch-over. `--json` prints th
 (`dry_run`, `import` with `skills`, `external_skills`, `local_skills`, `instructions` (with `notes`), `mcp`
 (with `servers`, `with_plain_text_secrets` and `files`), `skipped`, `switch_over`; after an upload also
 `uploaded`, `retired`, `sync`, `duplicates`, `pending`). `quiver unenroll --json` prints `unenrolled`,
-`server_revoked`, `server_already_revoked` (and `server_revoke_error` when the server couldn't be told),
+`server_revoked`, `server_already_revoked`, `not_enrolled` (and `server_revoke_error` when the server couldn't be told),
 `removed`, `restored` and `tidied` (the absolute paths tidy removed); `--dry-run --json` adds `revoke_on_server`.
 Exit code
 0 means everything went through, including kept retirements (reported with their warning); 1 means an error, an

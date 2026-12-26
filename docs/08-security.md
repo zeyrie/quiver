@@ -323,9 +323,9 @@ the vault key, not the passphrase or recovery key.
    machine's profile as a checklist.
 5. If the machine comes back online with its old token, the CLI receives `401 machine_revoked` and **wipes**
    quiver's Keychain items (vault key included), `~/.local/share/quiver/secrets/` and the managed MCP
-   entries. A machine the user unenrolls on it revokes its own token the same way, with reason `unenrolled`
-   (`DELETE /api/v1/machines/me`). That can't be relied on (a thief won't reconnect), which is why steps 2–4
-   exist.
+   entries. `quiver unenroll` on a machine that can reach the server revokes its own token the same way, with
+   reason `unenrolled` (`DELETE /api/v1/machines/me`). That can't be relied on (a thief won't reconnect), which
+   is why steps 2–4 exist.
 6. The new machine runs `quiver enroll`, gets the vault key (approval or passphrase), and everything comes back.
 
 ## Threat model (summary)

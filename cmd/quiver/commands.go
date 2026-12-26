@@ -504,7 +504,8 @@ func (a *app) unenrollCmd() *cobra.Command {
 				}
 			}
 			if a.jsonOut {
-				out := map[string]any{"unenrolled": true, "server_revoked": res.Revoked, "server_already_revoked": res.AlreadyRevoked}
+				out := map[string]any{"unenrolled": true, "server_revoked": res.Revoked, "server_already_revoked": res.AlreadyRevoked,
+					"not_enrolled": res.NotEnrolled}
 				if res.RevokeErr != nil {
 					out["server_revoke_error"] = res.RevokeErr.Error()
 				}
@@ -533,6 +534,8 @@ func (a *app) unenrollCmd() *cobra.Command {
 					a.say("The originals not put back are in %s.", apply.Tilde(d.Paths.Home, filepath.Join(d.Paths.StateDir, importer.OriginalsDir)))
 				}
 				switch {
+				case res.NotEnrolled:
+					a.say("This machine isn't enrolled; there was nothing to revoke on the server.")
 				case res.RevokeErr != nil:
 					a.say("This machine is no longer enrolled, but the server couldn't be told (%v). Revoke it in the console too, so its old token stops working.", res.RevokeErr)
 				case res.AlreadyRevoked:
