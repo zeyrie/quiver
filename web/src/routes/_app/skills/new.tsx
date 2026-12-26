@@ -14,7 +14,7 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ErrorMessage } from '@/components/ui'
 import { toBase64 } from '@/lib/bytes'
 import { problemHint } from '@/lib/problems'
-import { filesFromFolder, slugFromName, type UploadFile } from '@/lib/upload'
+import { filesFromFolder, includedFiles, slugFromName, type UploadFile } from '@/lib/upload'
 
 export const Route = createFileRoute('/_app/skills/new')({
   component: NewSkill,
@@ -50,9 +50,13 @@ function NewSkill() {
         return createSkillFromTarGz({ slug, tarGz: new Uint8Array(await archive.arrayBuffer()), message: note })
       }
       if (!folder) throw new Error('Choose a folder first.')
-      const files: SkillFile[] = folder
-        .filter((f) => f.include)
-        .map((f) => ({ path: f.path, content_base64: toBase64(f.bytes), mode: modes[f.path] ?? '0644' }))
+      // Ignored files (.DS_Store, __MACOSX/) weren't read when the folder was chosen; one the user included is
+      // read now.
+      const files: SkillFile[] = (await includedFiles(folder)).map((f) => ({
+        path: f.path,
+        content_base64: toBase64(f.bytes),
+        mode: modes[f.path] ?? '0644',
+      }))
       if (files.length === 0) throw new Error('Include at least one file.')
       return createSkillFromFiles({ slug, files, message: note })
     },
@@ -167,7 +171,7 @@ function NewSkill() {
                           />
                         </td>
                         <td className="p-2 font-mono text-xs">{f.path}</td>
-                        <td className="p-2 whitespace-nowrap">{f.bytes.length} B</td>
+                        <td className="p-2 whitespace-nowrap">{f.size} B</td>
                         <td className="p-2">
                           <select
                             aria-label={`Mode of ${f.path}`}

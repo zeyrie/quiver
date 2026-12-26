@@ -9,10 +9,10 @@ import { EditorState } from '@codemirror/state'
 import { tags as t } from '@lezer/highlight'
 import { render, screen } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { DiffView } from '@/components/diff-view'
-import { editorShadowRoots, editorView, pasteInto, typeInto } from '@/test/editor'
+import { dropInto, editorShadowRoots, editorView, pasteInto, typeInto } from '@/test/editor'
 
 import { Editor, darkHighlight, editorExtensions, lightHighlight } from './editor'
 
@@ -334,6 +334,23 @@ describe('CRLF documents (lineSeparator "\\r\\n")', () => {
     expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
   })
 
+  it('dropping text goes through CodeMirror’s drop handler and the clipboard filter: bare \\n become CRLF', () => {
+    const { container } = render(<Editor label="Body" value={'one\r\ntwo\r\n'} onChange={() => {}} />)
+    const view = editorView(container)
+    // The spy calls through; it records what CodeMirror's drop handler dispatched.
+    const dispatch = vi.spyOn(view, 'dispatch')
+    onTestFinished(() => dispatch.mockRestore())
+    const userEvents = () => dispatch.mock.calls.map(([spec]) => (spec as { userEvent?: string }).userEvent)
+    // At the start of line 2: "a\nb" arrives as "a\r\nb".
+    expect(dropInto(view, 'a\nb', view.state.doc.line(2).from)).toBe(true)
+    expect(view.state.sliceDoc()).toBe('one\r\na\r\nbtwo\r\n')
+    // Mixed input: the CRLF stays one CRLF, the bare \n becomes CRLF, a lone \r is left as it is.
+    expect(dropInto(view, 'x\r\ny\nz\rw', 0)).toBe(true)
+    expect(view.state.sliceDoc()).toBe('x\r\ny\r\nz\rwone\r\na\r\nbtwo\r\n')
+    expect(userEvents()).toEqual(['input.drop', 'input.drop'])
+    expect(hasLoneLF(view.state.sliceDoc())).toBe(false)
+  })
+
   it('the browser sequence: End+X, Backspace at a line start, Delete at a line end, Enter+Y', () => {
     const { container } = render(<Editor label="Body" value={'aaa\r\nbbb\r\nccc\r\nddd\r\n'} onChange={() => {}} />)
     const view = editorView(container)
@@ -411,6 +428,17 @@ describe('LF documents keep LF on the same edits', () => {
     expect(view.state.selection.main.head).toBe(view.state.doc.length)
     expect(view.state.sliceDoc()).not.toContain('\r')
     expect(view.state.doc.lines).toBe(4)
+  })
+
+  it('dropping text keeps it as it is: no \\r added', () => {
+    const { container } = render(<Editor label="Body" value={'one\ntwo\n'} onChange={() => {}} />)
+    const view = editorView(container)
+    expect(dropInto(view, 'a\nb', view.state.doc.line(2).from)).toBe(true)
+    expect(view.state.sliceDoc()).toBe('one\na\nbtwo\n')
+    // Mixed input is inserted byte for byte: the filter leaves it alone, and the CRLF's \r stays at the end of
+    // its line (the separator is '\n').
+    expect(dropInto(view, 'x\r\ny', 0)).toBe(true)
+    expect(view.state.sliceDoc()).toBe('x\r\nyone\na\nbtwo\n')
   })
 })
 
